@@ -1,0 +1,229 @@
+#uploads {
+  min-width: 0;
+}
+.uploads .panelhead,
+.uploads .controls,
+.uploads h2,
+.uploads .up-drop,
+.uploads .up-stage,
+.uploads .up-actions,
+.uploads .up-muted {
+  display: flex;
+  align-items: center;
+}
+.uploads .panelhead,
+.uploads .controls {
+  flex-wrap: wrap;
+}
+.uploads .controls {
+  min-width: 0;
+  max-width: 100%;
+}
+.uploads h2 {
+  gap: 9px;
+  white-space: nowrap;
+}
+.uploads .select {
+  max-width: min(25vw, 200px);
+}
+.uploads .filter {
+  width: 210px;
+}
+.uploads .filter input,
+.uploads .select select {
+  width: 100%;
+  min-width: 0;
+}
+.uploads .up-work {
+  margin: 0 21px;
+}
+.uploads .up-drop,
+.uploads .up-stage {
+  border: 1px dashed color-mix(in srgb, var(--dim) 40%, transparent);
+  border-radius: 10px;
+  padding: 14px 16px;
+  gap: 15px;
+  background: color-mix(in srgb, var(--soft) 38%, transparent);
+  margin-bottom: 18px;
+}
+.uploads .up-stage {
+  border: 1px solid var(--line);
+}
+.uploads .up-drop.over {
+  background: var(--tint);
+  border-color: var(--orange);
+}
+.uploads .up-drop > svg,
+.uploads .up-stage > svg {
+  color: var(--orange);
+}
+.uploads .up-info {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 4px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.uploads .up-info strong {
+  font-weight: 550;
+}
+.uploads .up-info label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.84rem;
+  color: var(--dim);
+}
+.uploads .up-info input {
+  background: var(--card);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px 10px;
+  min-width: 0;
+  flex: 1;
+  font-size: 0.9rem;
+}
+.uploads progress {
+  display: block;
+  width: 100%;
+  height: 7px;
+  accent-color: var(--orange);
+  margin: 5px 0;
+}
+.uploads .up-actions {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.uploads .up-note:not(:empty),
+.uploads .up-muted {
+  font-size: 0.86rem;
+  padding: 0 0 16px;
+  color: var(--dim);
+  gap: 9px;
+}
+.uploads .up-note.bad {
+  color: var(--red);
+}
+.uploads .up-table tr[data-row] {
+  cursor: pointer;
+}
+.uploads .up-table tr[data-row]:hover {
+  background: var(--hover);
+}
+.uploads .up-table td:first-child {
+  width: 48%;
+}
+.uploads .up-file {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  max-width: clamp(140px, 29vw, 510px);
+  display: block;
+}
+.uploads .up-file small {
+  display: none;
+}
+.uploads .up-more {
+  display: flex;
+  margin: 0 auto;
+  padding: 13px;
+}
+@media (max-width: 1220px) {
+  .uploads .up-work {
+    margin: 0 15px;
+  }
+}
+@media (max-width: 1020px) {
+  .uploads .panelhead {
+    align-items: flex-start;
+  }
+  .uploads .controls {
+    width: 100%;
+  }
+  .uploads .filter {
+    flex: 1;
+    min-width: 100px;
+  }
+}
+@media (max-width: 760px) {
+  .uploads .select {
+    max-width: 44%;
+  }
+  .uploads .up-stage {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .uploads .up-stage .up-info {
+    flex-basis: calc(100% - 36px);
+  }
+  .uploads .up-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .uploads .up-file small {
+    display: block;
+    margin-top: 2px;
+    font-size: 0.76rem;
+    font-weight: 400;
+  }
+  .uploads .up-table tr > *:nth-child(2),
+  .uploads .up-table tr > *:nth-child(5) {
+    display: none;
+  }
+  .uploads .up-table td:first-child {
+    width: auto;
+  }
+  .uploads .up-table td:nth-child(4),
+  .uploads .up-table th:nth-child(4) {
+    text-align: right;
+  }
+  .uploads .up-file {
+    max-width: 48vw;
+  }
+}
+@media (max-width: 530px) {
+  .uploads .up-work {
+    margin: 0 12px;
+  }
+  .uploads .up-drop,
+  .uploads .up-stage {
+    gap: 10px;
+    padding: 12px;
+    flex-wrap: wrap;
+  }
+  .uploads .up-drop > .up-info,
+  .uploads .up-stage > .up-info {
+    flex-basis: 100%;
+  }
+  .uploads .up-drop > svg,
+  .uploads .up-stage > svg {
+    display: none;
+  }
+  .uploads .up-drop button {
+    width: 100%;
+  }
+  .uploads .up-table .type {
+    display: none;
+  }
+  .uploads .up-file {
+    max-width: 52vw;
+  }
+  .uploads .select {
+    flex: 1;
+    max-width: calc(50% - 4px);
+    min-width: 0;
+  }
+  .uploads .controls .filter {
+    order: 2;
+    flex: 1 1 calc(100% - 44px);
+  }
+  .uploads .controls .ib {
+    order: 3;
+  }
+  .uploads .up-info input,
+  .uploads .filter input {
+    font-size: 1rem;
+  }
+}

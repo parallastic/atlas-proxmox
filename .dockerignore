@@ -1,0 +1,12 @@
+**
+!/*.mjs
+!package.json
+!package-lock.json
+!LICENSE-Lucide.txt
+!public/
+public/**
+!public/index.html
+!public/logo.svg
+!public/*.woff2
+!public/*.css
+!public/*.js

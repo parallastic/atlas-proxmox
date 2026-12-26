@@ -1,0 +1,1777 @@
+import { showFilePermissions } from './file-permissions.js';
+import { createPanels } from './panels.js';
+import { editMachine, machineBusy, machineDirty, canLeaveMachine } from './machine.js';
+import { installContext, dismissContext } from './context.js';
+import { showServices } from './services.js';
+import { showReport, showAddresses, showSpace, clearUpdates } from './health.js';
+import { showStorage, clearStorage } from './storage.js';
+import { installDialogs, dismissDialogs, ask } from './dialogs.js';
+import { createWorkspace } from './consoles.js';
+import { createUploads, uploadDisc } from './uploads.js';
+import { createTools } from './tools.js';
+import { icon as i } from './icons.js';
+import { rack } from './rack.js';
+import { demoRequest, resetDemo, updateDemoMachine } from './demo.js';
+
+const $ = (s) => document.querySelector(s),
+  root = $('#root'),
+  overlay = $('#overlay'),
+  confirmBox = $('#confirm');
+const demo = new URLSearchParams(location.search).get('demo') === '1';
+const esc = (v) =>
+  String(v ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  );
+const cap = (v) => String(v || '').replace(/^./, (c) => c.toUpperCase());
+const clamp = (v) => Math.max(0, Math.min(100, v || 0));
+const pct = (part, total) => (total ? (100 * part) / total : null);
+const fmtPct = (n, d = 1) => (Number.isFinite(n) ? Number(n.toFixed(d)) + '%' : '—');
+const bytes = (n, d = 1) => {
+  if (!Number.isFinite(n) || n < 0) return '—';
+  let k = 0;
+  while (n >= 1024 && k < 5) {
+    k++;
+    n /= 1024;
+  }
+  return Number(n.toFixed(d)) + ' ' + ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'][k];
+};
+const uptime = (t) => {
+  if (!t) return '—';
+  const n = Math.floor(t / 60),
+    h = Math.floor(n / 60),
+    d = Math.floor(h / 24);
+  return d ? `${d}d ${h % 24}h` : h ? `${h}h ${n % 60}m` : n ? `${n}m` : `${Math.round(t)}s`;
+};
+const age = (t) => {
+  const m = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60));
+  return m < 1
+    ? 'Now'
+    : m < 60
+      ? m + 'm ago'
+      : m < 1440
+        ? Math.floor(m / 60) + 'h ago'
+        : Math.floor(m / 1440) + 'd ago';
+};
+function read(k, d) {
+  try {
+    return JSON.parse(localStorage.getItem('atlas.' + k) ?? 'null') ?? d;
+  } catch {
+    return d;
+  }
+}
+function save(k, v) {
+  try {
+    localStorage.setItem('atlas.' + k, JSON.stringify(v));
+  } catch {}
+}
+const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas</span>`;
+const pages = {
+  overview: ['LayoutDashboard', 'Overview'],
+  guests: ['Boxes', 'Containers & VMs'],
+  consoles: ['SquareTerminal', 'Consoles'],
+  files: ['FolderOpen', 'File explorer'],
+  services: ['Activity', 'Services'],
+  startup: ['ListRestart', 'Startup'],
+  storage: ['HardDrive', 'Storage'],
+  health: ['ShieldCheck', 'Health & backups'],
+  errors: ['TriangleAlert', 'Error logs'],
+  updates: ['ArrowDownToLine', 'Updates'],
+  tasks: ['History', 'Task history'],
+  users: ['UserRound', 'Users'],
+};
+const periods = { hour: '1H', day: '24H', week: '7D', month: '30D', year: '1Y' };
+const actions = {
+  start: ['Play', 'Start'],
+  shutdown: ['Power', 'Shut down'],
+  reboot: ['RotateCw', 'Restart'],
+  reset: ['Zap', 'Hard reset'],
+};
+let config = { powerEnabled: demo, protectedIds: [] },
+  user = '',
+  resources = [],
+  tasks = [],
+  historyData = [],
+  taskError = '',
+  historyError = '',
+  currentNode = '',
+  page = 'overview',
+  mode = 'usage',
+  period = 'hour',
+  timer,
+  toastTimer,
+  refreshed = 0,
+  taskTime = 0,
+  chartTime = 0,
+  chartNode = '',
+  serviceFocus = null,
+  busy = false,
+  seq = 0,
+  detailVersion = 0,
+  detailGuest = null,
+  activeHistory = [],
+  pending = false;
+let pinned = [],
+  interval = Number(read('refresh', 30)),
+  light = read('light', false),
+  collapsed = read('collapsed', false);
+let filters = defaults();
+function defaults() {
+  return { search: '', kind: 'all', state: 'all', order: 'vmid', dir: 1 };
+}
+function theme() {
+  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  save('light', light);
+}
+theme();
+function toast(msg) {
+  const n = $('#notice');
+  n.textContent = msg;
+  n.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => n.classList.remove('visible'), 3400);
+}
+function btn(action, html, cls = '', more = '') {
+  return `<button type="button" class="${cls}" data-action="${action}" ${more}>${html}</button>`;
+}
+function ib(action, ico, label, cls = '', more = '') {
+  return btn(action, i(ico), `ib ${cls}`, `aria-label="${esc(label)}" title="${esc(label)}" ${more}`);
+}
+function link(label, cls = '', suffix = '') {
+  return config.nativeUrl
+    ? `<a class="${cls}" href="${esc(config.nativeUrl + suffix)}" target="_blank" rel="noopener noreferrer">${label} ${i('ExternalLink', 15)}</a>`
+    : '';
+}
+const empty = (text) => `<div class="empty">${i('Inbox', 22)}<span>${esc(text)}</span></div>`;
+const stateBadge = (s) =>
+  `<span class="status ${['running', 'online', 'available'].includes(s) ? 'ok' : ''}"><b></b>${esc(cap(s || 'unknown'))}</span>`;
+const typeIcon = (g) => i(g.type === 'qemu' ? 'Monitor' : 'Box', 17);
+const displayName = (g) => g.name || `${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid}`;
+const nodes = () => resources.filter((r) => r.type === 'node');
+const scoped = () => resources.filter((r) => r.node === currentNode);
+const guests = () => scoped().filter((r) => ['qemu', 'lxc'].includes(r.type));
+const guestsById = (id) => resources.find((g) => g.vmid === Number(id));
+const stores = () => scoped().filter((r) => r.type === 'storage');
+const taskList = () => tasks.filter((t) => !t.node || t.node === currentNode);
+const reports = ['health', 'startup', 'errors', 'updates'];
+let logScope = null;
+const canReport = () => demo || user === 'root@pam';
+function setCapacity(rows) {
+  if (!Array.isArray(rows)) return;
+  for (const [index, s] of stores().entries()) {
+    const info = rows.find((r) => r.storage === s.storage);
+    if (!Number.isFinite(info?.avail)) continue;
+    s.avail = info.avail;
+    const txt = $('[data-capacity="' + index + '"]');
+    if (txt) txt.textContent = bytes(s.avail) + ' available';
+  }
+}
+const helpers = {
+  setCapacity,
+  taskName,
+  age,
+  openErrors(g, options) {
+    if (!canReport() || !g) return;
+    if (overlay.open) overlay.close();
+    if (page === 'consoles' && desk.list().some((t) => t.vmid === Number(g.vmid) && t.type === g.type)) {
+      return panels.errors(g, options);
+    }
+    expandErrors(g);
+  },
+  examineSpace(g) {
+    return showSpace(g, helpers);
+  },
+  i,
+  esc,
+  btn,
+  ib,
+  bytes,
+  toast,
+  request,
+  config: () => config,
+  demo,
+  stores,
+  currentNode: () => currentNode,
+  refresh,
+  modal,
+  overlay,
+  empty,
+  guests: () => resources.filter((g) => g.vmid),
+  target,
+  user: () => user,
+  link,
+  select,
+  showGuest,
+  openMachine,
+  canMachine,
+  login,
+  go,
+  updateDemoMachine,
+  consoleChanged,
+  fileClipboard: {},
+  taskDetail,
+  fileNavChanged,
+  consoleSelected,
+  uploadDisc: (options) => {
+    const account = user;
+    return uploadDisc((path, body) => {
+      if (!account || user !== account) throw Error('Account changed. Transfer stopped.');
+      return request(path, body);
+    }, options);
+  },
+  openFiles: (...args) => panels.files(...args),
+  canClosePanel: (id, quiet) => panels.canClose(id, quiet),
+};
+const desk = createWorkspace(helpers),
+  uploads = createUploads(helpers),
+  mainTools = createTools({
+    ...helpers,
+    fileNavChanged: () => {
+      if (tools === mainTools) fileNavChanged();
+    },
+  }),
+  panels = createPanels(helpers, desk, {
+    page: () => page,
+    canReport,
+    expandErrors,
+    selectTools(value) {
+      const next = value || mainTools;
+      if (tools !== next) {
+        tools = next;
+        fileDepth = tools.fileDepth();
+        restoringFolder = false;
+      }
+      syncArrows();
+    },
+    changed: fileNavChanged,
+    read,
+    save,
+  });
+let tools = mainTools;
+function destroyFiles() {
+  panels.destroy();
+  mainTools.destroy();
+  clearStorage();
+  clearUpdates();
+  logScope = null;
+  tools = mainTools;
+}
+
+// History stores opaque indices only. The signed-in tab owns the view data,
+// and walking the history can only select screens or existing console tiles.
+let trail = [],
+  position = 0,
+  navId = '',
+  nativeHistory = false,
+  consoleGroup = read('consoleGroup', true);
+// File history stays on this connection. Browser entries contain only page
+// and relative step numbers, never machine names, paths or file contents.
+let folderStep = 0,
+  fileDepth = 0,
+  restoringFolder = false;
+function filesVisible() {
+  return !!user && !!panels.visibleFile();
+}
+function fileTarget() {
+  const el = panels.visibleFile();
+  return (
+    !!el &&
+    (page === 'files' ||
+      el.matches(':hover') ||
+      el.contains(document.activeElement) ||
+      !!el.closest('.panel-current'))
+  );
+}
+function expandErrors(g) {
+  if (!g || !canReport()) return;
+  logScope = target(g);
+  go('errors', { node: g.node });
+}
+function mountFiles() {
+  const el = $('#files');
+  panels.mount(el);
+  mainTools.mount(el);
+}
+function fileNavChanged() {
+  if (!filesVisible()) return;
+  const depth = tools.fileDepth();
+  const delta = depth - fileDepth;
+  fileDepth = depth;
+  if (restoringFolder) {
+    restoringFolder = false;
+  } else if (
+    nativeHistory &&
+    history.state?.atlas === navId &&
+    history.state.position === position &&
+    !overlay.open
+  ) {
+    if (delta > 0) {
+      trail.splice(position + 1);
+      folderStep++;
+      writeMarker();
+    } else if (delta < 0 && folderStep > 0) {
+      const move = Math.min(-delta, folderStep);
+      folderStep -= move;
+      history.go(-move);
+    }
+  }
+  syncArrows();
+}
+function stepInside(delta) {
+  if (!filesVisible() || document.querySelector('dialog[open]')) return false;
+  return tools.navFiles(delta);
+}
+function browsingKey(e) {
+  if (
+    !fileTarget() ||
+    e.defaultPrevented ||
+    e.target.closest?.('.ac-output,dialog') ||
+    e.ctrlKey ||
+    e.metaKey ||
+    e.shiftKey
+  )
+    return;
+  const delta =
+    e.key === 'BrowserBack' || (e.altKey && e.key === 'ArrowLeft')
+      ? -1
+      : e.key === 'BrowserForward' || (e.altKey && e.key === 'ArrowRight')
+        ? 1
+        : 0;
+  if (delta && stepInside(delta)) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}
+document.addEventListener('keydown', browsingKey);
+let sideButton;
+document.addEventListener(
+  'mousedown',
+  (e) => {
+    if (e.button !== 3 && e.button !== 4) return;
+    const delta = e.button === 3 ? -1 : 1;
+    sideButton = undefined;
+    if (filesVisible() && e.target.closest?.('.file-root') && tools.canNavigateFiles(delta)) {
+      e.preventDefault();
+      sideButton = delta;
+    }
+  },
+  true,
+);
+document.addEventListener(
+  'mouseup',
+  (e) => {
+    if (e.button !== 3 && e.button !== 4) return;
+    if (sideButton === (e.button === 3 ? -1 : 1)) {
+      e.preventDefault();
+      stepInside(sideButton);
+    }
+    sideButton = undefined;
+  },
+  true,
+);
+document.addEventListener(
+  'auxclick',
+  (e) => {
+    if ((e.button === 3 || e.button === 4) && e.target.closest?.('.file-root') && filesVisible())
+      e.preventDefault();
+  },
+  true,
+);
+
+function writeMarker(replace = false) {
+  try {
+    history[replace ? 'replaceState' : 'pushState']({ atlas: navId, position, folder: folderStep }, '');
+    history.scrollRestoration = 'manual';
+    nativeHistory = true;
+  } catch {
+    nativeHistory = false;
+  }
+}
+function beginHistory() {
+  navId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  position = 0;
+  trail = [{ page, node: currentNode, filters, guest: null, tile: null, y: 0 }];
+  writeMarker(true);
+}
+function arrows() {
+  return `<div class="navhistory">${ib('back', 'ChevronRight', 'Back')}${ib('forward', 'ChevronRight', 'Forward')}</div>`;
+}
+function syncArrows() {
+  for (const b of document.querySelectorAll('.navhistory button')) {
+    const back = b.dataset.action === 'back';
+    const folders = filesVisible() && !overlay.open && tools.canNavigateFiles(back ? -1 : 1);
+    b.disabled = !folders && (back ? position === 0 : position >= trail.length - 1);
+    b.title = folders ? (back ? 'Previous folder' : 'Next folder') : back ? 'Back' : 'Forward';
+  }
+}
+function remember(next, { node = currentNode, guest = null, tile = null, expanded = false } = {}) {
+  const here = trail[position];
+  if (
+    !here ||
+    (next === here.page &&
+      here.node === node &&
+      here.guest === guest &&
+      here.tile === tile &&
+      (here.expanded || false) === expanded)
+  )
+    return;
+  here.filters = { ...filters };
+  here.y = window.scrollY;
+  folderStep = 0;
+  restoringFolder = false;
+  trail.splice(++position);
+  trail.push({
+    page: next,
+    expanded,
+    node,
+    guest,
+    tile,
+    filters: next === page && node === currentNode ? { ...filters } : defaults(),
+    y: next === page ? window.scrollY : 0,
+  });
+  writeMarker();
+  syncArrows();
+}
+function moveHistory(direction) {
+  if (!trail[position + direction]) return;
+  if (nativeHistory && history.state?.atlas === navId && history.state.position === position)
+    history.go(direction);
+  else restore(position + direction);
+}
+function restore(index) {
+  if (!user || !trail[index]) return;
+  const old = trail[position],
+    entry = trail[index];
+  old.filters = { ...filters };
+  old.y = window.scrollY;
+  position = index;
+  const changed = entry.node !== currentNode && nodes().some((n) => n.node === entry.node);
+  if (changed) currentNode = entry.node;
+  page = entry.page;
+  filters = { ...entry.filters };
+  $('.layout')?.classList.remove('open');
+  detailVersion++;
+  detailGuest = null;
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+  shell();
+  render(true);
+  scrollTo(0, entry.y);
+  if (page === 'consoles') {
+    if (entry.tile && desk.list().some((t) => Number(t.vmid) === entry.tile)) desk.jump(entry.tile);
+    else desk.grid();
+  }
+  refreshOnEntry(changed);
+  if (entry.guest) showGuest(guestsById(entry.guest), true);
+}
+window.addEventListener('popstate', async (event) => {
+  if (!user) return;
+  if (overlay.open && (machineDirty(overlay) || machineBusy(overlay)) && event.state?.atlas === navId) {
+    const oldKey = navId;
+    if (!(await canLeaveMachine(overlay))) {
+      if (oldKey === navId) history.go(position - event.state.position + folderStep - (event.state.folder || 0));
+      return;
+    }
+  }
+  if (event.state?.atlas !== navId) {
+    nativeHistory = false;
+    return;
+  }
+  const marker = event.state.folder || 0;
+  const before = folderStep;
+  folderStep = marker;
+  if (event.state.position === position) {
+    if (marker === before) return;
+    const delta = marker < before ? -1 : 1;
+    if (fileTarget() && tools.canNavigateFiles(delta) && !document.querySelector('dialog[open]')) {
+      restoringFolder = true;
+      if (stepInside(delta)) return;
+      restoringFolder = false;
+    }
+    // Skip markers left behind by an old or closed connection.
+    if (delta < 0 && position > 0) history.go(-marker - 1);
+    else if (delta > 0 && position < trail.length - 1) history.forward();
+    return;
+  }
+  if (fileTarget() && !document.querySelector('dialog[open]') && Math.abs(event.state.position - position) === 1) {
+    const delta = Math.sign(event.state.position - position);
+    if (tools.canNavigateFiles(delta)) {
+      folderStep = before;
+      history.go(-delta);
+      restoringFolder = true;
+      if (stepInside(delta)) return;
+      restoringFolder = false;
+    }
+  }
+  restoringFolder = false;
+  dismissContext();
+  dismissDialogs();
+  restore(event.state.position);
+});
+function go(next, { node = currentNode, tile = null, expanded = false } = {}) {
+  dismissContext();
+  remember(next, { node, tile, expanded });
+  const switched = currentNode !== node;
+  page = next;
+  currentNode = node;
+  filters = trail[position]?.filters || defaults();
+  shell();
+  render();
+  scrollTo(0, 0);
+  if (next === 'consoles' && !tile) desk.grid();
+  refreshOnEntry(switched);
+}
+function consoleSelected(vmid) {
+  if (page === 'consoles' && user && !overlay.open)
+    remember('consoles', { tile: vmid == null ? null : Number(vmid) });
+}
+function consoleChanged() {
+  const group = $('#openConsoles');
+  if (!user || !group) return;
+  const tiles = desk.list();
+  panels.reconcile(tiles);
+  const nav = $('aside nav'),
+    offset = nav.scrollTop;
+  $('#consoleCount').textContent = tiles.length || '';
+  $('#toggleConsoles').setAttribute('aria-expanded', String(consoleGroup));
+  $('#addConsole').disabled = desk.slots() >= 12 || (!demo && !config.consoleEnabled);
+  group.hidden = !consoleGroup;
+  // Change indicators in place on hover or reconnect. Only rebuild when
+  // a console is opened, closed, renamed, or reordered.
+  const key = JSON.stringify(tiles.map((t) => [t.vmid, t.name, t.type]));
+  if (group.dataset.items !== key) {
+    group.dataset.items = key;
+    group.innerHTML =
+      tiles
+        .map((t) => {
+          const id = Number(t.vmid),
+            title = (t.name || (t.type === 'qemu' ? 'VM' : 'LXC')) + ' · ' + id;
+          return `<div class="sideconsole" data-tile="${id}">
+      ${btn('jumpConsole', typeIcon(t) + `<span>${esc(t.name || (t.type === 'qemu' ? 'VM ' : 'LXC ') + id)}</span><small>${id}</small><b class="light"></b>`, 'sidejump', `data-id="${id}" aria-label="Show ${esc(title)}"`)}
+      ${ib('closeConsole', 'X', 'Close ' + title, 'sideclose', `data-id="${id}"`)}</div>`;
+        })
+        .join('') || '<p>No open consoles</p>';
+  }
+  for (const [index, t] of tiles.entries()) {
+    const row = group.children[index];
+    row.classList.toggle('selected', page === 'consoles' && !!t.active);
+    row.querySelector('b').classList.toggle('on', /^(connected|live|simulated)$/i.test(t.state));
+    row.querySelector('.sidejump').title = `${t.name} · ${t.vmid} · ${t.state}`;
+  }
+  nav.scrollTop = offset;
+}
+const pinKey = () => `pins.${demo ? 'demo' : user}`;
+const accounts = !demo && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('atlas-sessions') : null;
+if (accounts)
+  accounts.onmessage = () => {
+    if (user) login('Your session changed in another tab. Reload to use the current account.');
+  };
+async function request(path, body) {
+  if (demo) return demoRequest(path, body);
+  const account = user;
+  const binary = body instanceof Blob;
+  const res = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    body: binary ? body : body ? JSON.stringify(body) : undefined,
+    headers: {
+      ...(account ? { 'X-Atlas-Account': encodeURIComponent(account) } : {}),
+      ...(body ? { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' } : {}),
+    },
+    cache: 'no-store',
+    redirect: 'error',
+    signal: AbortSignal.timeout(
+      binary ? 100000 : path.startsWith('/api/vmfiles/') ? 95000 : path.startsWith('/api/sftp/') ? 75000 : 35000,
+    ),
+  });
+  const data = await res.json().catch(() => null);
+  if (account !== user) throw Error('Your session changed.');
+  if (res.status === 401 && user) login(data?.error || 'Your session expired. Sign in again.');
+  if (!res.ok || !data)
+    throw Error(data?.error || 'Atlas could not load this request. Refresh to check your session.');
+  if (path === '/api/login' || path === '/api/logout') accounts?.postMessage('changed');
+  return data;
+}
+function login(error = '', two = false) {
+  dismissContext();
+  dismissDialogs();
+  restoringFolder = false;
+  folderStep = fileDepth = 0;
+  trail = [];
+  navId = '';
+  desk.destroy();
+  uploads.destroy();
+  destroyFiles();
+  clearInterval(timer);
+  seq++;
+  user = '';
+  busy = false;
+  resources = [];
+  tasks = [];
+  historyData = [];
+  detailGuest = null;
+  activeHistory = [];
+  pinned = [];
+  currentNode = '';
+  page = 'overview';
+  filters = defaults();
+  refreshed = taskTime = chartTime = 0;
+  chartNode = '';
+  serviceFocus = null;
+  overlay.close();
+  confirmBox.close();
+  overlay.replaceChildren();
+  confirmBox.replaceChildren();
+  document.title = 'Sign in · Atlas';
+  root.innerHTML = `<main class="signin">
+    <div class="authhead">${brand}${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}</div>
+    <section class="authbody"><div class="loginbox">
+    <p class="eyebrow">${i(two ? 'ShieldCheck' : 'Server', 15)} PROXMOX VE</p>
+    <h1>${two ? 'Verify your login' : 'Sign in to Atlas'}</h1>
+    <p>${two ? 'Enter the code from your authenticator app.' : 'Use your Proxmox VE account to continue.'}</p>
+    <form id="sign" method="post">
+    ${
+      two
+        ? `<label>Verification code<input required name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,8}" maxlength="8" placeholder="000000"></label>`
+        : `<label>Username<span class="entry">${i('UserRound')}<input required name="username" placeholder="user@pam" autocomplete="username" autocapitalize="none" spellcheck="false"></span></label>
+    <label>Password<span class="entry">${i('LockKeyhole')}<input type="password" name="password" required autocomplete="current-password">${ib('show', 'Eye', 'Show password')}</span></label>`
+    }
+    <div role="alert" id="err">${esc(error)}</div>
+    <button class="primary wide" type="submit">${two ? 'Verify code' : 'Sign in'}</button></form>
+    <div class="authlinks">${two ? btn('cancelOtp', 'Back to sign in', 'textbtn') : `<a href="?demo=1">Explore the demo</a>`}${demo ? link('Open Proxmox VE') : ''}</div></div>
+    <div class="art" aria-hidden="true">${rack()}</div></section></main>`;
+  if (two) $('input[name=otp]').focus();
+  $('#sign').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.currentTarget,
+      b = f.querySelector('button[type=submit]'),
+      body = Object.fromEntries(new FormData(f));
+    if (body.username) {
+      body.username = body.username.trim();
+      if (!body.username.includes('@')) body.username += '@pam';
+    }
+    b.disabled = true;
+    b.textContent = 'Checking…';
+    $('#err').textContent = '';
+    try {
+      const result = await request('/api/login', body);
+      if (result.tfa && config.fileSessionEnabled && body.username === 'root@pam' && !f.elements.otp) {
+        // Keep the original form while this user verifies the second factor.
+        // Submit both factors together. Never cache the password in a session.
+        f.elements.password.type = 'password';
+        f.elements.password.readOnly = true;
+        f.elements.username.readOnly = true;
+        f.querySelector('[data-action=show]')?.remove();
+        $('#err').insertAdjacentHTML(
+          'beforebegin',
+          '<label>Verification code<input required name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6,8}" maxlength="8" placeholder="000000"></label>',
+        );
+        $('.authlinks').innerHTML = btn('cancelOtp', 'Back to sign in', 'textbtn');
+        b.disabled = false;
+        b.textContent = 'Verify code';
+        f.elements.otp.focus();
+        setTimeout(() => {
+          if (f.isConnected && !b.disabled) {
+            f.reset();
+            login('Verification expired. Sign in again.');
+          }
+        }, 120000);
+        return;
+      }
+      f.reset();
+      if (result.tfa) return login('', true);
+      if (!config.nativeUrl) config = await request('/api/config');
+      await start(result.username);
+    } catch (e) {
+      if (f.elements.otp && f.elements.password) {
+        f.reset();
+        return login(e.message);
+      }
+      if (two && /expired/i.test(e.message)) return login(e.message);
+      if ($('#err')) $('#err').textContent = e.message;
+      b.disabled = false;
+      b.textContent = two ? 'Verify code' : 'Sign in';
+    }
+  };
+}
+function start(username) {
+  user = username;
+  beginHistory();
+  pinned = config.persistWorkspace === false ? [] : read(pinKey(), demo ? [100, 101, 103] : []);
+  if (!Array.isArray(pinned)) pinned = [];
+  root.innerHTML = `<div class="layout"><div class="scrim" data-action="nav"></div><aside id="atlasSidebar"></aside><div class="workspace"><header></header><main id="main"><div class="loading">Loading resources…</div></main><div id="desk" hidden></div><div id="files" hidden></div></div></div>`;
+  desk.mount($('#desk'));
+  mountFiles();
+  shell();
+  schedule();
+  return refresh();
+}
+function shell() {
+  if (!user) return;
+  const navScroll = $('aside nav')?.scrollTop || 0;
+  const layout = $('.layout');
+  layout.classList.toggle('collapsed', collapsed);
+  layout.classList.toggle('console-page', page === 'consoles');
+  const oldFocus = document.activeElement;
+  const previous = oldFocus?.matches('aside button, header button') ? oldFocus.dataset : null;
+  const pins = resources.filter((g) => g.vmid && pinned.includes(g.vmid));
+  $('aside').innerHTML =
+    `<div class="sidehead">${brand}${demo ? '<span class="demotag">Demo</span>' : ''}${ib('nav', 'X', 'Close menu', 'mobile')}</div>
+    <nav><h3>Workspace</h3>${Object.entries(pages)
+      .filter(([v]) => !reports.includes(v) || canReport())
+      .map(([v, [ico, title]]) =>
+        btn(
+          'page',
+          i(ico) + `<span>${title}</span>` + (v === 'guests' ? `<small>${guests().length}</small>` : ''),
+          page === v ? 'selected' : '',
+          `data-page="${v}" ${page === v ? 'aria-current="page"' : ''}`,
+        ),
+      )
+      .join('')}
+    <div class="sidegroup">
+      ${btn('toggleConsoles', i('ChevronDown', 14) + '<span>Open consoles</span><small id="consoleCount"></small>', 'sidegrouptitle', 'id="toggleConsoles" aria-controls="openConsoles"')}
+      ${btn('addConsole', '+', 'sideadd', 'id="addConsole" aria-label="Add console" title="Add console"')}
+    </div><div id="openConsoles"></div>
+    <h3>Nodes</h3>${
+      nodes()
+        .map((n) =>
+          btn(
+            'node',
+            i('Server') +
+              `<span>${esc(n.node)}</span><b class="light ${n.status === 'online' ? 'on' : ''}" title="${esc(n.status)}"></b>`,
+            currentNode === n.node ? 'current' : '',
+            `data-node="${esc(n.node)}"`,
+          ),
+        )
+        .join('') || '<p>No nodes visible</p>'
+    }
+    <h3>Pinned</h3>${pins.map((g) => btn('guest', typeIcon(g) + `<span>${esc(displayName(g))}</span><b class="light ${g.status === 'running' ? 'on' : ''}"></b>`, 'pinlink', `data-id="${g.vmid}"`)).join('') || `<p>Pin a container or VM here.</p>`}</nav>
+    <div class="sidefoot">${link('Proxmox VE', 'native')}${btn('settings', i('Settings') + 'Preferences')}
+    <div class="profile"><div class="avatar">${esc(user[0].toUpperCase())}</div><div><strong>${esc(user.split('@')[0])}</strong><small>${demo ? 'Demo session' : esc(user.split('@').slice(1).join('@'))}</small></div>${ib('logout', 'LogOut', demo ? 'Exit demo' : 'Sign out')}</div></div>`;
+  $('header').innerHTML =
+    `${ib('nav', 'PanelLeft', collapsed ? 'Expand sidebar' : 'Collapse sidebar', 'desktop', `aria-expanded="${!collapsed}" aria-controls="atlasSidebar"`)}${ib('nav', 'Menu', 'Open menu', 'mobile', `aria-expanded="${layout.classList.contains('open')}" aria-controls="atlasSidebar"`)}${arrows()}<div class="divider"></div>
+    <span class="crumb">Datacenter</span>${i('ChevronRight', 14)}<span class="crumb end">${esc(currentNode || 'Cluster')}</span>
+    ${btn('search', i('Search', 16) + '<span>Search by name or ID…</span><kbd>Ctrl K</kbd>', 'searchbar', 'aria-label="Search containers & VMs"')}
+    ${ib('refresh', 'RefreshCw', 'Refresh data', busy ? 'spinning' : '')}${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}`;
+  consoleChanged();
+  syncArrows();
+  $('aside nav').scrollTop = navScroll;
+  if (previous) {
+    const matching = Array.from(document.querySelectorAll('aside button, header button')).find(
+      (b) =>
+        Object.keys(previous).every((k) => b.dataset[k] === previous[k]) && b.className === oldFocus.className,
+    );
+    matching?.focus({ preventScroll: true });
+  }
+  document.title = `${pages[page][1]} · Atlas${demo ? ' demo' : ''}`;
+}
+const periodicPage = () => ['overview', 'guests', 'tasks'].includes(page);
+function refreshOnEntry(switched) {
+  if (!user || document.hidden || (busy && !switched)) return;
+  const cutoff = Date.now() - 1000 * (interval || 60);
+  if (
+    (switched && periodicPage()) ||
+    (page === 'overview' && (chartNode !== currentNode || chartTime < cutoff)) ||
+    (page === 'tasks' && taskTime < cutoff) ||
+    (periodicPage() && interval && refreshed < cutoff)
+  )
+    refresh();
+}
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && interval && !document.querySelector('dialog[open]')) refreshOnEntry(false);
+});
+function schedule() {
+  clearInterval(timer);
+  if ([10, 30, 60, 120].includes(interval))
+    timer = setInterval(() => {
+      if (user && periodicPage() && !document.hidden && !busy && !document.querySelector('dialog[open]'))
+        refresh();
+    }, 1000 * interval);
+}
+function target(g) {
+  return { node: g.node, type: g.type, ...(g.vmid ? { vmid: g.vmid } : {}) };
+}
+// Bound drawing cost on high-resolution nodes, leaving missing intervals empty.
+function reduceSamples(data) {
+  if (data.length <= 300) return data;
+  const step = Math.ceil(data.length / 300),
+    out = [];
+  for (let j = 0; j < data.length; j += step) {
+    const group = data.slice(j, j + step),
+      point = { time: group[0].time };
+    for (const key of ['cpu', 'mem', 'maxmem', 'memused', 'memtotal', 'netin', 'netout']) {
+      const nums = group.map((d) => d[key]).filter(Number.isFinite);
+      if (nums.length) point[key] = nums.reduce((x, y) => x + y, 0) / nums.length;
+    }
+    out.push(point);
+  }
+  return out;
+}
+const series = async (n, p) =>
+  reduceSamples(await request('/api/history?' + new URLSearchParams({ ...target(n), period: p })));
+async function refresh(manual = false) {
+  if (!user) return;
+  const token = ++seq;
+  busy = true;
+  $('header [data-action=refresh]')?.classList.add('spinning');
+  try {
+    const data = await request('/api/resources');
+    if (token !== seq) return;
+    const n =
+      data.find((r) => r.type === 'node' && r.node === currentNode) ||
+      data.find((r) => r.type === 'node' && r.status === 'online') ||
+      data.find((r) => r.type === 'node');
+    const withTasks = ['overview', 'tasks'].includes(page),
+      withChart = page === 'overview';
+    const [a, b] = await Promise.allSettled([
+      withTasks ? request('/api/tasks') : null,
+      withChart && n ? series(n, period) : [],
+    ]);
+    if (token !== seq) return;
+    resources = data;
+    currentNode = n?.node || data.find((g) => g.node)?.node || '';
+    if (trail[position]) trail[position].node = currentNode;
+    if (withTasks) {
+      tasks = (a.value || []).sort((a, b) => b.starttime - a.starttime);
+      taskError = a.reason?.message || '';
+      taskTime = Date.now();
+    }
+    if (withChart) {
+      historyData = b.value || [];
+      historyError = b.reason?.message || '';
+      chartTime = Date.now();
+      chartNode = currentNode;
+    }
+    refreshed = Date.now();
+    busy = false;
+    shell();
+    render();
+    if ((page === 'overview' && !withChart) || (page === 'tasks' && !withTasks)) return refresh(manual);
+    if (manual) toast('Data refreshed');
+  } catch (e) {
+    if (!user || token !== seq) return;
+    busy = false;
+    shell();
+    if (refreshed) render();
+    else $('#main').innerHTML = '';
+    $('#main').insertAdjacentHTML(
+      'afterbegin',
+      `<div class="warning">${i('TriangleAlert')}${esc(e.message)} ${refreshed ? 'Showing the last update.' : ''} ${btn('refresh', 'Retry', 'textbtn')}</div>`,
+    );
+  } finally {
+    if (token === seq) busy = false;
+  }
+}
+
+function render(keepReport = false) {
+  if (!user) return;
+  $('#main').hidden = page === 'consoles' || page === 'files';
+  $('#desk').hidden = page !== 'consoles';
+  if (page !== 'consoles') {
+    desk.exitGrid();
+    if (document.fullscreenElement && $('#desk').contains(document.fullscreenElement))
+      document.exitFullscreen().catch(() => {});
+  }
+  panels.update(trail[position]?.expanded);
+  desk.refresh();
+  if (filesVisible()) {
+    tools.files();
+    fileDepth = tools.fileDepth();
+    syncArrows();
+  }
+  // Release a previous report (including its in-flight service queue) when hidden.
+  if (page === 'consoles' || page === 'files') {
+    $('#main').replaceChildren();
+    delete $('#main').dataset.view;
+    return;
+  }
+  // History, pins and preferences must not re-scan a node behind a dialog.
+  if (
+    keepReport &&
+    $('#main').dataset.node === currentNode &&
+    ((reports.includes(page) && $('#report-' + page)) ||
+      (page === 'services' && $('#services')) ||
+      (page === 'storage' && $('#diskMap')))
+  )
+    return;
+  const main = $('#main'),
+    view = JSON.stringify([page, currentNode]);
+  if (main.dataset.view !== view) {
+    main.dataset.view = view;
+    main.dataset.arrive = main.dataset.arrive === 'a' ? 'b' : 'a';
+  }
+  main.dataset.node = currentNode;
+  const f = document.activeElement,
+    search = f?.id === 'filter',
+    pos = f?.selectionStart;
+  const n = nodes().find((r) => r.node === currentNode);
+  $('#main').innerHTML = `<div class="title"><div><h1>${pages[page][1]}</h1>
+    <div class="sub">${n ? `${stateBadge(n.status)}<span>·</span>Uptime ${uptime(n.uptime)}` : esc(currentNode)}${demo ? `<span>·</span><span class="preview">Sample data</span>` : ''}</div></div>
+    <div class="sync">${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}
+    ${btn('settings', i('SlidersHorizontal', 15) + (periodicPage() && interval ? interval + 's' : 'Manual'), 'thin', 'aria-label="Refresh preferences"')}</div></div>
+    ${page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && canReport() ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
+  if (reports.includes(page) && canReport()) {
+    if (logScope?.node !== currentNode) logScope = null;
+    showReport($('#report-' + page), page, helpers, logScope, (g) => {
+      logScope = g ? target(g) : null;
+    });
+  }
+  if (page === 'storage') {
+    uploads.render($('#uploads'));
+    showStorage($('#diskMap'), helpers);
+  }
+  if (page === 'services') {
+    showServices($('#services'), helpers, serviceFocus);
+    serviceFocus = null;
+  }
+  if (page === 'users') tools.users($('#users'));
+  if (search && $('#filter')) {
+    $('#filter').focus({ preventScroll: true });
+    $('#filter').setSelectionRange(pos, pos);
+  }
+}
+function smallChart(values, color) {
+  if (values.length < 2) return '';
+  const arr = values.slice(-50),
+    lo = Math.min(...arr),
+    range = Math.max(0.001, Math.max(...arr) - lo);
+  const line = arr
+    .map(
+      (v, j) =>
+        (j ? 'L' : 'M') +
+        ((j / (arr.length - 1)) * 106).toFixed(1) +
+        ',' +
+        (36 - ((v - lo) / range) * 31).toFixed(1),
+    )
+    .join(' ');
+  return `<svg class="spark" viewBox="0 0 106 45" preserveAspectRatio="none" aria-hidden="true" style="color:var(--${color})"><defs><linearGradient id="${color}mini" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".31"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path d="${line} L106,45 H0Z" fill="url(#${color}mini)"/><path d="${line}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function metrics(n) {
+  const gs = guests(),
+    run = gs.filter((g) => g.status === 'running').length;
+  const used = n.disk,
+    max = n.maxdisk;
+  const metric = (ico, title, value, detail, color, viz) =>
+    `<article class="card metric" style="--color:var(--${color})"><div>${i(ico, 17)}${title}</div><strong>${value}</strong><small>${detail}</small>${viz}</article>`;
+  return `<div class="metrics">
+    ${metric('Cpu', 'CPU usage', fmtPct(n.cpu * 100), `${n.maxcpu || '—'} logical CPUs`, 'orange', smallChart(historyData.map((d) => d.cpu).filter(Number.isFinite), 'orange'))}
+    ${metric('MemoryStick', 'Memory', fmtPct(pct(n.mem, n.maxmem)), `${bytes(n.mem)} / ${bytes(n.maxmem)}`, 'purple', smallChart(historyData.map((d) => pct(d.memused, d.memtotal)).filter(Number.isFinite), 'purple'))}
+    ${metric('HardDrive', 'Root disk', fmtPct(pct(used, max)), `${bytes(used)} / ${bytes(max)}`, 'blue', `<div class="segments"><div style="width:${clamp(pct(used, max))}%"></div></div>`)}
+    ${metric('Boxes', 'Running now', `${run}<em> / ${gs.length}</em>`, `${gs.filter((g) => g.type === 'qemu').length} VMs · ${gs.filter((g) => g.type === 'lxc').length} containers`, 'green', `<div class="donut" style="--p:${clamp(pct(run, gs.length))}%"></div>`)}
+    </div>`;
+}
+function chartPanel(arr, error, detail = false) {
+  const values = arr.map((d) =>
+    mode === 'usage' ? [d.cpu * 100, pct(d.memused ?? d.mem, d.memtotal ?? d.maxmem)] : [d.netin, d.netout],
+  );
+  const labels = mode === 'usage' ? ['CPU', 'Memory'] : ['Inbound', 'Outbound'];
+  const high = mode === 'usage' ? 100 : Math.max(4, ...values.flat().filter(Number.isFinite)) * 1.08;
+  const format = (v) => (mode === 'usage' ? fmtPct(v) : Number.isFinite(v) ? bytes(v) + '/s' : '—');
+  const time = (t) =>
+    new Date(t * 1000).toLocaleString(
+      [],
+      ['hour', 'day'].includes(period)
+        ? { hour: '2-digit', minute: '2-digit', hour12: false }
+        : { month: 'short', day: 'numeric' },
+    );
+  const enough = values.length > 1 && values.some((pair) => pair.some(Number.isFinite));
+  const paths = ['orange', 'purple']
+    .map((color, k) => {
+      const id = (detail ? 'detail' : 'node') + color;
+      let line = '',
+        fill = '',
+        sx,
+        last;
+      for (let j = 0; j <= values.length; j++) {
+        const v = values[j]?.[k];
+        if (!Number.isFinite(v)) {
+          if (sx !== undefined) {
+            fill += `L${last},200L${sx},200Z`;
+            sx = undefined;
+          }
+          continue;
+        }
+        const x = ((j / (values.length - 1)) * 760).toFixed(1),
+          y = (200 - clamp((v * 100) / high) * 2).toFixed(1);
+        const mid = (Number(last) + Number(x)) / 2;
+        const segment =
+          sx === undefined
+            ? `M${x},${y}`
+            : `C${mid},${(200 - clamp((values[j - 1][k] * 100) / high) * 2).toFixed(1)} ${mid},${y} ${x},${y}`;
+        sx ??= x;
+        last = x;
+        line += segment;
+        fill += segment;
+      }
+      return `<g style="color:var(--${color})"><defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".24"/><stop offset="1" stop-color="currentColor" stop-opacity=".005"/></linearGradient></defs><path d="${fill}" fill="url(#${id})"/><path d="${line}" stroke="currentColor" stroke-width="2" fill="none" vector-effect="non-scaling-stroke"/></g>`;
+    })
+    .reverse()
+    .join('');
+  const ticks = (n, f) => Array.from({ length: n + 1 }, (_, j) => f(j / n)).join('');
+  return `<section class="card chart ${mode}"><div class="panelhead">
+    <h2>Performance</h2><div class="switch">${Object.entries(periods)
+      .map(([v, l]) =>
+        btn('period', l, period === v ? 'active' : '', `data-period="${v}" aria-pressed="${period === v}"`),
+      )
+      .join('')}</div></div>
+    <div class="legend"><span>${labels[0]}</span><span>${labels[1]}</span>${btn('mode', i(mode === 'usage' ? 'Network' : 'Cpu', 15) + (mode === 'usage' ? 'Network' : 'Resources'), 'textbtn')}</div>
+    ${
+      !enough
+        ? empty(error || 'No samples for this period')
+        : `<div class="plot">
+    ${ticks(4, (f) => `<div class="gridline" style="bottom:${f * 100}%"><span>${esc(format(high * f))}</span></div>`)}
+    <svg viewBox="0 0 760 200" preserveAspectRatio="none" role="img" aria-label="${labels.join(' and ')} over ${periods[period]}">${paths}</svg>
+    <div class="xaxis">${ticks(4, (f) => `<span>${time(arr[Math.round(f * (arr.length - 1))].time)}</span>`)}</div>
+    <div class="tracker" hidden><div></div></div></div>`
+    }</section>`;
+}
+document.addEventListener('pointermove', (e) => {
+  const plot = e.target.closest('.plot');
+  if (!plot) return;
+  const arr = plot.closest('dialog') ? activeHistory : historyData;
+  const r = plot.getBoundingClientRect(),
+    j = Math.round((clamp(((e.clientX - r.left) * 100) / r.width) / 100) * (arr.length - 1)),
+    d = arr[j];
+  if (!d) return;
+  const el = plot.querySelector('.tracker');
+  el.hidden = false;
+  el.style.left = (100 * j) / (arr.length - 1) + '%';
+  el.classList.toggle('flip', j > arr.length / 2);
+  el.firstElementChild.innerHTML =
+    `<small>${new Date(d.time * 1000).toLocaleString()}</small>` +
+    (mode === 'usage'
+      ? `CPU ${fmtPct(d.cpu * 100)}<br>Memory ${fmtPct(pct(d.memused ?? d.mem, d.memtotal ?? d.maxmem))}`
+      : `In ${bytes(d.netin)}/s<br>Out ${bytes(d.netout)}/s`);
+});
+document.addEventListener('pointerout', (e) => {
+  const p = e.target.closest('.plot');
+  if (p && !p.contains(e.relatedTarget)) p.querySelector('.tracker').hidden = true;
+});
+const names = {
+  push_file: 'File transfer',
+  qmrollback: 'Restore snapshot',
+  vzrollback: 'Restore snapshot',
+  vzdump: 'Backup',
+  vncproxy: 'Console',
+  vncshell: 'Shell',
+  spiceproxy: 'Console',
+  termproxy: 'Terminal',
+  aptupdate: 'Package update',
+  imgcopy: 'Disk copy',
+  download: 'Download',
+  startall: 'Start all',
+  stopall: 'Stop all',
+};
+function taskName(t) {
+  return (
+    names[t.type] ||
+    cap(
+      t.type
+        .replace(/^(qm|vz)/, '')
+        .replace('shutdown', 'shut down')
+        .replace('rollback', 'restore snapshot')
+        .replaceAll('_', ' ')
+        .replace('config', 'configuration'),
+    )
+  );
+}
+function result(t) {
+  return !t.endtime
+    ? ['Clock', 'Active', 'blue']
+    : t.status === 'OK'
+      ? ['CircleCheck', 'Success', 'green']
+      : t.status?.startsWith('WARN')
+        ? ['TriangleAlert', 'Warning', 'orange']
+        : ['CircleAlert', 'Error', 'red'];
+}
+function taskRow(t, full) {
+  const [ico, msg, c] = result(t),
+    g = guestsById(t.id);
+  return btn(
+    'task',
+    `<span style="color:var(--${c})" title="${msg}">${i(ico, 17)}</span><span class="taskname">${esc(taskName(t))}<small>${esc(g ? displayName(g) : t.id || t.node)}</small></span>${full ? `<span class="who">${esc(t.user)}</span><span class="outcome" style="color:var(--${c})">${msg}</span>` : ''}<time title="${esc(new Date(t.starttime * 1000).toLocaleString())}">${age(t.starttime)}</time>`,
+    'taskrow',
+    `data-task="${tasks.indexOf(t)}"`,
+  );
+}
+function recent() {
+  return `<section class="card recent"><div class="panelhead"><h2>Recent tasks</h2>${btn('page', 'View all', 'textbtn', 'data-page="tasks"')}</div>
+  ${
+    taskList()
+      .slice(0, 5)
+      .map((t) => taskRow(t, false))
+      .join('') || empty(taskError || 'No recent tasks')
+  }</section>`;
+}
+function taskPage() {
+  return `<section class="card log"><div class="panelhead"><h2>Recent tasks</h2>${select('taskFilter', 'All results', { Success: 'Success', Active: 'Active', Warning: 'Warning', Error: 'Error' }, filters.state)}</div>${
+    taskList()
+      .filter((t) => filters.state === 'all' || result(t)[1] === filters.state)
+      .map((t) => taskRow(t, true))
+      .join('') || empty(taskError || 'No matching tasks')
+  }</section>`;
+}
+const meter = (v, c = 'orange') =>
+  `<div class="meter"><b style="width:${clamp(v)}%;background:var(--${v > 90 ? 'red' : c})"></b></div>`;
+function storagePage() {
+  return `<div id="diskMap"></div><h2 class="st-title">Proxmox storage</h2><div class="storage">${
+    stores()
+      .map(
+        (
+          s,
+          index,
+        ) => `<section class="card"><div class="panelhead">${i('Database')}<h2>${esc(s.storage)}</h2>${stateBadge(s.status)}</div><strong>${fmtPct(pct(s.disk, s.maxdisk))}</strong>
+  ${meter(pct(s.disk, s.maxdisk), 'blue')}<div class="sub">${bytes(s.disk)} used of ${bytes(s.maxdisk)} · <span data-capacity="${index}">${Number.isFinite(s.avail) ? bytes(s.avail) + ' available' : bytes(s.maxdisk - s.disk) + ' unallocated'}</span></div>
+  ${facts([
+    ['Backend', s.plugintype],
+    ['Scope', s.shared ? 'Shared' : 'Local'],
+    ['Content', s.content?.split(',').join(', ')],
+  ])}</section>`,
+      )
+      .join('') || empty('No visible storage')
+  }</div>`;
+}
+function select(id, label, opts, value) {
+  return `<div class="select"><select aria-label="${label}" id="${id}">${Object.entries({ all: label, ...opts })
+    .map(([v, n]) => `<option value="${v}" ${v === String(value) ? 'selected' : ''}>${n}</option>`)
+    .join('')}</select>${i('ChevronDown', 14)}</div>`;
+}
+const match = (g, q) =>
+  [displayName(g), g.vmid, g.tags, g.node, g.type, g.type === 'qemu' ? 'vm' : 'ct']
+    .join(' ')
+    .toLowerCase()
+    .includes(q.trim().toLowerCase());
+function listed() {
+  const { state, kind, search, order, dir } = filters;
+  return guests()
+    .filter(
+      (g) =>
+        match(g, search) &&
+        (kind === 'all' || g.type === kind) &&
+        (state === 'all' || g.status === state || (state === 'pinned' && pinned.includes(g.vmid))),
+    )
+    .sort(
+      (a, b) =>
+        dir * (typeof a[order] === 'number' ? a[order] - b[order] : String(a[order]).localeCompare(b[order])),
+    );
+}
+function guestTable() {
+  const sort = (key, label) =>
+    btn(
+      'sort',
+      label + i(filters.order === key ? (filters.dir === 1 ? 'ArrowUp' : 'ArrowDown') : 'ArrowUpDown', 13),
+      '',
+      `data-order="${key}"`,
+    );
+  return `<section class="card guests"><div class="panelhead"><h2>Containers &amp; VMs <span class="total">${listed().length}</span></h2><div class="controls"><label class="filter">${i('Search', 16)}<input id="filter" aria-label="Filter by name or ID" value="${esc(filters.search)}" placeholder="Filter by name or ID…" type="search"></label>
+  ${select('kind', 'All types', { qemu: 'VMs', lxc: 'Containers' }, filters.kind)}${select('state', 'All states', { running: 'Running', stopped: 'Stopped', pinned: 'Pinned' }, filters.state)}</div></div>
+  <div class="scroll"><table><thead><tr><th>${sort('name', 'Name')}</th><th>${sort('vmid', 'ID')}</th><th>Type</th><th>${sort('status', 'Status')}</th><th>${sort('cpu', 'CPU')}</th><th>${sort('mem', 'Memory')}</th><th>${sort('uptime', 'Uptime')}</th><th aria-label="Details"></th></tr></thead>
+  <tbody>${rows()}</tbody></table></div></section>`;
+}
+function rows() {
+  return (
+    listed()
+      .map(
+        (
+          g,
+        ) => `<tr data-action="guest" data-id="${g.vmid}"><td><button type="button"><span class="type ${g.type}">${typeIcon(g)}</span><span class="name">${esc(displayName(g))}</span>${pinned.includes(g.vmid) ? i('Pin', 13) : ''}</button></td>
+    <td>${g.vmid}</td><td>${g.type === 'qemu' ? 'VM' : 'LXC'}</td><td>${stateBadge(g.status)}</td>
+    <td><div class="usagebar">${meter(g.cpu * 100)}${fmtPct(g.cpu * 100)}</div></td>
+    <td><div class="usagebar">${meter(pct(g.mem, g.maxmem), 'purple')}${bytes(g.mem)}</div></td><td>${uptime(g.uptime)}</td><td>${i('ChevronRight', 16)}</td></tr>`,
+      )
+      .join('') ||
+    `<tr><td colspan="8">${empty('No matching containers or VMs')}${btn('clear', 'Clear filters', 'textbtn')}</td></tr>`
+  );
+}
+
+function facts(data) {
+  return `<dl>${data.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v ?? '—')}</dd></div>`).join('')}</dl>`;
+}
+function modal(title, body, cls = '', extra = '') {
+  overlay.className = cls;
+  overlay.innerHTML = `<div class="modalhead"><h2 id="modalTitle">${title}</h2>${extra}${ib('close', 'X', 'Close')}</div><div class="modalbody">${body}</div>`;
+  if (!overlay.open) overlay.showModal();
+}
+function search() {
+  modal(
+    'Find a container or VM',
+    `<label class="filter finder">${i('Search')}<input id="find" placeholder="Name, ID, node or tag" aria-label="Search all containers and VMs" autocomplete="off"></label><div class="results"></div>`,
+    'palette',
+  );
+  const f = $('#find');
+  f.oninput = () => {
+    $('.results').innerHTML =
+      resources
+        .filter((g) => g.vmid && match(g, f.value))
+        .map((g) =>
+          btn(
+            'guest',
+            typeIcon(g) +
+              `<span>${esc(displayName(g))}</span><small>${esc(g.node)} · ${g.vmid}</small>${stateBadge(g.status)}`,
+            '',
+            `data-id="${g.vmid}"`,
+          ),
+        )
+        .join('') || empty('No matching containers or VMs');
+  };
+  f.onkeydown = (e) => {
+    if (e.key === 'Enter') $('.results button')?.click();
+    if (e.key === 'ArrowDown') $('.results button')?.focus();
+  };
+  f.oninput();
+  f.focus();
+}
+function settings() {
+  modal(
+    'Preferences',
+    `<div class="setting">Refresh interval${select('interval', 'Manual', { 10: '10 seconds', 30: '30 seconds', 60: '1 minute', 120: '2 minutes' }, interval || 'all')}</div>
+    <p>Overview, Containers &amp; VMs and Task history refresh while visible. Console meters update every five seconds. Storage and Services refresh on demand.</p>
+    <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
+    <div class="setting">Power controls<span>${demo ? 'Simulated' : config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
+    ${canReport() && (demo || config.filePermissionsEnabled) ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
+    <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
+    ${demo ? `<div class="setting">Sample data${btn('reset', 'Reset demo', 'thin')}</div>` : ''}<p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.1.0</p>`,
+  );
+}
+function taskDetail(t) {
+  const g = guestsById(t.id);
+  modal(
+    esc(taskName(t)),
+    facts([
+      ['Node', t.node],
+      ['Target', g ? `${displayName(g)} (${t.id})` : t.id || '—'],
+      ['Result', t.status || 'Active'],
+      ['Account', t.user],
+      ['Started', new Date(t.starttime * 1000).toLocaleString()],
+      ['Duration', t.endtime ? t.endtime - t.starttime + 's' : 'In progress'],
+      ['Task ID', t.upid],
+    ]) +
+      (g ? btn('guest', 'View details', 'thin', `data-id="${g.vmid}"`) : '') +
+      '<section class="tasklog"><div><strong>Task output</strong><button type="button" class="textbtn" data-log="copy">Copy page</button><button class="textbtn" type="button" data-log="refresh">Refresh</button></div><pre tabindex="0" aria-label="Task output"></pre><div><button type="button" class="thin" data-log="prev">Previous</button><button type="button" class="thin" data-log="next">Next</button></div></section>',
+  );
+  const log = overlay.querySelector('.tasklog'),
+    output = log.querySelector('pre');
+  const prev = log.querySelector('[data-log="prev"]'),
+    next = log.querySelector('[data-log="next"]');
+  let start = 0;
+  async function readLog() {
+    log.querySelectorAll('button').forEach((b) => (b.disabled = true));
+    prev.hidden = start === 0;
+    next.hidden = true;
+    output.textContent = 'Reading output…';
+    try {
+      const response = demo
+        ? {
+            lines: [
+              { n: 1, t: 'Demo task · ' + taskName(t) },
+              { n: 2, t: t.status || 'In progress' },
+            ],
+          }
+        : await request('/api/manage/tasklog', { node: t.node, upid: t.upid, start });
+      output.textContent = response.lines.map((row) => row.n + '  ' + row.t).join('\n') || 'No output yet.';
+      next.hidden = !response.more;
+      output.scrollTop = 0;
+    } catch (e) {
+      output.textContent = e.message;
+    } finally {
+      log.querySelectorAll('button').forEach((b) => (b.disabled = false));
+    }
+  }
+  log.onclick = async (e) => {
+    const action = e.target.dataset.log;
+    if (!action) return;
+    if (action === 'copy') {
+      try {
+        await navigator.clipboard.writeText(output.textContent);
+        toast('Task output copied');
+      } catch {
+        const range = document.createRange();
+        range.selectNodeContents(output);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        toast('Press Ctrl+C to copy task output.');
+      }
+      return;
+    }
+    start += action === 'prev' ? -100 : action === 'next' ? 100 : 0;
+    readLog();
+  };
+  readLog();
+}
+function canMachine(id, action) {
+  const g = guestsById(id);
+  if (!g || !user) return false;
+  if (action === 'details') return true;
+  if (action === 'errors') return canReport() && !g.template;
+  if (g.template) return false;
+  if (action === 'services') return g.type === 'lxc' && (demo || user === 'root@pam');
+  if (Object.hasOwn(actions, action)) {
+    if (!config.powerEnabled || config.protectedIds.includes(Number(g.vmid))) return false;
+    if (action === 'start') return g.status === 'stopped';
+    return g.status === 'running' && (action !== 'reset' || (g.type === 'qemu' && (demo || user === 'root@pam')));
+  }
+  if (action === 'edit') return !g.template && (demo || (config.machineSettingsEnabled && user === 'root@pam'));
+  return (
+    !g.template &&
+    g.status === 'running' &&
+    (action === 'files' || (action === 'console' && (demo || config.consoleEnabled)))
+  );
+}
+async function openMachine(id, action) {
+  if (!canMachine(id, action)) return;
+  const g = guestsById(id);
+  if (action === 'details') return showGuest(g);
+  if (action === 'errors') return helpers.openErrors(g);
+  if (action === 'services') {
+    if (overlay.open) overlay.close();
+    serviceFocus = Number(id);
+    go('services', { node: g.node });
+    return;
+  }
+  if (Object.hasOwn(actions, action)) return powerDialog(action, g);
+  if (action === 'edit') {
+    if (!overlay.open) remember(page, { guest: g.vmid, tile: trail[position]?.tile || null });
+    detailVersion++;
+    detailGuest = g;
+    return editMachine(g, helpers);
+  }
+  overlay.close();
+  if (action === 'console') {
+    go('consoles', { tile: g.vmid });
+    desk.add(g);
+  } else if (page === 'consoles' && desk.list().some((t) => t.vmid === g.vmid)) await helpers.openFiles(g);
+  else {
+    go('files');
+    await tools.pick(g);
+  }
+}
+function canNode(name) {
+  return (
+    (demo || (user === 'root@pam' && config.powerEnabled && config.nodeRestartEnabled)) &&
+    nodes().some((n) => n.node === name && n.status === 'online')
+  );
+}
+function restartNode(name) {
+  if (!canNode(name) || pending || confirmBox.open) return;
+  const phrase = 'RESTART ' + name,
+    account = user;
+  confirmBox.innerHTML =
+    '<div class="modalhead"><h2 id="confirmTitle">Restart node ' +
+    esc(name) +
+    '?</h2></div>' +
+    '<div class="modalbody"><p>Every running VM and container on this node will be interrupted. Atlas may disconnect.</p>' +
+    (demo ? '<p>This is a simulation.</p>' : '') +
+    '<label class="restart-label">Type <strong>' +
+    esc(phrase) +
+    '</strong> to continue<input autocomplete="off" spellcheck="false"></label>' +
+    '<div class="power">' +
+    btn('cancel', 'Cancel', 'thin') +
+    '<button type="button" class="restart-confirm" disabled>Restart node</button></div><div role="alert" id="actionError"></div></div>';
+  const input = confirmBox.querySelector('input'),
+    send = confirmBox.querySelector('.restart-confirm'),
+    cancel = confirmBox.querySelector('[data-action=cancel]');
+  input.oninput = () => {
+    send.disabled = input.value !== phrase;
+  };
+  send.onclick = async () => {
+    if (!canNode(name) || account !== user || pending || input.value !== phrase || !confirmBox.open) return;
+    pending = input.disabled = send.disabled = cancel.disabled = true;
+    try {
+      if (!demo) await request('/api/node/reboot', { node: name, confirmation: input.value });
+      confirmBox.close();
+      toast(demo ? 'Demo only. No node restarted.' : 'Restart requested for ' + name + '.');
+    } catch (e) {
+      if (send.isConnected) {
+        confirmBox.querySelector('#actionError').textContent = e.message;
+        cancel.disabled = false;
+      }
+    } finally {
+      pending = false;
+    }
+  };
+  confirmBox.showModal();
+  input.focus();
+}
+function pinButton(g) {
+  return ib(
+    'pin',
+    'Pin',
+    pinned.includes(g.vmid) ? 'Unpin from sidebar' : 'Pin to sidebar',
+    pinned.includes(g.vmid) ? 'pinned' : '',
+    `data-id="${g.vmid}"`,
+  );
+}
+async function showGuest(g, restored = false) {
+  if (!g) return;
+  if (!restored) remember(page, { guest: Number(g.vmid), tile: trail[position]?.tile || null });
+  const v = ++detailVersion;
+  detailGuest = g;
+  activeHistory = [];
+  const name = esc(displayName(g));
+  modal(
+    name,
+    `<div class="sub">${typeIcon(g)}${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid} · ${esc(g.node)} ${stateBadge(g.status)}</div><div id="detail"><div class="loading">Loading details…</div></div>`,
+    'drawer',
+    arrows() + pinButton(g),
+  );
+  syncArrows();
+  const [s, h] = await Promise.allSettled([
+    request('/api/status?' + new URLSearchParams(target(g))),
+    series(g, period),
+  ]);
+  if (v !== detailVersion || !$('#detail') || !overlay.open) return;
+  activeHistory = h.value || [];
+  const d = { ...g, ...s.value };
+  if (s.value?.status) g.status = s.value.status;
+  const state = overlay.querySelector('.sub .status');
+  if (state) state.outerHTML = stateBadge(d.status);
+  const controls = config.protectedIds.includes(g.vmid)
+    ? `<p>${i('ShieldCheck', 15)} Power controls are locked for this machine.</p>`
+    : !config.powerEnabled
+      ? '<p>Power controls are disabled.</p>'
+      : s.value && !d.template && ['running', 'stopped'].includes(d.status)
+        ? `<div class="power">${(d.status === 'running' ? ['reboot', 'shutdown'] : ['start']).map((a) => btn('power', i(actions[a][0], 15) + actions[a][1], 'thin', `data-power="${a}"`)).join('')}</div>`
+        : '';
+  $('#detail').innerHTML = `${s.reason ? `<div class="warning">${esc(s.reason.message)}</div>` : ''}
+    <div class="setting">${controls}${link('Open in Proxmox', 'textbtn', `/#v1:0:=${g.type}%2F${g.vmid}:4:5:::::::`)}</div>
+    <div class="guesttools">${g.status === 'running' && (demo || config.consoleEnabled) ? btn('console', i('SquareTerminal', 16) + 'Console', 'primary') : ''}${g.status === 'running' ? btn('files', i('FolderOpen', 15) + 'Files', 'thin') : ''}${canMachine(g.vmid, 'edit') ? btn('editMachine', i('SlidersHorizontal', 15) + 'Edit settings', 'thin') : ''}${canMachine(g.vmid, 'services') ? btn('machineServices', i('Activity', 15) + 'Services', 'thin') : ''}${btn('inspect', i('Archive', 15) + 'Snapshots & notes', 'thin')}</div>
+    <div class="tags">${(g.tags || '')
+      .split(/[;, ]/)
+      .filter(Boolean)
+      .map((t) => `<span>${esc(t)}</span>`)
+      .join('')}</div>
+    ${canReport() && !g.template ? '<div id="networkAccess"></div>' : ''}
+    ${chartPanel(activeHistory, h.reason?.message, true)}
+    ${facts([
+      ['Uptime', uptime(d.uptime)],
+      ['CPU', `${fmtPct(d.cpu * 100)} · ${d.cpus || d.maxcpu} vCPUs`],
+      ['Memory', `${bytes(d.mem)} / ${bytes(d.maxmem)}`],
+      ['Disk allocation', bytes(d.maxdisk)],
+      ['Received', bytes(d.netin)],
+      ['Sent', bytes(d.netout)],
+      ['Disk reads', bytes(d.diskread)],
+      ['Disk writes', bytes(d.diskwrite)],
+    ])}`;
+  if ($('#networkAccess')) showAddresses($('#networkAccess'), g, helpers);
+}
+function powerDialog(a, g = detailGuest) {
+  if (!g || pending || confirmBox.open || !canMachine(g.vmid, a)) return;
+  confirmBox.innerHTML = `<div class="modalhead"><h2 id="confirmTitle">${actions[a][1]} ${esc(displayName(g))}?</h2></div>
+    <div class="modalbody"><p>${esc(g.node)} · ${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid}</p><p>${a === 'reset' ? 'A hard reset skips shutdown. Unsaved work may be lost and files can be damaged. ' : ''}${demo ? 'This changes the demo only.' : a === 'start' ? 'This will power on the selected machine.' : 'Running services will be interrupted.'}</p>
+    <div class="power">${btn('cancel', 'Cancel', 'thin')}${btn('sendPower', actions[a][1], a === 'reset' ? 'restart-confirm' : 'primary', `data-power="${a}" data-id="${g.vmid}" data-node="${esc(g.node)}" data-kind="${g.type}"`)}</div><div role="alert" id="actionError"></div></div>`;
+  confirmBox.showModal();
+}
+async function issuePower(a, d) {
+  if (pending || !confirmBox.open) return;
+  const g = guestsById(d.id);
+  if (!canMachine(d.id, a) || g.node !== d.node || g.type !== d.kind) {
+    confirmBox.close();
+    toast('Machine state changed. Refresh before retrying.');
+    return;
+  }
+  pending = true;
+  confirmBox.querySelectorAll('button').forEach((b) => (b.disabled = true));
+  try {
+    await request('/api/power', { ...target(g), action: a });
+    confirmBox.close();
+    overlay.close();
+    toast(demo ? 'Demo updated' : `${actions[a][1]} requested. Check Task history for the result.`);
+    await refresh();
+    if (!demo)
+      setTimeout(() => {
+        if (user && !overlay.open) refresh();
+      }, 4000);
+  } catch (e) {
+    if (!$('#actionError')) return;
+    $('#actionError').textContent = e.message;
+    $('#confirm [data-action=cancel]').disabled = false;
+  } finally {
+    pending = false;
+  }
+}
+overlay.onclose = () => {
+  if (overlay.open) return;
+  if (user && trail[position]?.guest && position > 0) moveHistory(-1);
+  detailGuest = null;
+  activeHistory = [];
+  detailVersion++;
+  overlay.replaceChildren();
+};
+overlay.oncancel = (e) => {
+  if (machineBusy(overlay) || machineDirty(overlay)) {
+    e.preventDefault();
+    canLeaveMachine(overlay).then((ok) => {
+      if (ok) overlay.close();
+    });
+  }
+};
+window.addEventListener('beforeunload', (e) => {
+  if (machineDirty(overlay) || machineBusy(overlay)) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+});
+confirmBox.oncancel = (e) => {
+  if (pending) e.preventDefault();
+};
+for (const el of [overlay, confirmBox])
+  el.onclick = async (e) => {
+    if (e.target !== el || pending) return;
+    const r = el.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
+      if (el !== overlay || (await canLeaveMachine(overlay))) el.close();
+    }
+  };
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    $('.layout')?.classList.remove('open');
+    $('header .mobile')?.setAttribute('aria-expanded', 'false');
+  }
+  if (
+    !overlay.open &&
+    !document.querySelector('dialog[open]') &&
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === 'k' &&
+    user &&
+    !confirmBox.open
+  ) {
+    e.preventDefault();
+    detailVersion++;
+    detailGuest = null;
+    search();
+  }
+});
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'filter') {
+    filters.search = e.target.value;
+    $('tbody').innerHTML = rows();
+    $('.total').textContent = listed().length;
+  }
+});
+document.addEventListener('change', (e) => {
+  const { id, value } = e.target;
+  if (id === 'interval') {
+    interval = Number(value) || 0;
+    save('refresh', interval);
+    schedule();
+    render(true);
+  }
+  if (['state', 'kind', 'taskFilter'].includes(id)) {
+    filters[id === 'kind' ? 'kind' : 'state'] = value;
+    render();
+  }
+});
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-action]');
+  if (!b || b.disabled) return;
+  const d = b.dataset,
+    id = Number(d.id),
+    a = d.action;
+  if (!['nav', 'toggleConsoles', 'closeConsole'].includes(a)) {
+    $('.layout')?.classList.remove('open');
+    $('header .mobile')?.setAttribute('aria-expanded', 'false');
+  }
+  switch (a) {
+    case 'show': {
+      const f = $('input[name=password]'),
+        show = f.type === 'password';
+      f.type = show ? 'text' : 'password';
+      b.innerHTML = i(show ? 'EyeOff' : 'Eye');
+      b.setAttribute('aria-label', (b.title = show ? 'Hide password' : 'Show password'));
+      break;
+    }
+    case 'cancelOtp':
+      login();
+      break;
+    case 'theme':
+      light = !light;
+      theme();
+      if (!user) {
+        b.innerHTML = i(light ? 'Moon' : 'Sun');
+        break;
+      }
+      shell();
+      if (overlay.open) settings();
+      break;
+    case 'back':
+    case 'forward':
+      if (!stepInside(a === 'back' ? -1 : 1)) moveHistory(a === 'back' ? -1 : 1);
+      break;
+    case 'expandFiles':
+    case 'returnFiles':
+    case 'returnErrors':
+    case 'expandErrors':
+    case 'hideFiles':
+      await panels.action(b);
+      break;
+    case 'toggleConsoles':
+      consoleGroup = !consoleGroup;
+      save('consoleGroup', consoleGroup);
+      consoleChanged();
+      break;
+    case 'addConsole':
+      if (page !== 'consoles') go('consoles');
+      desk.picker();
+      break;
+    case 'jumpConsole':
+      go('consoles', { tile: id });
+      desk.jump(id);
+      break;
+    case 'closeConsole':
+      desk.close(id);
+      break;
+    case 'nav':
+      if (matchMedia('(max-width: 900px)').matches) {
+        const open = $('.layout').classList.toggle('open');
+        $('header .mobile').setAttribute('aria-expanded', String(open));
+      } else {
+        collapsed = !collapsed;
+        save('collapsed', collapsed);
+        shell();
+      }
+      break;
+    case 'refresh':
+      await refresh(true);
+      break;
+    case 'page':
+      if (d.page === 'errors') logScope = null;
+      go(d.page);
+      break;
+    case 'console': {
+      const g = detailGuest;
+      overlay.close();
+      go('consoles', { tile: Number(g.vmid) });
+      desk.add(g);
+      break;
+    }
+    case 'files': {
+      const g = detailGuest;
+      overlay.close();
+      go('files');
+      tools.pick(g);
+      break;
+    }
+    case 'machineServices':
+      if (detailGuest) await openMachine(detailGuest.vmid, 'services');
+      break;
+    case 'editMachine':
+      if (detailGuest) await openMachine(detailGuest.vmid, 'edit');
+      break;
+    case 'inspect':
+      await tools.inspect(detailGuest);
+      break;
+    case 'node':
+      go(page, { node: d.node });
+      break;
+    case 'period':
+    case 'mode':
+      if (a === 'mode') mode = mode === 'usage' ? 'network' : 'usage';
+      else period = d.period;
+      if (overlay.open && detailGuest) {
+        if (a === 'period') chartTime = 0;
+        await showGuest(detailGuest, true);
+      } else if (a === 'period') await refresh();
+      else render(true);
+      break;
+    case 'clear':
+      filters = defaults();
+      render();
+      break;
+    case 'sort':
+      filters.dir = filters.order === d.order ? -filters.dir : ['cpu', 'mem', 'uptime'].includes(d.order) ? -1 : 1;
+      filters.order = d.order;
+      render();
+      break;
+    case 'search':
+      search();
+      break;
+    case 'guest':
+      await showGuest(guestsById(id));
+      break;
+    case 'filePermissions':
+      if (canReport() && (demo || config.filePermissionsEnabled)) {
+        const account = user;
+        await showFilePermissions(
+          helpers,
+          (snapshot, vmid) => {
+            if (account !== user) return;
+            mainTools.applyFileAccess(snapshot, vmid);
+            panels.applyFileAccess(snapshot, vmid);
+          },
+          settings,
+        );
+      }
+      break;
+    case 'settings':
+      settings();
+      break;
+    case 'task':
+      taskDetail(tasks[d.task]);
+      break;
+    case 'pin':
+      pinned = pinned.includes(id) ? pinned.filter((v) => v !== id) : [...pinned, id];
+      if (config.persistWorkspace !== false) save(pinKey(), pinned);
+      b.outerHTML = pinButton(guestsById(id));
+      shell();
+      render(true);
+      break;
+    case 'unpin':
+      pinned = [];
+      if (config.persistWorkspace !== false) save(pinKey(), pinned);
+      shell();
+      render(true);
+      overlay.close();
+      toast('Pins cleared');
+      break;
+    case 'power':
+      powerDialog(d.power);
+      break;
+    case 'sendPower':
+      await issuePower(d.power, d);
+      break;
+    case 'cancel':
+      confirmBox.close();
+      break;
+    case 'close':
+      if (await canLeaveMachine(overlay)) overlay.close();
+      break;
+    case 'reset':
+      uploads.destroy();
+      destroyFiles();
+      mountFiles();
+      desk.mount($('#desk'));
+      delete helpers.fileClipboard.demoFilePermissions;
+      resetDemo();
+      overlay.close();
+      await refresh();
+      toast('Sample data restored');
+      break;
+    case 'logout':
+      if ((mainTools.unsaved() || panels.unsaved()) && !(await ask('Sign out and discard unsaved file changes?')))
+        break;
+      if (demo) {
+        location.assign('./');
+        break;
+      }
+      try {
+        await request('/api/logout', {});
+        login();
+      } catch {
+        login('Could not confirm sign-out. Close this window and sign out again.');
+      }
+      break;
+  }
+});
+async function init() {
+  if (demo) return start('demo@pve');
+  try {
+    config = await request('/api/config');
+    const session = await request('/api/session').catch(() => null);
+    if (session) return start(session.username);
+    login();
+  } catch {
+    root.innerHTML = `<main class="loading">Atlas could not reach the gateway. <a href="?demo=1">Open demo</a></main>`;
+  }
+}
+installDialogs();
+installContext({ openMachine, canMachine, canNode, restartNode });
+init();

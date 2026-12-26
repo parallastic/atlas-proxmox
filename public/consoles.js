@@ -1,0 +1,875 @@
+import {
+  getPrefs,
+  configure,
+  releaseTerminal,
+  watchPointer,
+  focusConsole,
+  openTerminal,
+  displayPrefs,
+} from './console-tools.js';
+// Only tiles own noVNC clients. Refreshing the rest of the dashboard must not
+// replace their canvases, request new tickets or move keyboard focus.
+export function createWorkspace({
+  i,
+  esc,
+  request,
+  demo,
+  toast,
+  guests,
+  config,
+  user,
+  openFiles,
+  openErrors,
+  canClosePanel = () => true,
+  consoleChanged = () => {},
+  consoleSelected = () => {},
+}) {
+  const limit = 12,
+    tiles = new Map();
+  let desk, grid, picker, focus, chooser, choices, hooks, monitor, readingPending, drag;
+  const prefs = getPrefs();
+  const actions = configure({ prefs, toast, esc, demo, tiles, reconnect: connect });
+  const name = (g) => g.name || (g.type === 'qemu' ? 'VM ' : 'LXC ') + g.vmid;
+  const kind = (g) => (g.type === 'qemu' ? 'VM' : 'LXC');
+  const enabled = () => demo || config().consoleEnabled !== false;
+  const locked = (g) => (config().consoleBlockedIds || []).some((id) => Number(id) === Number(g.vmid));
+  const available = (g) =>
+    g && ['qemu', 'lxc'].includes(g.type) && !g.template && g.status === 'running' && enabled() && !locked(g);
+  const find = (id) => guests().find((g) => String(g.vmid) === String(id));
+  const label = (g) => `${kind(g)} ${g.vmid} · ${g.node}`;
+  const button = (action, html, title, cls = 'ib') =>
+    `<button type="button" class="${cls}" data-desk="${action}" aria-label="${esc(title)}" title="${esc(title)}">${html}</button>`;
+  const addButton = () =>
+    button('add', '<span aria-hidden="true">+</span> Add console', 'Add console', 'primary ac-add');
+  const tileButton = (t, action) => t.el.querySelector('[data-desk="' + action + '"]');
+  const slots = () => tiles.size + [...tiles.values()].filter((t) => t.panel).length;
+  const full = () => toast('All 12 slots are in use. Close a console or a side panel to free a slot.');
+
+  function mount(el) {
+    destroy();
+    desk = el;
+    hooks = new AbortController();
+    desk.innerHTML = `<div class="title"><div><h1>Consoles</h1>
+      <div class="sub"><span class="ac-count"></span>${demo ? '<span>·</span><span class="ac-sim">Simulated · No live connections</span>' : ''}</div>
+      </div><div class="ac-actions">${button('restore', i('ListRestart', 16) + 'Restore layout', 'Restore saved layout', 'thin')}${button('save', i('Pin', 16) + 'Save layout', 'Save layout', 'thin')}${button('grid', i('LayoutDashboard', 16) + ' All consoles', 'Show all consoles', 'thin')}${button('wall', i('Scan', 16) + 'Full grid', 'Fill page with consoles', 'thin ac-wall')}${addButton()}</div></div>
+      <section class="card ac-empty">
+        <div class="ac-illustration" aria-hidden="true">${i('SquareTerminal', 38)}${i('Monitor', 38)}</div>
+        <h2></h2><p></p>${addButton()}
+      </section>
+      <div class="ac-grid" aria-label="Open consoles"></div>
+      <dialog class="ac-picker" aria-labelledby="ac-title"><div class="modalhead">
+        <h2 id="ac-title">Add console</h2>${button('dismiss', i('X'), 'Close console picker')}</div>
+        <div class="modalbody"><label class="filter finder">${i('Search', 17)}<input type="search" placeholder="Find a running container or VM" aria-label="Find a running container or VM" autocomplete="off"></label>
+        <div class="ac-choices"></div><p class="ac-note"></p></div></dialog>`;
+    grid = desk.querySelector('.ac-grid');
+    picker = desk.querySelector('.ac-picker');
+    chooser = picker.querySelector('input');
+    choices = picker.querySelector('.ac-choices');
+    grid.addEventListener('focusin', () => consoleChanged(), { signal: hooks.signal });
+    const options = { signal: hooks.signal };
+    grid.addEventListener('pointerdown', startDrag, options);
+    grid.addEventListener('pointermove', moveDrag, options);
+    grid.addEventListener('pointerup', endDrag, options);
+    grid.addEventListener('lostpointercapture', endDrag, options);
+    grid.addEventListener('pointercancel', endDrag, options);
+    grid.addEventListener('keydown', moveByKey, options);
+    window.addEventListener('blur', cancelDrag, options);
+    grid.addEventListener(
+      'focusout',
+      () =>
+        queueMicrotask(() => {
+          if (desk) consoleChanged();
+        }),
+      { signal: hooks.signal },
+    );
+    chooser.oninput = renderChoices;
+    chooser.onkeydown = (e) => {
+      if (e.key === 'Enter') choices.querySelector('button:not(:disabled)')?.click();
+    };
+    desk.addEventListener('click', click, { signal: hooks.signal });
+    desk.addEventListener(
+      'keydown',
+      (e) => {
+        // Let noVNC handle guest keystrokes. Don't let them reach Atlas shortcuts.
+        if (e.target.closest('.ac-output,dialog')) e.stopPropagation();
+      },
+      { signal: hooks.signal },
+    );
+    document.addEventListener(
+      'keydown',
+      (e) => {
+        if (drag && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelDrag();
+          return;
+        }
+        if (
+          e.key !== 'Escape' ||
+          !desk.classList.contains('wall-mode') ||
+          document.fullscreenElement ||
+          document.querySelector('dialog[open]') ||
+          // Shells, editors and VM desktops own Escape while they have focus.
+          e.target.closest('.ac-output,.ac-find,.ac-companion')
+        )
+          return;
+        e.preventDefault();
+        e.stopPropagation();
+        setWall(false);
+      },
+      { signal: hooks.signal, capture: true },
+    );
+    navigator.connection?.addEventListener?.('change', actions.apply, { signal: hooks.signal });
+    document.addEventListener('fullscreenchange', updateFullscreen, { signal: hooks.signal });
+    document.addEventListener('visibilitychange', syncMonitor, { signal: hooks.signal });
+    refresh();
+  }
+
+  function identify(t) {
+    const meta = t.el.querySelector('.ac-meta');
+    meta.querySelector('h2').textContent = name(t.g);
+    meta.title = name(t.g) + ' · ' + label(t.g) + ' · ' + (t.native ? 'Terminal' : 'Display');
+  }
+
+  // Only update text and meter widths. Never touch a terminal or its focus.
+  function reading(element, fraction) {
+    const valid = Number.isFinite(fraction) && fraction >= 0;
+    const percent = valid ? Math.min(100, Math.round(fraction * 100)) : 0;
+    const text = !valid ? '—' : !percent && fraction > 0 ? '<1%' : percent + '%';
+    if (element.textContent === text) return;
+    element.textContent = text;
+    element.style.setProperty('--usage', percent + '%');
+  }
+
+  function updateUsage(t, g) {
+    if (!g || g.node !== t.g.node || g.type !== t.g.type || g.status !== 'running') g = null;
+    reading(t.cpu, g?.cpu);
+    reading(t.ram, Number.isFinite(g?.mem) && Number.isFinite(g.maxmem) && g.maxmem > 0 ? g.mem / g.maxmem : null);
+  }
+
+  const pollMs = 5000;
+  const visible = () => desk?.isConnected && !desk.hidden && !document.hidden && tiles.size && user();
+  function stopMonitor() {
+    if (!monitor) return;
+    clearInterval(monitor.timer);
+    monitor = null;
+    for (const t of tiles.values()) updateUsage(t);
+  }
+
+  function syncMonitor() {
+    if (!visible()) return stopMonitor();
+    if (monitor) return;
+    const run = (monitor = { account: user() });
+    // A single cluster snapshot feeds every open tile, including layouts
+    // restored together. Discard late responses from an old page or account.
+    async function poll() {
+      if (monitor !== run) return;
+      if (!visible() || user() !== run.account) return stopMonitor();
+      if (readingPending) {
+        if (Date.now() - run.started >= pollMs) {
+          run.data = null;
+          for (const t of tiles.values()) updateUsage(t);
+        }
+        return;
+      }
+      readingPending = true;
+      run.started = Date.now();
+      let data;
+      try {
+        data = await request(demo ? '/api/resources' : '/api/metrics');
+      } catch {
+        // No estimate is better than showing a previous reading as current.
+      } finally {
+        readingPending = false;
+      }
+      if (monitor !== run) return;
+      if (!visible() || user() !== run.account) return stopMonitor();
+      const fresh = Array.isArray(data) && Date.now() - run.started < 2 * pollMs;
+      run.data = fresh ? new Map(data.filter((g) => g?.vmid).map((g) => [String(g.vmid), g])) : null;
+      for (const [id, t] of tiles) updateUsage(t, run.data?.get(id));
+    }
+    run.timer = setInterval(poll, pollMs);
+    poll();
+  }
+
+  function renderChoices() {
+    const q = chooser.value.trim().toLowerCase();
+    const rows = guests()
+      .filter((g) => ['qemu', 'lxc'].includes(g.type) && !g.template && g.status === 'running')
+      .sort((a, b) => a.vmid - b.vmid)
+      .filter((g) => (name(g) + ' ' + label(g)).toLowerCase().includes(q));
+    const html =
+      rows
+        .map((g) => {
+          const reason = locked(g) ? 'Protected' : tiles.has(String(g.vmid)) ? 'Open' : '';
+          return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" ${reason ? 'disabled' : ''}>
+        <span class="type ${g.type}">${i(g.type === 'qemu' ? 'Monitor' : 'Box', 16)}</span>
+        <span>${esc(name(g))}<small>${esc(label(g))}</small></span>
+        ${reason ? `<small>${reason}</small>` : i('ChevronRight', 16)}</button>`;
+        })
+        .join('') || '<div class="empty">No running containers or VMs match</div>';
+    // Updating a modal on each poll would interrupt keyboard navigation.
+    if (choices.source !== html) {
+      const selected = document.activeElement?.dataset.acId;
+      choices.innerHTML = html;
+      choices.source = html;
+      if (selected)
+        Array.from(choices.children)
+          .find((b) => b.dataset.acId === selected)
+          ?.focus();
+    }
+    picker.querySelector('.ac-note').textContent = demo
+      ? 'Preview a simulated screen. Keyboard input stays on this device.'
+      : 'Access follows your Proxmox console permissions.';
+  }
+
+  function refresh() {
+    if (!desk) return;
+    for (const [id, t] of tiles) {
+      const next = find(id);
+      if (!available(next) || next.node !== t.g.node || next.type !== t.g.type) {
+        if (!canClosePanel(t.g.vmid, true)) {
+          if (!t.parked) {
+            disconnect(t);
+            t.parked = true;
+            state(
+              t,
+              'Offline',
+              'Console unavailable. Finish your file work or download a copy of your draft before closing.',
+            );
+            tileButton(t, 'retry').disabled = true;
+          }
+          continue;
+        }
+        remove(t);
+        toast(`Closed ${name(t.g)}. It moved, stopped or became unavailable.`);
+      } else if (t.parked) {
+        t.parked = false;
+        t.g = next;
+        state(t, 'Offline', 'The machine is available again. Reconnect when ready.');
+      } else if (name(t.g) !== name(next)) {
+        t.g = next;
+        identify(t);
+      }
+    }
+    if (picker.open) renderChoices();
+    layout();
+  }
+
+  let tabLayout;
+  const layoutKey = () => 'atlas.layout.' + (demo ? 'demo' : user());
+  function savedLayout() {
+    try {
+      const ids =
+        config().persistWorkspace === false
+          ? tabLayout || []
+          : JSON.parse(localStorage.getItem(layoutKey()) || '[]');
+      if (!Array.isArray(ids)) return [];
+      // Older layouts contain just the machine IDs.
+      const saved = new Map();
+      let used = 0;
+      for (const entry of ids.slice(0, limit)) {
+        const id = String(entry?.vmid ?? entry);
+        if (!/^\d+$/.test(id) || saved.has(id)) continue;
+        const panel = ['files', 'errors'].includes(entry?.panel) ? entry.panel : null;
+        used += panel ? 2 : 1;
+        if (used > limit) break;
+        saved.set(id, { id, panel });
+      }
+      return [...saved.values()];
+    } catch {
+      return [];
+    }
+  }
+  function layout() {
+    const count = tiles.size;
+    const used = slots();
+    desk.querySelector('[data-desk="restore"]').hidden = !!count || !savedLayout().length || !enabled();
+    desk.querySelector('[data-desk="save"]').hidden = !count;
+    if (count < 2) focus = null;
+    desk.querySelector('[data-desk="wall"]').hidden = !count;
+    if (!count) setWall(false);
+    grid.hidden = !count;
+    const empty = desk.querySelector('.ac-empty');
+    empty.hidden = count !== 0;
+    empty.querySelector('h2').textContent = enabled() ? 'Open your first console' : 'Consoles are disabled';
+    empty.querySelector('p').textContent = !enabled()
+      ? 'The Atlas administrator can enable console access on this installation.'
+      : demo
+        ? 'Try a saved grid with up to 12 simulated consoles.'
+        : 'Open up to 12 consoles. Move your pointer to select a pane or drop files on it to transfer them.';
+    desk.querySelector('.ac-count').textContent = used + ' of ' + limit + ' slots';
+    desk.querySelector('[data-desk="grid"]').hidden = !focus;
+    desk.querySelectorAll('[data-desk="add"]').forEach((b) => {
+      b.hidden = !enabled() || used >= limit || (!count && !empty.contains(b));
+    });
+    grid.dataset.size = String(focus ? (focus.panel ? 2 : 1) : used);
+    grid.classList.toggle('ac-paired', focus ? !!focus.panel : used > count);
+    // Preserve terminal nodes and focus. CSS order places each companion
+    // immediately beside its console, even if it opened after other rows.
+    const ordered = [...tiles.values()];
+    let half = false;
+    for (const [index, t] of ordered.entries()) {
+      t.el.hidden = !!focus && focus !== t;
+      t.el.style.order = String(index * 2);
+      const next = focus ? null : ordered[index + 1];
+      t.el.classList.toggle('ac-wide', !t.panel && !half && (!next || !!next.panel));
+      if (!t.el.hidden) half = !t.panel && !half;
+      if (t.panel) {
+        t.panel.hidden = t.el.hidden;
+        t.panel.style.order = String(index * 2 + 1);
+      }
+      t.grip.hidden = count < 2 || !!focus;
+      t.grip.setAttribute('aria-label', 'Move ' + name(t.g) + ' using arrow keys');
+      t.grip.setAttribute('aria-valuenow', index + 1);
+      t.grip.setAttribute('aria-valuemax', count);
+      t.grip.setAttribute('aria-valuetext', 'Position ' + (index + 1) + ' of ' + count);
+      const b = tileButton(t, 'focus');
+      b.hidden = count === 1;
+      const title = focus === t ? 'Show all consoles' : 'Focus this console';
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.setAttribute('aria-pressed', String(focus === t));
+      const icon = i(focus === t ? 'LayoutDashboard' : 'Monitor', 16);
+      if (b.dataset.icon !== title) {
+        b.innerHTML = icon;
+        b.dataset.icon = title;
+      }
+    }
+    syncMonitor();
+    consoleChanged();
+  }
+  function list() {
+    return [...tiles.values()].map((t) => ({
+      vmid: Number(t.g.vmid),
+      name: name(t.g),
+      type: t.g.type,
+      state: t.el.dataset.state || 'Connecting',
+      panel: t.panel,
+      active:
+        t.el.contains(document.activeElement) ||
+        !!t.panel?.contains(document.activeElement) ||
+        (!!focus && focus === t),
+    }));
+  }
+  function jump(vmid) {
+    const t = tiles.get(String(vmid));
+    if (!t) return false;
+    if (focus) focus = t;
+    layout();
+    t.el.scrollIntoView({ block: 'nearest' });
+    focusConsole(t);
+    return true;
+  }
+  function showGrid() {
+    if (desk) {
+      focus = null;
+      layout();
+    }
+  }
+  function close(vmid) {
+    const t = tiles.get(String(vmid));
+    if (!t || !canClosePanel(t.g.vmid)) return false;
+    remove(t);
+    layout();
+    return true;
+  }
+  function attach(vmid, panel) {
+    const id = String(vmid);
+    const t = tiles.get(id);
+    if (!t) return false;
+    if (panel && !t.panel && slots() >= limit) {
+      full();
+      return false;
+    }
+    if (t.panel !== panel) {
+      t.panel?.remove();
+      t.panel = panel;
+      if (panel) {
+        panel.classList.add('ac-companion');
+        panel.dataset.acFor = id;
+        grid.append(panel);
+      }
+    }
+    if (panel && focus) focus = t;
+    layout();
+    return true;
+  }
+  function move(t, position) {
+    const order = [...tiles.values()];
+    const current = order.indexOf(t);
+    if (current < 0 || current === position || position < 0 || position >= order.length) return;
+    order.splice(current, 1);
+    order.splice(position, 0, t);
+    tiles.clear();
+    for (const item of order) tiles.set(String(item.g.vmid), item);
+    layout();
+    t.el.scrollIntoView({ block: 'nearest' });
+  }
+  function moveByKey(e) {
+    if (!e.target.matches('.ac-grip') || e.altKey || e.metaKey || e.ctrlKey || drag || focus) return;
+    const t = tiles.get(e.target.closest('.ac-tile').dataset.acId);
+    const index = [...tiles.values()].indexOf(t);
+    const positions = {
+      ArrowLeft: index - 1,
+      ArrowUp: index - 1,
+      ArrowRight: index + 1,
+      ArrowDown: index + 1,
+      Home: 0,
+      End: tiles.size - 1,
+    };
+    if (!Object.hasOwn(positions, e.key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    move(t, positions[e.key]);
+  }
+
+  // Capture only the title or its grip. Terminal selections, VM pointer
+  // events, native file drops and the panel splitter keep their own handlers.
+  function startDrag(e) {
+    if (tiles.size < 2 || focus || drag || e.button !== 0 || e.isPrimary === false || document.fullscreenElement)
+      return;
+    if (!e.target.closest('.ac-grip, .ac-meta')) return;
+    const t = tiles.get(e.target.closest('.ac-tile')?.dataset.acId);
+    if (!t) return;
+    e.preventDefault();
+    t.grip.focus({ preventScroll: true });
+    grid.setPointerCapture(e.pointerId);
+    drag = { t, id: e.pointerId, x: e.clientX, y: e.clientY };
+  }
+  function mark(t, className, on) {
+    t?.el.classList.toggle(className, on);
+    t?.panel?.classList.toggle(className, on);
+  }
+  function dragTarget() {
+    const el = document.elementFromPoint(drag.x, drag.y)?.closest('.ac-tile, .ac-companion');
+    const t = el?.parentElement === grid && tiles.get(el.dataset.acId || el.dataset.acFor);
+    const target = t && t !== drag.t ? t : null;
+    if (target !== drag.target) {
+      mark(drag.target, 'ac-destination', false);
+      drag.target = target;
+      mark(target, 'ac-destination', true);
+    }
+  }
+  function dragFrame() {
+    drag.frame = null;
+    const { left, right, top, bottom } = grid.getBoundingClientRect();
+    const { x, y } = drag;
+    if (x >= left && x < right && y >= top && y < bottom) {
+      const delta = Math.max(0, 36 - (bottom - y)) - Math.max(0, 36 - (y - top));
+      const before = grid.scrollTop;
+      if (delta) grid.scrollTop += Math.sign(delta) * Math.ceil(Math.abs(delta) / 2);
+      if (grid.scrollTop !== before) drag.frame = requestAnimationFrame(dragFrame);
+    }
+    dragTarget();
+  }
+  function moveDrag(e) {
+    if (!drag || drag.id !== e.pointerId) return;
+    if (!drag.active) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
+      drag.active = true;
+      grid.classList.add('ac-sorting');
+      mark(drag.t, 'ac-moving', true);
+    }
+    drag.x = e.clientX;
+    drag.y = e.clientY;
+    if (!drag.frame) drag.frame = requestAnimationFrame(dragFrame);
+  }
+  function endDrag(e) {
+    if (!drag || drag.id !== e.pointerId) return;
+    if (drag.active && e.type === 'pointerup') {
+      drag.x = e.clientX;
+      drag.y = e.clientY;
+      dragTarget();
+      const { t, target } = drag;
+      cancelDrag();
+      if (target) move(t, [...tiles.values()].indexOf(target));
+    } else cancelDrag();
+  }
+  function cancelDrag() {
+    if (!drag) return;
+    const { id, frame, t, target } = drag;
+    drag = null;
+    if (frame) cancelAnimationFrame(frame);
+    if (grid.hasPointerCapture(id)) grid.releasePointerCapture(id);
+    grid.classList.remove('ac-sorting');
+    mark(t, 'ac-moving', false);
+    mark(target, 'ac-destination', false);
+  }
+  function openPicker() {
+    if (!desk || picker.open) return;
+    if (slots() >= limit) return full();
+    chooser.value = '';
+    renderChoices();
+    picker.showModal();
+    chooser.focus();
+  }
+  function setWall(show) {
+    desk.classList.toggle('wall-mode', show);
+    const button = desk.querySelector('[data-desk="wall"]');
+    button.title = show ? 'Exit grid' : 'Fill page with consoles';
+    button.setAttribute('aria-label', button.title);
+    button.setAttribute('aria-pressed', String(show));
+    if (show) button.blur();
+  }
+  function theater() {
+    if (!tiles.size) return;
+    showGrid();
+    setWall(!desk.classList.contains('wall-mode'));
+  }
+
+  function add(g, { restore = false } = {}) {
+    if (!desk) return;
+    g = g && find(g.vmid);
+    if (!available(g))
+      return toast(
+        g && locked(g) ? 'This machine is protected.' : 'Console unavailable. Choose a running container or VM.',
+      );
+    const id = String(g.vmid);
+    const existing = tiles.get(id);
+    if (existing) {
+      if (focus) focus = existing;
+      layout();
+      existing.el.scrollIntoView({ block: 'nearest' });
+      focusConsole(existing);
+      return;
+    }
+    if (slots() >= limit) return full();
+    focus = null;
+    const el = document.createElement('article');
+    el.className = 'card ac-tile';
+    el.dataset.acId = id;
+    el.innerHTML = `<div class="ac-bar">
+      <span class="ac-grip" tabindex="0" role="slider" aria-valuemin="1" title="Drag or use arrow keys to reorder"></span>
+      <span class="ac-indicator" role="status"></span><div class="ac-meta">
+        <h2></h2><span class="ac-usage"><span>CPU <b>—</b></span><span>RAM <b>—</b></span></span>
+      </div>
+<div class="ac-quick">
+       ${button('find', i('Search', 14), 'Find in terminal', 'ac-mini')}
+       ${button('copy', i('Copy', 14) + ' Copy', 'Copy selection or remote clipboard', 'ac-mini')}
+       ${button('paste', i('ArrowDownToLine', 14) + ' Paste', 'Paste text', 'ac-mini')}
+      </div>
+      ${demo || user() === 'root@pam' ? button('errors', i('TriangleAlert', 16), 'Errors for ' + label(g) + (g.type === 'qemu' ? ' · Proxmox tasks' : ' · Journal and Proxmox tasks'), 'ib ac-errors') : ''}
+      ${button('files', i('FolderOpen', 16), 'Open file explorer')}
+      ${button('options', i('SlidersHorizontal', 16), 'Console settings and reconnect')}
+      ${button('focus', i('Monitor', 16), 'Focus this console')}
+      ${button('full', i('Scan', 17), 'Full screen')}
+      ${button('close', i('X', 17), 'Close console')}</div>
+      <div class="ac-screen"><div class="ac-output"></div><div class="ac-message"></div></div>
+      <div class="ac-find" hidden><input type="search" placeholder="Find in scrollback" aria-label="Find in scrollback">
+      <button type="button" aria-label="Previous match" data-prev>↑</button><button type="button" aria-label="Next match" data-next>↓</button><button type="button" aria-label="Close search" data-end>✕</button></div>
+      <dialog class="ac-config" aria-label="Console tools"></dialog>`;
+    const t = {
+      g,
+      el,
+      grip: el.querySelector('.ac-grip'),
+      panel: null,
+      native: g.type === 'lxc',
+      actual: false,
+      cpu: el.querySelector('.ac-usage span:first-child b'),
+      ram: el.querySelector('.ac-usage span:last-child b'),
+      output: el.querySelector('.ac-output'),
+      message: el.querySelector('.ac-message'),
+      dialog: el.querySelector('dialog'),
+      version: 0,
+    };
+    t.dialog.addEventListener('close', () => {
+      if (!t.dialog.open) t.dialog.replaceChildren();
+    });
+    watchPointer(t, prefs);
+    const dataFiles = (e) => e.dataTransfer?.types.includes('Files') || e.dataTransfer?.files?.length;
+    el.addEventListener('dragover', (e) => {
+      if (!dataFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      el.classList.add('ac-drop');
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    el.addEventListener('dragleave', (e) => {
+      if (!el.contains(e.relatedTarget)) el.classList.remove('ac-drop');
+    });
+    el.addEventListener('drop', (e) => {
+      el.classList.remove('ac-drop');
+      if (!dataFiles(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (Array.from(e.dataTransfer.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory))
+        return toast('Choose individual files instead of folders.');
+      if (e.dataTransfer.files.length) openFiles(t.g, Array.from(e.dataTransfer.files));
+    });
+    updateUsage(t, monitor?.data?.get(id));
+    tiles.set(id, t);
+    grid.append(el);
+    layout();
+    updateFullscreen();
+    connect(t);
+    if (!restore) el.scrollIntoView({ block: 'nearest' });
+  }
+
+  function state(t, status, msg = '') {
+    const busy = status === 'Connecting',
+      live = status === 'Connected';
+    t.el.dataset.state = status;
+    const indicator = t.el.querySelector('[role=status]');
+    indicator.textContent = status;
+    indicator.title = status;
+    consoleChanged();
+    for (const key of ['copy', 'paste']) tileButton(t, key).disabled = !live && status !== 'Simulated';
+    tileButton(t, 'find').hidden = !t.term || !live;
+    identify(t);
+    t.el.classList.toggle('ac-native', t.native);
+    t.message.hidden = !msg;
+    t.message.innerHTML = msg
+      ? `${i(busy ? 'Cable' : 'WifiOff', 24)}<p>${esc(msg)}</p>${busy ? '' : button('retry', 'Reconnect', 'Reconnect', 'thin')}`
+      : '';
+    if (
+      (live || status === 'Simulated') &&
+      prefs.hover &&
+      t.inside &&
+      t.el.matches(':hover') &&
+      document.hasFocus()
+    )
+      focusConsole(t);
+  }
+
+  function disconnect(t) {
+    ++t.version;
+    clearTimeout(t.timer);
+    if (t.dialog.open) t.dialog.close();
+    releaseTerminal(t);
+    t.el.querySelector('.ac-find').hidden = true;
+    t.el.querySelector('.ac-find input').value = '';
+    t.client?.disconnect();
+    t.client = null;
+    t.output.replaceChildren();
+  }
+
+  async function connect(t) {
+    disconnect(t);
+    const version = t.version;
+    const { type, vmid, node } = t.g;
+    if (demo) {
+      t.output.innerHTML = sample(t.g);
+      displayPrefs(t, prefs);
+      state(t, 'Simulated');
+      return;
+    }
+    state(t, 'Connecting', 'Connecting to Proxmox…');
+    const fail = (msg) => {
+      if (t.version !== version) return;
+      disconnect(t);
+      state(t, 'Disconnected', msg);
+    };
+    try {
+      t.timer = setTimeout(() => fail('Connection timed out. Check the machine and reconnect.'), 25000);
+      if (t.native) {
+        await openTerminal(t, {
+          request,
+          prefs,
+          fail,
+          valid: () => t.version === version,
+          ready: () => {
+            clearTimeout(t.timer);
+            state(t, 'Connected');
+          },
+          ...actions,
+        });
+        return;
+      }
+      const { default: RFB } = await import('/novnc/core/rfb.js');
+      if (t.version !== version) return;
+      const ticket = await request('/api/console', { type, vmid, node });
+      if (t.version !== version) return;
+      const url = new URL('/api/console/ws', location.origin);
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      url.searchParams.set('id', ticket.id);
+      const view = document.createElement('div');
+      t.output.append(view);
+      const client = (t.client = new RFB(view, url.href, {
+        credentials: { password: ticket.password },
+        shared: true,
+        wsProtocols: ['binary'],
+      }));
+      client.resizeSession = false;
+      displayPrefs(t, prefs);
+      actions.bindDisplay(t, view);
+      client.addEventListener('connect', () => {
+        if (t.version !== version) return;
+        clearTimeout(t.timer);
+        state(t, 'Connected');
+      });
+      client.addEventListener('disconnect', () => fail('Console connection closed.'));
+      client.addEventListener('securityfailure', () => fail('Proxmox rejected the console ticket.'));
+      client.addEventListener('credentialsrequired', () =>
+        fail('The console could not authenticate with this ticket.'),
+      );
+    } catch (error) {
+      fail(error.message || 'Could not open this console.');
+    }
+  }
+
+  function sample(g) {
+    const cpu = Math.round(g.cpu * 100),
+      mem = Math.round((g.mem / g.maxmem) * 100);
+    const bar = (n) =>
+      `<span class="ac-meter"><b style="width:${Math.min(100, Math.max(0, n))}%"></b></span> ${n}%`;
+    const os = g.type === 'lxc' ? 'Linux container' : 'Virtual machine';
+    return `<div class="ac-sample" tabindex="0" aria-label="Simulated screen, no live input">
+      <div><strong>${esc(name(g))}</strong> · ${os}</div>
+      <div><span>demo@${esc(name(g))}</span> ~ $ system status</div>
+      <div>CPU ${bar(cpu)}</div><div>RAM ${bar(mem)}</div>
+      <div><span>demo@${esc(name(g))}</span> ~ $ <b class="ac-cursor"></b></div></div>`;
+  }
+
+  function updateFullscreen() {
+    if (!desk) return;
+    for (const t of tiles.values()) {
+      const b = tileButton(t, 'full'),
+        full = document.fullscreenElement === t.el;
+      b.hidden = !document.fullscreenEnabled;
+      b.title = full ? 'Exit full screen' : 'Full screen';
+      b.setAttribute('aria-label', b.title);
+      b.setAttribute('aria-pressed', String(full));
+      if (full) focusConsole(t);
+    }
+  }
+
+  function remove(t) {
+    if (focus === t) focus = null;
+    if (drag) cancelDrag();
+    disconnect(t);
+    t.panel?.remove();
+    t.el.remove();
+    tiles.delete(String(t.g.vmid));
+  }
+
+  async function click(e) {
+    const b = e.target.closest('[data-desk]');
+    if (!b || b.disabled) return;
+    const t = tiles.get(b.closest('.ac-tile')?.dataset.acId);
+    switch (b.dataset.desk) {
+      case 'add':
+        openPicker();
+        break;
+      case 'wall':
+        theater();
+        break;
+      case 'save':
+        try {
+          const entries = [...tiles].map(([vmid, t]) => {
+            const panel = t.panel?.dataset.kind;
+            return ['files', 'errors'].includes(panel) ? { vmid, panel } : vmid;
+          });
+          if (config().persistWorkspace === false) {
+            tabLayout = entries;
+            toast('Layout saved until you sign out or reload.');
+          } else {
+            localStorage.setItem(layoutKey(), JSON.stringify(entries));
+            toast('Layout saved on this browser.');
+          }
+        } catch {
+          toast('This browser cannot save layouts.');
+        }
+        break;
+      case 'restore': {
+        if (tiles.size) return;
+        const saved = savedLayout();
+        const ready = saved.map(({ id, panel }) => ({ g: find(id), panel })).filter(({ g }) => available(g));
+        for (const { g } of ready) add(g, { restore: true });
+        grid.scrollTop = 0;
+        if (ready.length < saved.length) toast('Some saved consoles are stopped or unavailable.');
+        await Promise.all(
+          ready.map(async ({ g, panel }) => {
+            if (panel === 'files') await openFiles(g, undefined, { restore: true });
+            if (panel === 'errors' && (demo || user() === 'root@pam')) await openErrors?.(g, { restore: true });
+          }),
+        );
+        break;
+      }
+      case 'dismiss':
+        picker.close();
+        break;
+      case 'choose':
+        picker.close();
+        add(find(b.dataset.acId));
+        if (tiles.has(b.dataset.acId)) consoleSelected(Number(b.dataset.acId));
+        break;
+      case 'close':
+        close(t.g.vmid);
+        break;
+      case 'options':
+        actions.settings(t);
+        break;
+      case 'files':
+        if (document.fullscreenElement) await document.exitFullscreen();
+        if (t.el.isConnected) await openFiles(t.g);
+        break;
+      case 'errors':
+        if (!t || (!demo && user() !== 'root@pam')) return;
+        if (document.fullscreenElement) await document.exitFullscreen();
+        if (!t.el.isConnected) return;
+        await openErrors?.(t.g);
+        break;
+      case 'copy':
+        await actions.copy(t);
+        break;
+      case 'paste':
+        await actions.readClipboard(t);
+        break;
+      case 'find':
+        actions.search(t);
+        break;
+      case 'retry':
+        connect(t);
+        if (demo) toast('Simulated console reset.');
+        break;
+      case 'grid':
+        showGrid();
+        consoleSelected(null);
+        break;
+      case 'focus':
+        focus = focus === t ? null : t;
+        layout();
+        focusConsole(t);
+        consoleSelected(focus?.g.vmid || null);
+        break;
+      case 'full':
+        try {
+          if (document.fullscreenElement) await document.exitFullscreen();
+          else await t.el.requestFullscreen();
+        } catch {
+          toast('Your browser blocked full screen.');
+        }
+        break;
+    }
+  }
+
+  function destroy() {
+    tabLayout = null;
+    stopMonitor();
+    hooks?.abort();
+    for (const t of tiles.values()) remove(t);
+    if (picker?.open) picker.close();
+    desk?.classList.remove('wall-mode');
+    desk?.replaceChildren();
+    desk = grid = picker = chooser = choices = hooks = focus = null;
+  }
+
+  return {
+    mount,
+    refresh,
+    add,
+    destroy,
+    list,
+    slots,
+    attach,
+    jump,
+    close,
+    picker: openPicker,
+    grid: showGrid,
+    theater,
+    exitGrid: () => {
+      if (desk) setWall(false);
+    },
+  };
+}

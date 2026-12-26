@@ -1,0 +1,171 @@
+/* Only the incoming view moves. Keep the grid, splitter, terminal and VM
+   display at their final dimensions for the whole transition. */
+@media (prefers-reduced-motion: no-preference) {
+  :root {
+    --enter-ease: cubic-bezier(0.2, 0.78, 0.24, 1);
+    --quick-ease: cubic-bezier(0.3, 0, 0.25, 1);
+  }
+
+  /* Alternate names on page/node changes without forcing a layout read.
+     Rendering new metrics inside the same main element won't replay this. */
+  #main[data-arrive='a']:not([hidden]) {
+    animation: atlas-page-a 155ms var(--enter-ease);
+  }
+  #main[data-arrive='b']:not([hidden]),
+  .loginbox,
+  .workspace:not(.file-split) > :is(#files, .file-root):not([hidden]),
+  #desk:not(.wall-mode) > .title,
+  .ac-empty:not([hidden]) {
+    animation: atlas-page-b 155ms var(--enter-ease);
+  }
+  @keyframes atlas-page-a {
+    from {
+      opacity: 0.7;
+      translate: 0 4px;
+    }
+  }
+  @keyframes atlas-page-b {
+    from {
+      opacity: 0.7;
+      translate: 0 4px;
+    }
+  }
+
+  /* A pane enters only when revealed. Its content may refresh in place. */
+  .file-split > :is(.file-root, .console-errors):not([hidden]) {
+    animation: atlas-dock 165ms var(--enter-ease);
+  }
+  @keyframes atlas-dock {
+    from {
+      opacity: 0.48;
+      translate: 9px 0;
+    }
+  }
+  .file-split > .pane-handle::before {
+    transition:
+      background-color 100ms,
+      opacity 100ms;
+  }
+
+  /* Menus are positioned relative to their trigger. Fade them in without
+     moving their hit targets or changing measured geometry. */
+  dialog[open]:is(.atlas-context, .atlas-menu),
+  .ac-find:not([hidden]),
+  .ed-find:not([hidden]) {
+    animation: atlas-fade 100ms var(--enter-ease);
+  }
+  dialog[open]:not(.atlas-context, .atlas-menu) {
+    animation: atlas-sheet 160ms var(--enter-ease);
+  }
+  dialog.drawer[open] {
+    animation: atlas-dock 175ms var(--enter-ease);
+  }
+  dialog[open]:not(.atlas-context, .atlas-menu)::backdrop,
+  .open .scrim {
+    animation: atlas-fade 145ms var(--quick-ease);
+  }
+  @keyframes atlas-sheet {
+    from {
+      opacity: 0.35;
+      translate: 0 6px;
+    }
+  }
+  @keyframes atlas-fade {
+    from {
+      opacity: 0;
+    }
+  }
+
+  /* Animate the opened content as a single group, never every row.
+     The file list shell survives search, sort and selection changes. */
+  .hr-event[open] > summary:focus + .hr-body,
+  .machine-settings details[open] > dl,
+  .st-alloc[open] > summary:focus + .st-controls,
+  [data-part='fileBody'] > :is(.filelist, .fileedit, .filelogin, .filedisc) {
+    animation: atlas-reveal 125ms var(--enter-ease);
+  }
+  @keyframes atlas-reveal {
+    from {
+      opacity: 0.72;
+    }
+  }
+
+  .select > svg,
+  .sidegrouptitle > svg,
+  .hr-event summary > svg,
+  .st-alloc > summary svg:last-child,
+  .machine-settings summary svg:last-child {
+    transition:
+      transform 145ms var(--enter-ease),
+      color 100ms;
+  }
+  :is(.entry, .filter, .ms-input, .ex-search, .up-drop, .ac-find input) {
+    transition:
+      border-color 110ms,
+      background-color 110ms,
+      box-shadow 110ms;
+  }
+  :is(.primary, .thin, .ib, .searchbar, .textbtn, .ac-mini, .pane-tab, .sidejump, .sideclose) {
+    transition:
+      color 110ms,
+      background-color 110ms,
+      border-color 110ms;
+  }
+  :is(.primary, .thin, .ib, .textbtn, .ac-mini, .pane-tab, .sidejump, .sideclose) > svg {
+    transition: scale 115ms var(--enter-ease);
+  }
+  :is(.primary, .thin, .ib, .textbtn, .ac-mini, .pane-tab, .sidejump, .sideclose):enabled:active > svg {
+    scale: 0.87;
+    transition-duration: 50ms;
+  }
+  #atlas-options [role='option'],
+  .hr-event summary,
+  .hr-row,
+  .filerow,
+  .sv-line,
+  tr[data-action],
+  .sideconsole {
+    transition: background-color 95ms var(--quick-ease);
+  }
+  #desk:not(.wall-mode) .ac-tile:not(:fullscreen) .ac-bar {
+    transition: background-color 95ms;
+  }
+  .ac-companion {
+    transition:
+      border-color 100ms,
+      box-shadow 100ms;
+  }
+  .st-inspect > svg:last-child {
+    transition: translate 125ms var(--enter-ease);
+  }
+  .st-inspect:is(:hover, :focus-visible) > svg:last-child {
+    translate: 2px 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) and (min-width: 901px) {
+  .layout:not(.collapsed) > aside {
+    animation: atlas-sidebar 155ms var(--enter-ease);
+  }
+  @keyframes atlas-sidebar {
+    from {
+      opacity: 0.65;
+      translate: -6px 0;
+    }
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 900px) {
+  .layout aside {
+    transition:
+      transform 170ms var(--enter-ease),
+      visibility 0s linear 170ms;
+  }
+  .layout.open aside {
+    transition-delay: 0s;
+  }
+}
+@media (prefers-reduced-motion: no-preference) and (max-width: 720px) {
+  .file-split > :is(.file-root, .console-errors):not([hidden]) {
+    animation-name: atlas-sheet;
+  }
+}

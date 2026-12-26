@@ -1,0 +1,2267 @@
+import { directoryState, makeExplorer } from './explorer.js';
+import { buildArchive } from './archive.js';
+import { buildDisc } from './disc.js';
+import { createManagement } from './management.js';
+import { ask } from './dialogs.js';
+
+function createTools(helpers) {
+  const { i, esc, bytes, toast, request, config, demo, guests, target, empty } = helpers;
+  const manage = createManagement(helpers);
+  const clipboard = helpers.fileClipboard || {};
+  clipboard.listeners ??= new Set();
+  const button = (a, text, css = 'thin', attrs = '') =>
+    `<button type="button" data-f="${a}" class="${css}" ${attrs}>${text}</button>`;
+  const icon = (a, symbol, label, attrs = '') =>
+    button(a, i(symbol, 16), 'ib', `title="${esc(label)}" aria-label="${esc(label)}" ${attrs}`);
+  let hosts = [],
+    inventoryStamp = '',
+    pendingAccess,
+    reopen = false,
+    lastRequest;
+  const hostRows = () =>
+    hosts.map((h) => ({ vmid: 'node:' + h.node, name: h.node, node: h.node, type: 'node', status: 'online' }));
+  const running = () => [...hostRows(), ...guests().filter((g) => g.status === 'running' && !g.template)];
+  const bridge = (g) =>
+    g?.type === 'lxc' && hosts.find((h) => h.node === g.node && h.containers.includes(+g.vmid));
+  const hostSession = (g) =>
+    (g?.type === 'node' ? hosts.find((h) => h.node === g.node) : bridge(g))?.session === true;
+  const viaHost = () => backend === 'bridge';
+  const usingSession = () => (viaHost() || current?.type === 'node') && hostSession(current);
+  const demoReadOnly = (g) =>
+    demo &&
+    g?.type === 'lxc' &&
+    clipboard.demoFilePermissions?.rows.find((r) => r.node === g.node && r.vmid === +g.vmid)?.writable === false;
+  const bridgeLabel = (g) => {
+    const host = bridge(g);
+    if (host?.readOnly?.includes(+g.vmid)) return 'Via host · Read only';
+    return host?.writableProtected?.includes(+g.vmid) ? 'Via host · Read/write' : 'Via host';
+  };
+  const loginLabel = (g) => {
+    if (demo) return demoReadOnly(g) ? 'Browse · Read only' : 'Browse';
+    if (g.type === 'node') return hostSession(g) ? 'Host files' : 'Host SFTP';
+    return g.type === 'lxc' ? 'Container login' : 'VM login';
+  };
+  const readOnly = () =>
+    reopen ||
+    (viaHost() && !!bridge(current)?.readOnly?.includes(+current.vmid)) ||
+    (backend === 'sftp' && demoReadOnly(current));
+  const ssh = () => backend === 'sftp' || viaHost();
+  const browsing = () => ssh() || backend === 'vm';
+  const MiB = 1024 ** 2;
+  const vmLimit = MiB;
+  const pythonReader = () => viaHost() && bridge(current)?.pythonReadOnly?.includes(+current.vmid);
+  const maxFile = () => (pythonReader() ? 32768 : backend === 'vm' ? vmLimit : agent() ? 40960 : 8 * MiB);
+  const sizeLabel = () => (pythonReader() ? '32 KiB' : backend === 'vm' ? '1 MiB' : agent() ? '40 KiB' : '8 MiB');
+  const vmBrowser = (g) =>
+    g.type === 'qemu' &&
+    !demo &&
+    config().vmExplorerEnabled &&
+    helpers.user?.() === 'root@pam' &&
+    !config().protectedIds?.includes(g.vmid);
+  const windowsRoot = () =>
+    backend === 'vm' && cwd === '/' && listing?.some((f) => /^[A-Za-z]:$/.test(f.name) && f.type === 'dir');
+  const stamp = () =>
+    guests()
+      .map((g) => [g.node, g.vmid, g.status].join('/'))
+      .sort()
+      .join(',');
+  async function access() {
+    const gen = version,
+      key = stamp();
+    if (ids && inventoryStamp === key) return;
+    if (lastRequest?.key === key) return lastRequest.task;
+    const task = (async () => {
+      const result = demo
+        ? {
+            ids: guests().map((g) => g.vmid),
+            hosts: [{ node: helpers.currentNode?.() || 'demo-host', containers: [], readOnly: [] }],
+          }
+        : config().sftpEnabled
+          ? await request('/api/sftp/targets', {})
+          : { ids: [] };
+      if (gen !== version || key !== stamp()) return;
+      hosts = result.hosts || [];
+      if (lastRequest?.snapshot) updateHosts(lastRequest.snapshot);
+      ids = result.ids;
+      inventoryStamp = key;
+      options();
+    })();
+    lastRequest = { key, task };
+    try {
+      await task;
+    } finally {
+      if (lastRequest?.task === task) lastRequest = null;
+    }
+  }
+  const samples = demo ? (clipboard.samples ??= new Map()) : new Map();
+  const discCopies = new WeakSet();
+  let root,
+    ids,
+    current,
+    backend,
+    connectedAs,
+    cwd,
+    doc,
+    listing,
+    lock,
+    dragging,
+    sending,
+    media,
+    pendingISO,
+    lastISO,
+    queue = [],
+    version = 0;
+  const suffix = helpers.fileSuffix || '';
+  const part = (name) => `id="${name}${suffix}" data-part="${name}"`;
+  const $ = (s) => root?.querySelector(s);
+  const join = (d, name) => d.replace(/\/$/, '') + '/' + name;
+  const base = (p) => p.split(/[\\/]/).at(-1);
+  const parent = (path) => path.slice(0, path.lastIndexOf('/')) || '/';
+  const disc = () => backend === 'disc';
+  const agent = () => backend === 'agent';
+  const guestName = () =>
+    current.type === 'node'
+      ? 'Proxmox host · ' + current.node
+      : (current.name || current.type) + ' · ' + kind(current) + ' ' + current.vmid;
+  const plainName = (name) =>
+    name.trim() && name !== '.' && name !== '..' && !/[\\/\x00-\x1f\x7f\uFFFD]/.test(name);
+  const encode = (buf) => {
+    let str = '';
+    for (let j = 0; j < buf.length; j += 16384) str += String.fromCharCode(...buf.subarray(j, j + 16384));
+    return btoa(str);
+  };
+  const decode = (data) => {
+    const raw = atob(data);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  };
+  const encodeText = (s) => encode(new TextEncoder().encode(s));
+  const decodeText = (b) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b);
+
+  let view = directoryState(),
+    tiles = false,
+    discovering = false;
+  try {
+    tiles = localStorage.getItem('atlas.fileView') === 'grid';
+  } catch {}
+  const canDelete = (f) =>
+    f?.type === 'file' &&
+    plainName(f.name) &&
+    !!cwd &&
+    browsing() &&
+    !windowsRoot() &&
+    !readOnly() &&
+    (demo ||
+      !config().protectedIds?.includes(+current.vmid) ||
+      (viaHost() && bridge(current)?.writableProtected?.includes(+current.vmid))) &&
+    !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\uFFFD]/.test(cwd + f.name);
+  const explorer = makeExplorer({
+    button,
+    icon,
+    i,
+    esc,
+    bytes,
+    empty,
+    join,
+    parent,
+    demo,
+    readOnly,
+    canDelete,
+    part,
+    suffix,
+  });
+  const kind = (g) => (g.type === 'node' ? 'Host' : g.type === 'qemu' ? 'VM' : 'LXC');
+  function fileOptions() {
+    const groups = [
+      ['node', 'Proxmox hosts'],
+      ['lxc', 'Containers'],
+      ['qemu', 'Virtual machines'],
+    ];
+    return groups
+      .map(([type, label]) => {
+        const opts = running()
+          .filter((g) => g.type === type)
+          .sort((a, b) => a.vmid - b.vmid)
+          .map(
+            (g) =>
+              `<option value="${esc(g.vmid)}">${esc(g.name || g.type)} · ${kind(g)}${g.type === 'node' ? '' : ' ' + esc(g.vmid)}</option>`,
+          )
+          .join('');
+        return opts ? `<optgroup label="${label}">${opts}</optgroup>` : '';
+      })
+      .join('');
+  }
+  function connectionHelp(message) {
+    const admin = helpers.user?.() === 'root@pam';
+    const host = admin
+      ? 'Host and container browsing needs a configured Atlas connection to the node and Proxmox console permission. Sign in again after a host connection is added.'
+      : 'Host files and browsing through the host are available to root@pam. Other accounts can use configured machine logins with console permission.';
+    return `<details class="card ex-help" ${message ? 'open' : ''}>
+      <summary>${i('Info', 16)}${message ? esc(message) : 'Missing a connection?'}</summary>
+      <p>${host}</p>
+      <p>For a VM, enable the QEMU guest agent in Proxmox and start its service inside the VM. Direct browsing also needs PowerShell on Windows or Python 3 on Linux. Some machines are protected or read only.</p>
+      ${button('refreshAccess', i('RefreshCw', 15) + 'Check connections')}</details>`;
+  }
+  async function landing() {
+    if (!root || current || discovering) return;
+    const gen = version;
+    const body = $('[data-part=fileBody]');
+    if (!ids || stamp() !== inventoryStamp) {
+      discovering = true;
+      body._landing = null;
+      body.innerHTML = empty('Checking file access…');
+      try {
+        await access();
+      } catch (e) {
+        if (gen === version) body.innerHTML = connectionHelp(e.message);
+        return;
+      } finally {
+        if (gen === version) discovering = false;
+      }
+    }
+    if (gen !== version || !root || current || !ids) return;
+    const options = [...running(), ...guests().filter((g) => !g.template && g.status !== 'running')]
+      .map((g) => {
+        if (g.type === 'node') return { g, score: -1, label: loginLabel(g) };
+        if (g.status !== 'running') return { g, score: 4, label: 'Stopped' };
+        if (demoReadOnly(g) || bridge(g)?.readOnly?.includes(+g.vmid)) return { g, score: 1, label: 'Read only' };
+        const locked = !demo && config().protectedIds?.includes(g.vmid);
+        const direct = !locked && ids.includes(g.vmid);
+        if (hostSession(g) || (!direct && bridge(g))) return { g, score: 0, label: 'Via host' };
+        const vm =
+          !locked && g.type === 'qemu' && (config().discsEnabled || config().agentFilesEnabled || vmBrowser(g));
+        return {
+          g,
+          score: direct ? 0 : vm ? 1 : 2,
+          label: vmBrowser(g)
+            ? 'Browse VM'
+            : direct
+              ? loginLabel(g)
+              : vm
+                ? 'VM options'
+                : locked
+                  ? 'Protected'
+                  : 'Unavailable',
+        };
+      })
+      .sort((a, b) => a.score - b.score || a.g.vmid - b.g.vmid);
+    const markup = options.length
+      ? `<section class="card ex-landing"><div class="ex-head"><h2>Choose a connection</h2><small>Open a machine to browse its files. You can also drop files onto a console.</small></div>
+      <div class="ex-machines">${options.map(({ g, score, label }) => button('machine', i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 19) + '<span>' + esc(g.name || kind(g)) + '<small>' + (g.type === 'node' ? 'Proxmox VE' : kind(g) + ' ' + esc(g.vmid) + ' · ' + esc(g.node)) + '</small></span><small>' + label + '</small>', 'ex-machine', `data-id="${esc(g.vmid)}" ${score === 2 ? 'disabled' : ''}`)).join('')}</div></section>`
+      : empty('No running machines are visible.');
+    if (body._landing !== markup) {
+      const missing = !demo && (!hosts.length || options.some(({ score }) => score === 2));
+      body.innerHTML = markup + (missing ? connectionHelp() : '');
+      body._landing = markup;
+    }
+  }
+
+  function simulated(action, params) {
+    const id = current.vmid;
+    if (!samples.has(id))
+      samples.set(
+        id,
+        new Map([
+          ['/', null],
+          ['/home', null],
+          ['/home/demo', null],
+          ['/home/demo/config', null],
+          [
+            '/home/demo/README.txt',
+            encodeText(
+              'Atlas file preview\n\nTry editing this note and saving it. Changes last until you reload this page.\n',
+            ),
+          ],
+          ['/home/demo/config/app.json', encodeText('{\n  "theme": "dark",\n  "port": 8080\n}\n')],
+        ]),
+      );
+    const map = samples.get(id),
+      { path, destination } = params;
+    if (action === 'list') {
+      if (map.get(path) !== null) throw Error('Directory not found in the demo.');
+      const entries = [];
+      for (const [key, data] of map)
+        if (key !== '/' && parent(key) === path) {
+          entries.push({
+            name: base(key),
+            type: data === null ? 'dir' : 'file',
+            size: data === null ? 0 : decode(data).length,
+            mtime: Date.now() / 1000,
+          });
+        }
+      return { cwd: path, entries };
+    }
+    if (action === 'read') {
+      if (map.get(path) == null) throw Error('File not found.');
+      return { data: map.get(path), revision: map.get(path) };
+    }
+    if (action === 'write') {
+      if (map.get(path) === null || (map.get(path) ?? null) !== params.revision)
+        throw Error('Choose an unused name or reload the file.');
+      map.set(path, params.data);
+      return { revision: params.data };
+    }
+    if (action === 'delete') {
+      if (params.confirm !== true || map.get(path) == null) throw Error('Select a regular file.');
+      map.delete(path);
+      return { ok: true };
+    }
+    if (action === 'mkdir') {
+      if (map.has(path)) throw Error('Choose an unused name.');
+      map.set(path, null);
+    }
+    if (action === 'move' || action === 'copy') {
+      if (
+        !map.has(path) ||
+        map.has(destination) ||
+        destination.startsWith(path + '/') ||
+        map.get(parent(destination)) !== null
+      )
+        throw Error('Choose an unused name in an existing folder.');
+      for (const [key, data] of [...map])
+        if (key === path || key.startsWith(path + '/')) {
+          map.set(destination + key.slice(path.length), data);
+          if (action === 'move') map.delete(key);
+        }
+    }
+    return {};
+  }
+
+  async function remote(a, extra = {}) {
+    if (reopen && a !== 'connect') throw Error('Reconnect to the host to continue.');
+    if (readOnly() && !['connect', 'list', 'read'].includes(a)) throw Error('This container is read only.');
+    if (demo) return simulated(a, extra);
+    if (backend === 'vm') return request('/api/vmfiles/' + a, { ...target(current), ...extra });
+    if (agent()) return request('/api/manage/' + a, { ...target(current), ...extra });
+    const vmid = viaHost() ? 'lxc:' + current.vmid : current.vmid;
+    const gen = version;
+    const send = () => request('/api/sftp/' + a, { vmid, ...extra });
+    if (!usingSession() || (a !== 'list' && a !== 'read')) return send();
+    try {
+      return await send();
+    } catch (err) {
+      // Only a closed file channel may be reopened. Never replay changes.
+      if (err.message !== 'Reopen this folder.' || gen !== version) throw err;
+      await request('/api/sftp/connect', { vmid });
+      if (gen !== version) throw err;
+      return send();
+    }
+  }
+
+  // Dragged row paths are always resolved from this guest's listing. A file
+  // dropped from the computer is staged locally until the user approves it.
+  function clearHover() {
+    root?.querySelectorAll('.fileover').forEach((el) => el.classList.remove('fileover'));
+  }
+  function dragFile(e) {
+    const data = e.dataTransfer;
+    if (!root?.isConnected || root.closest('[hidden]') || !data || e.defaultPrevented) return;
+    const receiver = e.target.closest?.('.file-root');
+    if (receiver && receiver !== root) return;
+    const incoming = data.types.includes('Files') || data.files.length;
+    if (!incoming && !dragging) return;
+    e.preventDefault();
+    clearHover();
+    const folder = e.target.closest?.('[data-folder]');
+    const area = $('.filelist, .filelogin, .filedisc') || $('.filequeue');
+    const ready = !lock && !doc && !document.querySelector('dialog[open]') && root.contains(e.target);
+    if (!incoming) {
+      const accept = !readOnly() && ready && folder && folder.dataset.folder !== dragging.path;
+      if (e.type === 'dragover') {
+        if (accept) folder.classList.add('fileover');
+        data.dropEffect = accept ? 'move' : 'none';
+        return;
+      }
+      const item = dragging;
+      dragging = null;
+      if (accept) run(() => relocate('move', item.path, join(folder.dataset.folder, item.name)));
+      return;
+    }
+    const accept = ready && area && !readOnly();
+    if (e.type === 'dragover') {
+      if (accept) area.classList.add('fileover');
+      data.dropEffect = accept ? 'copy' : 'none';
+      return;
+    }
+    if (!accept)
+      return toast(
+        readOnly() ? 'This container is read only.' : 'Open a folder or the file connection screen first.',
+      );
+    if (Array.from(data.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory))
+      return toast('Choose individual files. Folders cannot be uploaded.');
+    const selected = Array.from(data.files);
+    run(() => stage(selected));
+  }
+  function guardUnload(e) {
+    if (doc?.dirty || sending) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  }
+
+  function mount(el) {
+    root = el;
+    window.addEventListener('beforeunload', guardUnload);
+    window.addEventListener('dragover', dragFile);
+    window.addEventListener('drop', dragFile);
+    clipboard.listeners.add(transferChanged);
+    version++;
+    root.innerHTML = `<div class="title ex-title"><div><h1>File explorer</h1><div class="sub">${demo ? 'Sample files · Changes stay in this tab' : 'Browse and transfer files on your host, containers and VMs.'}</div></div>
+    <div class="ex-connection"><div class="select"><select ${part('fileGuest')} aria-label="Select a host, container or VM"></select>${i('ChevronDown', 16)}</div><div ${part('methods')}></div></div></div>
+    <div ${part('fileError')} role="alert"></div><div ${part('fileReopen')} hidden></div><div ${part('fileTransfer')}></div><div ${part('fileQueue')}></div><div ${part('fileBody')}></div>`;
+    root.onpaste = (e) => {
+      const target = e.target.closest('[data-part=exPasteTarget]');
+      if (target) e.preventDefault();
+      if (
+        !$('.filelist') ||
+        lock ||
+        root.hidden ||
+        (!target && e.target.closest('input:not([type=checkbox]),textarea,[contenteditable]'))
+      )
+        return;
+      const incoming = Array.from(e.clipboardData?.files || []);
+      if (incoming.length) {
+        e.preventDefault();
+        run(() => {
+          if (Array.from(e.clipboardData?.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory))
+            throw Error('Paste individual files. Folders cannot be uploaded.');
+          stage(incoming);
+          closeClipboard();
+        });
+      } else if (target) {
+        $('[data-part=fileError]').textContent =
+          'Your browser did not provide files. Choose Upload or drag files here.';
+      }
+    };
+    root.onclick = (e) => {
+      const b = e.target.closest('button[data-f]');
+      if (e.target.closest('.ex-path') && (!b || b.matches('.ex-crumbs [aria-current]')))
+        return run(() => address(true));
+      if (b?.dataset.f === 'chooseTarget') {
+        if (lock) return;
+        const menu = $('[data-part=fileGuest]');
+        menu.focus();
+        menu.click();
+        return;
+      }
+      if (b?.dataset.f === 'machine') {
+        const g = running().find((row) => String(row.vmid) === b.dataset.id);
+        if (g) pick(g);
+        else {
+          const offline = guests().find((row) => String(row.vmid) === b.dataset.id);
+          if (offline) helpers.showGuest?.(offline);
+        }
+        return;
+      }
+      if (b?.dataset.f === 'stop' && sending) {
+        sending.stopped = true;
+        b.textContent = 'Stopping…';
+        b.disabled = true;
+      } else if (b) run(() => action(b.dataset.f, b.dataset));
+    };
+    root.ondragstart = (e) => {
+      const row = e.target.closest('.filerow[draggable="true"]');
+      if (!row || lock || readOnly()) return;
+      const f = listing[row.dataset.key];
+      dragging = { path: join(cwd, f.name), name: f.name };
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('application/x-atlas-file', String(row.dataset.key));
+    };
+    root.ondragend = () => {
+      dragging = null;
+      clearHover();
+    };
+    root.ondragleave = (e) => {
+      if (!e.relatedTarget || !e.target.closest('.fileover')?.contains(e.relatedTarget)) clearHover();
+    };
+    root.onchange = (e) => {
+      const box = e.target;
+      if (box.dataset.part === 'exAll' || box.hasAttribute('data-pick')) {
+        if (lock) {
+          refreshSelection();
+          return;
+        }
+        if (box.dataset.part === 'exAll') {
+          const keys = visibleKeys();
+          if (box.checked && keys.length > 64) {
+            box.checked = false;
+            toast('Filter the folder or choose up to 64 files.');
+            return;
+          }
+          view.selected = box.checked ? new Set(keys) : new Set();
+        } else if (box.checked && view.selected.size >= 64) {
+          box.checked = false;
+          toast('Choose up to 64 items.');
+          return;
+        } else if (box.checked) view.selected.add(+box.dataset.pick);
+        else view.selected.delete(+box.dataset.pick);
+        refreshSelection();
+        return;
+      }
+      if (e.target.dataset.part === 'fileGuest') {
+        if (!e.target.value) {
+          run(() => home(false));
+          return;
+        }
+        const g = running().find((g) => String(g.vmid) === e.target.value);
+        if (g) pick(g);
+        else e.target.value = current?.vmid || '';
+      }
+      if (e.target.dataset.part === 'fileIn' && e.target.files?.length) {
+        const selected = Array.from(e.target.files);
+        e.target.value = '';
+        run(() => stage(selected));
+      }
+    };
+    root.onsubmit = (e) => {
+      e.preventDefault();
+      const f = e.target,
+        data = Object.fromEntries(new FormData(f));
+      if (f.dataset.part === 'guestLogin') {
+        f.elements.password.value = '';
+        const gen = version;
+        run(async () => {
+          if (reopen) return reopenHost(data);
+          const { cwd: path } = await remote('connect', data);
+          if (gen === version) {
+            connectedAs = data.username;
+            await list(path);
+          }
+        });
+      } else if (f.dataset.part === 'browse') run(() => (agent() ? openFile(data.path) : list(data.path)));
+      else if (readOnly()) return;
+      else if (f.dataset.part === 'create') run(() => createItem(f.dataset.mode, data.name));
+      else if (f.dataset.part === 'relocate')
+        run(() => relocate(f.dataset.mode, f.dataset.path, data.destination));
+    };
+    root.oninput = (e) => {
+      if (e.target.dataset.part === 'fileQuery') {
+        if (lock) {
+          e.target.value = view.query;
+          return;
+        }
+        view.selected.clear();
+        displayList(e.target.value);
+      }
+    };
+    root.onkeydown = (e) => {
+      if (e.target.closest('[data-part=exPasteTarget]')) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeClipboard();
+        }
+        return;
+      }
+      if (
+        e.key === 'Escape' &&
+        e.target.closest('[data-part=browse]') &&
+        !agent() &&
+        !$('[data-part=browse] input').hidden
+      ) {
+        e.preventDefault();
+        address(false);
+        return;
+      }
+      if (
+        $('.filelist') &&
+        !lock &&
+        !e.target.closest('textarea,input:not([type=checkbox]),select,[contenteditable]')
+      ) {
+        if (e.key === 'Escape') {
+          view.selected.clear();
+          refreshSelection();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+          const key = e.key.toLowerCase();
+          if (key === 'a') {
+            e.preventDefault();
+            if (!$('[data-part=exAll]').checked) $('[data-part=exAll]').click();
+            return;
+          }
+          if (
+            ((key === 'x' && !readOnly()) || key === 'c') &&
+            view.selected.size &&
+            !window.getSelection()?.toString()
+          ) {
+            e.preventDefault();
+            run(() => action(key === 'x' ? 'cut' : readOnly() ? 'transfer' : 'duplicate'));
+            return;
+          }
+          if (key === 'v' && (view.basket || clipboard.data)) {
+            e.preventDefault();
+            run(() => action('paste'));
+            return;
+          }
+        }
+      }
+      if (!e.target.closest('.fileedit') || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 's') return;
+      e.preventDefault();
+      if (!e.repeat && $('[data-part=save]') && !$('[data-part=save]').disabled) run(() => action('save'));
+    };
+  }
+
+  function options() {
+    const opts = fileOptions();
+    const select = $('[data-part=fileGuest]');
+    if (select._html !== opts) {
+      select.innerHTML = '<option value="">All machines</option>' + opts;
+      select._html = opts;
+      select.value = current?.vmid || '';
+    }
+  }
+  async function home(disconnect = true) {
+    const gen = version;
+    if ((queue.length && !(await approved('Clear queued files and return to all machines?'))) || (await dirty())) {
+      if (gen !== version) return;
+      $('[data-part=fileGuest]').value = current?.vmid || '';
+      return;
+    }
+    if (gen !== version) return;
+    if (!disconnect && !(await prepareSwitch())) return;
+    if (gen !== version) return;
+    if (ssh() && cwd && !demo) await request('/api/sftp/close', {});
+    if (gen !== version) return;
+    if (disconnect) clearTransfer();
+    resetReopen();
+    view = directoryState();
+    current = backend = connectedAs = cwd = doc = listing = dragging = pendingISO = lastISO = media = null;
+    queue = [];
+    ids = null;
+    $('[data-part=methods]').replaceChildren();
+    $('[data-part=fileQueue]').replaceChildren();
+    $('[data-part=fileBody]')._landing = null;
+    $('[data-part=fileGuest]').value = '';
+    await landing();
+  }
+  function files() {
+    if (!root) return;
+    if (clipboard.data && clipboard.data.user !== helpers.user?.()) clearTransfer();
+    if (clipboard.data && !lock && !$('.ex-transfer')) showTransfer();
+    options();
+    if (!current) landing();
+    if (current && !running().some((g) => g.vmid === current.vmid))
+      $('[data-part=fileError]').textContent =
+        'This machine is no longer running or visible. Save a local copy of any edits.';
+  }
+
+  function destroy() {
+    window.removeEventListener('beforeunload', guardUnload);
+    window.removeEventListener('dragover', dragFile);
+    window.removeEventListener('drop', dragFile);
+    version++;
+    clipboard.listeners.delete(transferChanged);
+    if (!suffix) clearTransfer();
+    view = directoryState();
+    discovering = false;
+    manage.destroy?.();
+    root?.replaceChildren();
+    hosts = [];
+    reopen = false;
+    pendingAccess = null;
+    lastRequest = null;
+    inventoryStamp = '';
+    root = ids = current = backend = connectedAs = cwd = doc = listing = sending = dragging = null;
+    queue = [];
+    pendingISO = lastISO = media = null;
+    lock = false;
+    if (!suffix) samples.clear();
+  }
+  async function approved(message) {
+    const gen = version;
+    return (await ask(message)) && gen === version && !!root;
+  }
+  async function dirty() {
+    return doc?.dirty && !(await approved('Discard your unsaved changes?'));
+  }
+  async function run(fn, preserveError = false) {
+    if (lock || !root) return;
+    const gen = version;
+    lock = true;
+    root.classList.add('filebusy');
+    if (!preserveError) $('[data-part=fileError]').textContent = '';
+    $('[data-part=fileGuest]').disabled = true;
+    try {
+      await fn();
+    } catch (e) {
+      if (root && gen === version) $('[data-part=fileError]').textContent = e.message;
+    } finally {
+      if (root && gen === version) {
+        lock = false;
+        root.classList.remove('filebusy');
+        $('[data-part=fileGuest]').disabled = false;
+        $('[data-part=fileGuest]').value = current?.vmid || '';
+        showTransfer();
+        helpers.fileNavChanged?.();
+        if (pendingAccess) {
+          const changed = pendingAccess;
+          pendingAccess = null;
+          if (changed === current) await updateAccess(true);
+        }
+      }
+    }
+  }
+  async function pick(g, incoming = []) {
+    if (!root || !g) return;
+    const selected = Array.from(incoming);
+    const same = current?.vmid === g.vmid && current.node === g.node && current.type === g.type;
+    if (lock) {
+      $('[data-part=fileGuest]').value = current?.vmid || '';
+      if (selected.length) toast('Wait for the current transfer to finish before dropping files.');
+      return;
+    }
+    const gen = version;
+    await run(async () => {
+      if (
+        !same &&
+        ((queue.length && !(await approved('Clear the files queued for ' + guestName() + '?'))) || (await dirty()))
+      ) {
+        if (gen === version) $('[data-part=fileGuest]').value = current?.vmid || '';
+        return;
+      }
+      if (gen !== version) return;
+      if (!same || !backend) {
+        if (!same && !(await prepareSwitch())) return;
+        if (gen !== version) return;
+        if (!demo && ssh() && cwd) await request('/api/sftp/close', {});
+        if (gen !== version) return;
+        resetReopen();
+        queue = [];
+        current = g;
+        view = directoryState();
+        pendingISO = lastISO = media = null;
+        cwd = doc = listing = backend = connectedAs = dragging = null;
+        $('[data-part=fileGuest]').value = g.vmid;
+        $('[data-part=methods]').replaceChildren();
+        $('[data-part=fileQueue]').replaceChildren();
+        $('[data-part=fileBody]').innerHTML = empty('Checking file access…');
+        try {
+          await access();
+        } catch (error) {
+          if (gen !== version) return;
+          $('[data-part=fileBody]').innerHTML = connectionHelp(error.message);
+          return;
+        }
+        if (gen !== version) return;
+        if (!ids || inventoryStamp !== stamp()) {
+          $('[data-part=fileBody]').innerHTML = connectionHelp(
+            'Inventory changed. Check connections and choose the machine again.',
+          );
+          return;
+        }
+        const host = g.type === 'node';
+        const via = bridge(g);
+        const vmBrowse = vmBrowser(g);
+        const sftp = host || ids.includes(g.vmid),
+          canDisc = filesForDisc();
+        const qga =
+          g.type === 'qemu' && (demo || (config().agentFilesEnabled && !config().protectedIds?.includes(g.vmid)));
+        const directButton = sftp ? button('sftp', loginLabel(g)) : '';
+        const viaButton = via ? button('bridge', bridgeLabel(g)) : '';
+        const preferBridge = via && (!sftp || hostSession(g));
+        $('[data-part=methods]').innerHTML =
+          (preferBridge ? viaButton + directButton : directButton + viaButton) +
+          (vmBrowse ? button('vm', 'Browse VM') : '') +
+          (canDisc ? button('disc', 'Data disc') : '') +
+          (qga ? button('agent', 'By path') : '');
+        if (!sftp && !via && !vmBrowse && !qga && !canDisc) {
+          $('[data-part=fileBody]').innerHTML = connectionHelp(
+            'File access is unavailable for this machine. You can still use its console.',
+          );
+          return;
+        }
+        const preferVm = vmBrowse && (!sftp || selected.every((f) => f.size <= vmLimit));
+        const preferDisc =
+          canDisc && ((!sftp && !vmBrowse) || selected.some((f) => f.size > (sftp ? 8 * MiB : vmLimit)));
+        try {
+          await choose(preferDisc ? 'disc' : preferBridge ? 'bridge' : preferVm ? 'vm' : sftp ? 'sftp' : 'agent');
+        } catch (error) {
+          if (gen !== version) return;
+          if (backend !== 'vm' || !canDisc || !selected.length) throw error;
+          toast('VM browser unavailable. Checking for an empty disc drive.');
+          await choose('disc');
+        }
+        if (gen !== version) return;
+        if (
+          disc() &&
+          !canMount() &&
+          !media?.mounted.length &&
+          qga &&
+          selected.length === 1 &&
+          selected[0].size <= 40960
+        ) {
+          await choose('agent');
+          if (gen === version) toast('No empty data disc is available. Choose an existing VM file to replace.');
+        }
+      }
+      if (gen === version && backend && selected.length) {
+        if (
+          same &&
+          filesForDisc() &&
+          !doc &&
+          !queue.length &&
+          !disc() &&
+          ((agent() && (selected.length > 1 || selected[0].size > 40960)) ||
+            (browsing() && selected.some((f) => f.size > maxFile())))
+        )
+          await choose('disc');
+        if (gen === version) stage(selected);
+      }
+    });
+  }
+
+  async function choose(method) {
+    if (method === backend && ssh() && cwd) return;
+    const gen = version;
+    if ((await dirty()) || gen !== version) return;
+    if (ssh() && cwd && !demo) await request('/api/sftp/close', {});
+    if (gen !== version) return;
+    resetReopen();
+    backend = method;
+    connectedAs = null;
+    view = directoryState();
+    cwd = doc = listing = dragging = null;
+    root
+      .querySelectorAll('[data-part=methods] button')
+      .forEach((b) => b.classList.toggle('chosen', b.dataset.f === backend));
+    if (disc()) return loadMedia();
+    if (backend === 'vm') {
+      $('[data-part=fileBody]').innerHTML = empty('Opening the VM file system…');
+      showQueue();
+      try {
+        await list('/');
+      } catch (err) {
+        if (gen === version)
+          $('[data-part=fileBody]').innerHTML =
+            `<div class="card filelogin"><h2>VM file access</h2><p>Enable the QEMU guest agent in the VM’s Proxmox options, then make sure its service is running inside the VM. Use PowerShell on Windows or Python 3 on Linux.</p>
+            <p>${ids.includes(current.vmid) ? 'VM login uses an account inside the machine. ' : ''}${filesForDisc() ? 'To send files without the agent, use Data disc with an empty CD/DVD drive.' : ''}</p>
+            ${button('vm', 'Retry', 'primary')} ${ids.includes(current.vmid) ? button('sftp', loginLabel(current)) : ''} ${filesForDisc() ? button('disc', 'Data disc') : ''}</div>`;
+        throw err;
+      }
+      return;
+    }
+    if (demo && !agent()) return list('/home/demo');
+    if (usingSession()) {
+      $('[data-part=fileBody]').innerHTML = empty('Opening files on ' + esc(guestName()) + '…');
+      showQueue();
+      try {
+        const { cwd: path } = await remote('connect');
+        if (gen === version) await list(path);
+      } catch (err) {
+        if (gen !== version) return;
+        const fallback = viaHost() && !readOnly() && ids.includes(current.vmid);
+        $('[data-part=fileError]').textContent = err.message;
+        $('[data-part=fileBody]').innerHTML =
+          `<section class="card filelogin"><h2>Couldn’t open ${esc(guestName())}</h2>
+          <p>Retry the connection. If your host session has ended, sign out of Atlas and sign back in.${fallback ? ' You can also use an account inside this container.' : ''}</p>
+          ${button(method, 'Retry', 'primary')} ${fallback ? button('sftp', loginLabel(current)) : ''}</section>`;
+      }
+      return;
+    }
+    if (agent()) {
+      $('[data-part=fileBody]').innerHTML =
+        `<section class="card filelogin fileagent"><h2>VM file by path</h2><p>Open an existing file with the running QEMU agent, up to 40 KiB. ${demo ? 'Try /home/demo/README.txt.' : 'To add files, use a connected file browser or Data disc.'}</p>
+        <form ${part('browse')}><input name="path" aria-label="Full path inside the VM" placeholder="Full path inside the VM" required><button class="primary">Open file</button></form>
+        <div class="fileagent-upload">${button('upload', i('ArrowUpFromLine', 16) + 'Choose file')}<input type="file" hidden ${part('fileIn')} aria-label="Choose a replacement file"><small>Or drop a file to replace an existing VM file</small></div></section>`;
+    } else {
+      $('[data-part=fileBody]').innerHTML = loginForm();
+    }
+    showQueue();
+  }
+
+  function loginForm() {
+    const host = current.type === 'node';
+    const heading = reopen ? 'Reconnect via host' : host || viaHost() ? 'Host login' : loginLabel(current);
+    const instructions = reopen
+      ? 'File access changed. Reconnect to ' +
+        esc(current.node) +
+        ' to continue. Your drafts and queued files are still here.'
+      : viaHost()
+        ? 'Sign in as root on ' + esc(current.node) + ' to browse this container.'
+        : host
+          ? 'Use a host account. Changes here affect the Proxmox server itself.'
+          : 'Use an account inside this ' + (current.type === 'lxc' ? 'container' : 'VM') + ' with file access.';
+    return `<section class="card filelogin"><h2>${heading}</h2><p><strong>${esc(guestName())}</strong><br>${instructions} The connection closes after 10 idle minutes.</p><form ${part('guestLogin')} method="post">
+        <label>Username<input name="username" ${viaHost() ? 'value="root" readonly' : host ? 'value="root"' : ''} required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <label>Password<input name="password" type="password" required autocomplete="off"></label>
+        <button class="primary">${viaHost() ? 'Connect via host' : 'Open files'}</button></form></section>`;
+  }
+
+  // Several panels can share the same inventory response. Copy the changed
+  // rows without granting any new connection or altering a direct login.
+  function updateHosts(snapshot) {
+    const rows = new Map(snapshot.rows.map((row) => [row.vmid, row]));
+    hosts = hosts.map((host) => {
+      const flag = (id, key, enabled) => {
+        const row = rows.get(id);
+        return row?.node === host.node ? enabled(row) : host[key]?.includes(id);
+      };
+      return {
+        ...host,
+        readOnly: host.containers.filter((id) => flag(id, 'readOnly', (row) => !row.writable)),
+        writableProtected: host.containers.filter((id) =>
+          flag(id, 'writableProtected', (row) => row.protected && row.writable),
+        ),
+      };
+    });
+  }
+  function applyFileAccess(snapshot, vmid) {
+    if (!root || !Array.isArray(snapshot?.rows) || (!demo && helpers.user?.() !== 'root@pam')) return;
+    if (demo) clipboard.demoFilePermissions = snapshot;
+    else {
+      if (lastRequest) lastRequest.snapshot = snapshot;
+      updateHosts(snapshot);
+    }
+    if (!current) return $('.ex-landing') ? landing() : undefined;
+    if (
+      current.type !== 'lxc' ||
+      +current.vmid !== +vmid ||
+      !snapshot.rows.some((r) => r.node === current.node && r.vmid === +vmid)
+    )
+      return;
+    const badge = $(demo ? '[data-part=methods] [data-f=sftp]' : '[data-part=methods] [data-f=bridge]');
+    if (badge) badge.textContent = demo ? loginLabel(current) : bridgeLabel(current);
+    if (!viaHost() && !(demo && backend === 'sftp')) return;
+    if (lock) {
+      pendingAccess = current;
+      if (sending && readOnly()) sending.stopped = true;
+      return;
+    }
+    return updateAccess();
+  }
+  function resetReopen() {
+    reopen = false;
+    const panel = $('[data-part=fileReopen]');
+    panel.replaceChildren();
+    panel.hidden = true;
+  }
+  function promptReconnect() {
+    reopen = true;
+    const panel = $('[data-part=fileReopen]');
+    if (panel.hidden)
+      panel.innerHTML = usingSession()
+        ? `<div class="card filelogin">File access changed. ${button('reopen', 'Retry host connection')}</div>`
+        : loginForm();
+    panel.hidden = false;
+    renderAccess();
+  }
+  function renderAccess() {
+    if ($('.filelist')) {
+      // Replace only the action controls. Keep the folder, search, selection,
+      // scrolling and navigation history without recording another visit.
+      const template = document.createElement('template');
+      template.innerHTML = explorer.frame(cwd, view);
+      $('.ex-device')?.remove();
+      $('.ex-actions').replaceWith(template.content.querySelector('.ex-actions'));
+      folderHint();
+      displayList(view.query);
+    }
+    doc?.updateAccess?.();
+    for (const b of root.querySelectorAll(':is([data-part=create],[data-part=relocate]) .primary'))
+      b.disabled = readOnly();
+    showQueue();
+    showTransfer();
+  }
+  function updateAccess(preserveError = false) {
+    if (!cwd || (!viaHost() && !(demo && backend === 'sftp'))) return;
+    if (demo) return renderAccess();
+    if (!usingSession()) return promptReconnect();
+    renderAccess();
+    return run(() => reopenHost(), preserveError);
+  }
+  async function reopenHost(data = {}) {
+    const gen = version;
+    try {
+      // The server closed only this container's channel. Reopen it before
+      // allowing any new saves, and never retry an interrupted write.
+      await remote('connect', data);
+    } catch (err) {
+      if (gen === version) promptReconnect();
+      throw err;
+    }
+    if (gen !== version) return;
+    if (reopen) {
+      resetReopen();
+      renderAccess();
+    }
+    if (!$('.filelist')) return;
+    const info = await remote('list', { path: cwd });
+    if (gen !== version) return;
+    const selected = new Set([...view.selected].map((k) => listing[k]?.name));
+    listing = info.entries;
+    view.selected = new Set(listing.flatMap((entry, index) => (selected.has(entry.name) ? [index] : [])));
+    displayList(view.query);
+    showQueue();
+  }
+
+  function canMount() {
+    return media?.empty.length && media.stores.length;
+  }
+  const filesForDisc = () =>
+    !demo && current?.type === 'qemu' && config().discsEnabled && !config().protectedIds?.includes(current.vmid);
+  const mediaCall = (action, fields = {}) => request('/api/manage/' + action, { ...target(current), ...fields });
+  const keepNotice =
+    'The ISO stays on Proxmox storage after ejection. Anyone with access to the ISO can read it. Delete it manually in Proxmox when finished.';
+
+  async function loadMedia() {
+    const gen = version;
+    media = null;
+    $('[data-part=fileBody]').innerHTML = empty('Checking the VM’s optical drives…');
+    showQueue();
+    let problem = '';
+    try {
+      const result = await mediaCall('discs');
+      if (gen !== version) return;
+      media = result;
+      if (pendingISO && media.mounted.some((m) => m.volid === pendingISO)) {
+        queue = [];
+        pendingISO = null;
+      }
+    } catch (e) {
+      if (gen !== version) return;
+      problem = e.message || 'Could not read the optical drives.';
+    }
+    const chooser = (label, id, options) =>
+      `<label>${label}<span class="select"><select ${part(id)}>${options.map((value) => `<option>${esc(value)}</option>`).join('')}</select>${i('ChevronDown', 16)}</span></label>`;
+    const ready = canMount();
+    const fallback = $('[data-part=methods] [data-f="agent"]')
+      ? ' For an existing file up to 40 KiB, choose By path.'
+      : '';
+    const note =
+      problem ||
+      (!media.empty.length
+        ? 'This VM needs an empty CD/DVD drive. Occupied drives are left alone.'
+        : !media.stores.length
+          ? 'No compatible ISO storage is available.'
+          : '');
+    $('[data-part=fileBody]').innerHTML = `<section class="card filedisc">
+      <div class="filebar"><strong>${i('CircleDot', 17)} Data disc · ${esc(guestName())}</strong>${icon('disc', 'RefreshCw', 'Refresh drives')}</div>
+      <div class="filediscbody">
+      ${(media?.mounted || []).map((item, n) => `<div class="mountediso"><div><strong>${esc(item.drive)} · Mounted</strong><small>${esc(item.volid)}</small></div>${button('eject', 'Eject', 'thin', `data-key="${n}"`)}</div>`).join('')}
+      ${media?.mounted.length ? '<p>Open the CD/DVD drive inside the VM and copy the files out before ejecting.</p>' : ''}
+      ${lastISO && !media?.mounted.some((m) => m.volid === lastISO) ? `<p>Last uploaded ISO on this VM<br><code>${esc(lastISO)}</code></p>` : ''}
+      ${
+        ready
+          ? `<div class="disccontrols">
+      ${chooser('Empty drive', 'discDrive', media.empty)}
+      ${chooser('ISO storage', 'discStore', media.stores)}
+      ${button('upload', i('ArrowUpFromLine', 16) + 'Choose files')}<input type="file" hidden multiple ${part('fileIn')} aria-label="Choose data disc files">
+      </div><p>Drop up to 64 files here, 512 MiB total. Open <strong>ATLAS_FILES</strong> inside the VM to copy the files from the read-only disc.</p>`
+          : `<p>${esc(note + fallback)}</p>`
+      }
+      <small>${keepNotice}</small></div></section>`;
+    showQueue();
+  }
+  async function eject(n) {
+    const { drive, volid } = media.mounted[n];
+    if (
+      !(await approved(
+        `Eject ${drive} on ${guestName()}?\n\n${volid}\n\nFinish copying files in the VM first. The ISO will remain on storage.`,
+      ))
+    )
+      return;
+    const gen = version;
+    try {
+      await mediaCall('eject', { digest: media.digest, drive, volid });
+      if (gen === version) {
+        lastISO = volid;
+        toast('Disc ejected. The ISO remains on Proxmox storage.');
+      }
+    } finally {
+      if (gen === version) await loadMedia();
+    }
+  }
+  async function sendDisc() {
+    if (!filesForDisc() || !canMount() || !queue.length) return;
+    const gen = version,
+      { node, vmid } = current,
+      { digest } = media;
+    const drive = $('[data-part=discDrive]').value,
+      storage = pendingISO?.split(':')[0] || $('[data-part=discStore]').value;
+    if (!media.empty.includes(drive) || !media.stores.includes(storage))
+      throw Error('Refresh drives and confirm the storage is still available.');
+    if (
+      !(await approved(
+        `${pendingISO ? 'Mount the uploaded data disc' : 'Upload and mount ' + queue.length + ' file' + (queue.length === 1 ? '' : 's')} on ${guestName()}?\n\nNode ${node} · Drive ${drive} · Storage ${storage}${pendingISO ? '\n' + pendingISO : ''}\n\n${keepNotice}`,
+      ))
+    )
+      return;
+    sending = {};
+    $('[data-part=fileQueue]').innerHTML =
+      `<section class="card filequeue"><div class="filebar"><strong role="status">Preparing data disc…</strong></div><progress aria-label="Disc upload"></progress></section>`;
+    const status = $('[data-part=fileQueue] strong'),
+      meter = $('[data-part=fileQueue] progress');
+    root.querySelectorAll('.filedisc select').forEach((el) => (el.disabled = true));
+    try {
+      if (!pendingISO) {
+        const blob = await buildDisc(queue);
+        if (gen !== version) return;
+        const progress = (sent, total) => {
+          if (gen !== version) return;
+          meter.max = total || blob.size;
+          meter.value = sent;
+          status.textContent =
+            sent >= meter.max ? 'Verifying upload…' : `Uploading disc · ${bytes(sent)} of ${bytes(meter.max)}`;
+        };
+        progress(0, blob.size);
+        const volid = await helpers.uploadDisc({ node, storage, vmid, blob, progress });
+        if (gen !== version) return;
+        pendingISO = lastISO = volid;
+      }
+      status.textContent = `Mounting ${drive} on ${guestName()}…`;
+      await mediaCall('mount', { drive, digest, volid: pendingISO });
+      if (gen !== version) return;
+      queue = [];
+      pendingISO = null;
+      toast('Data disc mounted. Open the VM’s CD/DVD drive to copy the files.');
+    } finally {
+      if (gen === version) {
+        sending = null;
+        await loadMedia();
+      }
+    }
+  }
+
+  function normalizePath(path) {
+    if (backend === 'vm' && /^[a-z]:(?:[\\/]|$)/i.test(path)) path = '/' + path.replaceAll('\\', '/');
+    return path;
+  }
+  async function list(path, index) {
+    const gen = version;
+    if ((await dirty()) || gen !== version) return;
+    path = normalizePath(path);
+    const info = await remote('list', { path: path.replace(/\/+$/, '') || '/' });
+    if (gen !== version) return;
+    doc = dragging = null;
+    cwd = info.cwd;
+    listing = info.entries;
+    await view.visit(cwd, index, {
+      account: config().persistWorkspace === false ? null : helpers.user?.(),
+      demo,
+      node: current.node,
+      type: current.type,
+      vmid: current.vmid,
+      backend,
+      connectedAs,
+    });
+    if (gen !== version) return;
+    $('[data-part=fileBody]').innerHTML = explorer.frame(cwd, view);
+    folderHint();
+    const crumbs = $('.ex-crumbs');
+    crumbs.scrollLeft = crumbs.scrollWidth;
+    displayList('');
+    showQueue();
+    focusFiles();
+  }
+  function folderHint() {
+    $('.filelist').classList.toggle('ex-readonly', !!readOnly());
+    if (windowsRoot()) {
+      for (const b of root.querySelectorAll('.ex-actions :is([data-f=mkdir],[data-f=new])')) b.disabled = true;
+    }
+    if (!ssh()) $('.filelist [data-f="disconnect"]')?.remove();
+    $('[data-part=fileDropHint]').textContent = reopen
+      ? 'Reconnect to the host to continue.'
+      : windowsRoot()
+        ? 'Choose a drive, then open a folder · 1 MiB per file · Edit existing files up to 32 KiB'
+        : readOnly()
+          ? 'Read only · Download files up to ' + sizeLabel() + ' each'
+          : (current.type === 'node' ? 'Proxmox host · ' : '') +
+            'Drop files to upload · ' +
+            sizeLabel() +
+            (backend === 'vm'
+              ? ' each · Edit existing files up to 32 KiB'
+              : ' each · Drag items into folders to move them');
+  }
+  function focusFiles() {
+    if (root?.isConnected && !root.hidden && !document.querySelector('dialog[open]'))
+      $('.filelist')?.focus({ preventScroll: true });
+  }
+  function closeClipboard() {
+    if (!$('[data-part=exPasteTarget]')) return;
+    $('.ex-device').remove();
+    focusFiles();
+  }
+  function openClipboard() {
+    if ($('[data-part=exPasteTarget]')) return closeClipboard();
+    $('.ex-actions').insertAdjacentHTML(
+      'afterend',
+      `<div class="ex-device">
+        <div ${part('exPasteTarget')} role="textbox" contenteditable="true" tabindex="0" aria-label="Paste files from your device" spellcheck="false" data-hint="Paste a file or screenshot here · Ctrl+V / ⌘V"></div>
+        ${button('upload', 'Choose files', 'thin')}${icon('closeClipboard', 'X', 'Close paste area')}
+      </div>`,
+    );
+    const box = $('[data-part=exPasteTarget]');
+    box.onbeforeinput = (e) => e.preventDefault();
+    box.focus();
+  }
+  function address(show) {
+    const input = $('[data-part=browse] input');
+    $('[data-part=browse] .ex-path').hidden = show;
+    input.hidden =
+      $('[data-part=browse] button.thin').hidden =
+      $('[data-part=browse] [data-f=cancelAddress]').hidden =
+        !show;
+    input.value = cwd;
+    if (show) {
+      input.focus({ preventScroll: true });
+      input.select();
+    } else {
+      $('[data-part=browse] [data-f=address]').focus({ preventScroll: true });
+    }
+  }
+  async function copyPath() {
+    const gen = version;
+    try {
+      await navigator.clipboard.writeText(cwd);
+    } catch {
+      if (gen === version) {
+        address(true);
+        toast('Path selected. Press Ctrl+C or ⌘C to copy.');
+      }
+      return;
+    }
+    if (gen === version) toast('Folder path copied.');
+  }
+  const visibleKeys = () =>
+    view
+      .rows(listing)
+      .filter(({ f }) => ['file', 'dir'].includes(f.type))
+      .map(({ k }) => k);
+  function refreshSelection() {
+    if (!$('[data-part=entries]')) return;
+    const all = $('[data-part=exAll]'),
+      keys = visibleKeys();
+    all.checked = !!keys.length && keys.every((k) => view.selected.has(k));
+    all.indeterminate = !all.checked && !!view.selected.size;
+    all.disabled = !keys.length;
+    for (const input of root.querySelectorAll('[data-pick]')) {
+      input.checked = view.selected.has(+input.dataset.pick);
+      input.closest('.filerow').classList.toggle('picked', input.checked);
+    }
+    if (!sending) {
+      $('[data-part=exSelection]').innerHTML = explorer.selection(view, listing);
+      const paste = $('.ex-clipboard [data-f=paste]');
+      if (paste) paste.disabled = readOnly();
+    }
+  }
+  function displayList(q) {
+    view.query = q;
+    const rows = view.rows(listing);
+    $('.filelist').classList.toggle('ex-tiles', tiles);
+    for (const mode of ['listview', 'gridview'])
+      root
+        .querySelector('[data-f="' + mode + '"]')
+        .setAttribute('aria-pressed', String((mode === 'gridview') === tiles));
+    $('[data-part=exHeader]').innerHTML = explorer.heading(view, rows);
+    $('[data-part=entries]').innerHTML = explorer.items(view, rows, cwd, tiles);
+    $('[data-part=exCount]').textContent = rows.length + (rows.length === 1 ? ' item' : ' items');
+    refreshSelection();
+  }
+  function selection() {
+    const files = [...view.selected].map((k) => listing[k]);
+    if (!files.length || files.length > 64) throw Error('Select between 1 and 64 items.');
+    return files;
+  }
+  function regular(files) {
+    if (files.some((f) => f.type !== 'file'))
+      throw Error('Select individual files. Folders can be moved with Cut.');
+    if (files.some((f) => f.size > maxFile())) throw Error('Choose files up to ' + sizeLabel() + ' each.');
+  }
+  async function deleteFiles(files) {
+    if (!$('[data-part=entries]') || !files.every(canDelete))
+      throw Error('Select regular files in a writable folder.');
+    const gen = version,
+      paths = files.map((f) => join(cwd, f.name)),
+      total = paths.length,
+      label = total === 1 ? '1 file' : total + ' files',
+      query = view.query,
+      scrollTop = $('[data-part=entries]').scrollTop;
+    const confirm = await ask(
+      'Permanently delete ' +
+        label +
+        ' from ' +
+        connectionLabel() +
+        '? This cannot be undone.\n\n' +
+        paths.join('\n'),
+      { danger: true, title: 'Delete ' + label + '?', confirmLabel: 'Delete' },
+    );
+    if (!confirm || gen !== version) return;
+    const job = (sending = { stopped: false });
+    let done = 0,
+      issue = '';
+    try {
+      $('[data-part=exSelection]').innerHTML =
+        '<strong role="status"></strong>' + (total > 1 ? button('stop', 'Stop after file', 'thin') : '');
+      for (const path of paths) {
+        if (job.stopped) break;
+        if (!canDelete(files[done])) throw Error('File access changed.');
+        $('[data-part=exSelection] strong').textContent =
+          'Deleting ' + (done + 1) + ' of ' + total + ' · ' + files[done].name;
+        const result = await remote('delete', { path, confirm: true });
+        if (gen !== version) return;
+        if (result?.ok !== true) throw Error('The machine did not confirm deletion.');
+        done++;
+        if (view.basket?.folder === cwd) {
+          view.basket.items = view.basket.items.filter((f) => join(cwd, f.name) !== path);
+          if (!view.basket.items.length) view.basket = null;
+        }
+      }
+    } catch (error) {
+      issue = 'Could not confirm deletion of ' + paths[done] + '. ' + error.message;
+    } finally {
+      if (gen === version) sending = null;
+    }
+    if (gen !== version) return;
+    // Even a dropped response may have deleted the file. Refresh once, never retry a deletion.
+    try {
+      await list(cwd);
+    } catch (error) {
+      if (gen !== version) return;
+      listing = listing.filter((f) => !files.slice(0, done).includes(f));
+      view.selected.clear();
+      issue += ' Refresh failed. ' + error.message;
+    }
+    if (gen !== version) return;
+    if (query || issue) {
+      $('[data-part=fileQuery]').value = query;
+      displayList(query);
+    }
+    $('[data-part=entries]').scrollTop = scrollTop;
+    const summary = 'Deleted ' + done + ' of ' + total + ' files.';
+    if (issue) throw Error(summary + ' ' + issue.trim());
+    toast(done === total ? 'Deleted ' + label + '.' : 'Stopped. ' + summary);
+  }
+  async function takeSelection() {
+    const files = selection(),
+      gen = version;
+    regular(files);
+    if (files.reduce((n, f) => n + f.size, 0) > 134217728) throw Error('Select up to 128 MiB for one download.');
+    const job = (sending = { stopped: false }),
+      parts = [];
+    try {
+      $('[data-part=exSelection]').innerHTML =
+        '<strong role="status"></strong>' + button('stop', 'Cancel', 'thin');
+      for (const f of files) {
+        $('[data-part=exSelection] strong').textContent =
+          'Reading ' + (parts.length + 1) + ' of ' + files.length + ' · ' + f.name;
+        const info = await remote('read', { path: join(cwd, f.name) });
+        if (gen !== version || job.stopped) return;
+        const data = decode(info.data);
+        if (files.length === 1) return download(f.name, data);
+        parts.push(new File([data], f.name, { lastModified: f.mtime ? f.mtime * 1000 : Date.now() }));
+      }
+      $('[data-part=exSelection] strong').textContent = 'Creating ZIP…';
+      const zip = await buildArchive(parts);
+      if (gen === version && !job.stopped) download('Atlas-' + current.vmid + '-files.zip', zip);
+    } finally {
+      if (gen === version) {
+        sending = null;
+        refreshSelection();
+      }
+    }
+  }
+  // Same-machine cut/copy continues to use remote paths. Before leaving a
+  // source we read one file at a time. Nothing in the transfer is persisted.
+  const connectionLabel = () => guestName() + (connectedAs ? ' (' + connectedAs + ')' : '');
+  function transferChanged() {
+    if (!root) return;
+    if (clipboard.data && view.basket) {
+      view.basket = null;
+      refreshSelection();
+    }
+    if (!lock) showTransfer();
+  }
+  function publishTransfer(data) {
+    clipboard.data = data;
+    for (const listener of clipboard.listeners) listener();
+  }
+  function clearTransfer() {
+    if (clipboard.job) clipboard.job.stopped = true;
+    view.basket = null;
+    publishTransfer(null);
+    if (!sending && queue.some((f) => discCopies.has(f))) {
+      queue = queue.filter((f) => !discCopies.has(f));
+      pendingISO = null;
+      if ($('[data-part=fileQueue]')) showQueue();
+    }
+    if (!sending) refreshSelection();
+  }
+  async function prepareSwitch() {
+    const basket = view.basket;
+    if (basket?.mode === 'copy') return copyAcross(basket.items, basket.folder);
+    if (basket) toast('Cut works on one machine. Use Copy across machines to transfer files.');
+    return true;
+  }
+  function transferProgress(job, message) {
+    if (!job.status) {
+      $('[data-part=fileTransfer]').innerHTML = `<div class="ex-transfer"><strong role="status"></strong>
+        ${button('stop', job.writing ? 'Stop after file' : 'Cancel', 'thin')}</div>`;
+      job.status = $('[data-part=fileTransfer] strong');
+      job.status.scrollIntoView?.({ block: 'nearest' });
+    }
+    job.status.textContent = message;
+  }
+  async function copyAcross(items, folder) {
+    regular(items);
+    if (items.length > 64 || items.reduce((sum, f) => sum + f.size, 0) > 64 * MiB)
+      throw Error('Copy up to 64 files and 64 MiB at a time. Split this selection into smaller groups.');
+    if (items.some((f) => !plainName(f.name))) throw Error('Choose regular files with plain names.');
+    const gen = version,
+      user = helpers.user?.(),
+      source = connectionLabel();
+    const files = [];
+    let total = 0;
+    if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
+    publishTransfer(null);
+    $('.ex-transfer')?.remove();
+    const job = (sending = clipboard.job = {});
+    try {
+      for (const item of items) {
+        transferProgress(job, `Reading ${files.length + 1} of ${items.length} · ${item.name}`);
+        const { data } = await remote('read', { path: join(folder, item.name) });
+        if (gen !== version || job.stopped || helpers.user?.() !== user) return false;
+        const contents = decode(data);
+        total += contents.byteLength;
+        if (contents.byteLength > maxFile() || total > 64 * MiB)
+          throw Error('File size changed. Choose files up to ' + sizeLabel() + ' each and 64 MiB total.');
+        files.push({ name: item.name, size: contents.byteLength, contents });
+      }
+      publishTransfer({ user, source, folder, files });
+      view.basket = null;
+      view.selected.clear();
+      focusFiles();
+      return true;
+    } finally {
+      if (clipboard.job === job) clipboard.job = null;
+      if (gen === version) {
+        sending = null;
+        refreshSelection();
+      }
+    }
+  }
+  function transferIssue(files) {
+    if (readOnly()) return 'This destination is read only.';
+    if (agent()) return 'By path only replaces existing files. Choose a writable folder to add copies.';
+    if (disc())
+      return canMount()
+        ? 'Queue these files for a data disc, then choose Upload & mount.'
+        : 'Data disc needs an empty optical drive and writable ISO storage.';
+    if (!current) return 'Choose a destination machine.';
+    if (!$('.filelist')) return 'Open a writable folder to paste.';
+    if (windowsRoot()) return 'Open a drive to choose a destination folder.';
+    if (files.some((f) => f.size > maxFile()))
+      return (
+        'This connection accepts ' +
+        sizeLabel() +
+        ' per file.' +
+        (filesForDisc() ? ' Choose Data disc for larger files.' : ' Choose another connection.')
+      );
+    const key = backend === 'vm' && /^\/[A-Za-z]:/.test(cwd) ? (name) => name.toLowerCase() : (name) => name;
+    const names = new Set(listing.map((f) => key(f.name)));
+    for (const f of files) {
+      const name = key(f.name);
+      if (names.has(name))
+        return f.name + ' already exists. Choose another folder or remove the duplicate from this copy.';
+      names.add(name);
+    }
+    return '';
+  }
+  function showTransfer() {
+    $('.ex-transfer')?.remove();
+    if (!clipboard.data || clipboard.data.user !== helpers.user?.()) return;
+    const { files, source, folder } = clipboard.data;
+    const sourceFolder = current && $('.filelist') && source === connectionLabel() && cwd === folder;
+    const issue = sourceFolder
+      ? 'Choose another machine or folder, then paste. Copies stay in this tab until cleared.'
+      : transferIssue(files);
+    const count = files.length === 1 ? files[0].name : files.length + ' files';
+    const destination = !issue ? connectionLabel() + ' → ' + cwd : issue;
+    const html = `<section class="ex-transfer" aria-label="Copy across machines">
+      ${i('FolderInput', 18)}
+      <div><strong>${esc(count)} · ${bytes(files.reduce((sum, f) => sum + f.size, 0))} from ${esc(source)}</strong>
+      <small role="status">${esc(destination)}</small>
+      ${files.length > 1 ? `<details><summary>Review files</summary><div class="fileitems">${files.map((f, k) => `<div><span>${esc(f.name)}</span><small>${bytes(f.size)}</small>${icon('omit', 'X', 'Remove ' + f.name, 'data-key="' + k + '"')}</div>`).join('')}</div></details>` : ''}
+      </div>
+      ${button('chooseTarget', 'Choose machine', 'thin')}
+      ${issue ? '' : button('paste', i('ClipboardPaste', 15) + 'Paste here', 'primary')}
+      ${disc() && canMount() && !pendingISO ? button('queueDisc', 'Queue for data disc', 'primary') : ''}
+      ${icon('release', 'X', 'Clear copied files')}
+    </section>`;
+    const bar = $('.ex-actions');
+    if (bar) bar.insertAdjacentHTML('afterend', html);
+    else $('[data-part=fileTransfer]').innerHTML = html;
+  }
+  async function pasteAcross() {
+    if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
+    const basket = clipboard.data;
+    const { files, user, source, folder } = basket;
+    const issue = transferIssue(files);
+    if (issue) throw Error(issue);
+    const gen = version,
+      destination = current,
+      method = backend,
+      path = cwd;
+    const unchanged = () => {
+      if (gen !== version || clipboard.data !== basket || user !== helpers.user?.()) return false;
+      if (
+        current !== destination ||
+        method !== backend ||
+        cwd !== path ||
+        readOnly() ||
+        $('[data-part=fileGuest]').value !== String(destination.vmid) ||
+        !running().some(
+          (g) => g.vmid === destination.vmid && g.node === destination.node && g.type === destination.type,
+        )
+      )
+        throw Error('The destination changed. Open a writable folder and try again.');
+      return true;
+    };
+    if (!unchanged()) return;
+    const total = files.length;
+    if (
+      !(await approved(
+        `Copy ${total} file${total === 1 ? '' : 's'}?\n\nFrom ${source} · ${folder}\nTo ${connectionLabel()} · ${path}\n\n${files.map((f) => f.name).join('\n')}\n\nThe originals and any existing destination files will be kept.`,
+      )) ||
+      !unchanged()
+    )
+      return;
+    $('.ex-transfer')?.remove();
+    const job = (sending = clipboard.job = { writing: true });
+    try {
+      while (files.length && !job.stopped && unchanged()) {
+        const f = files[0];
+        transferProgress(job, `Copying ${total - files.length + 1} of ${total} · ${f.name}`);
+        await remote('write', { path: join(path, f.name), data: encode(f.contents), revision: null });
+        if (gen !== version || clipboard.data !== basket) return;
+        files.shift();
+      }
+      if (!files.length) {
+        publishTransfer(null);
+        toast('Copy complete');
+      }
+    } finally {
+      if (clipboard.job === job) {
+        clipboard.job = null;
+        if (clipboard.data === basket) publishTransfer(basket);
+      }
+      if (gen === version) {
+        sending = null;
+        if (
+          files.length < total &&
+          current === destination &&
+          path === cwd &&
+          method === backend &&
+          user === helpers.user?.()
+        )
+          await list(path);
+      }
+    }
+  }
+  function collect(mode) {
+    const items = selection();
+    if (readOnly()) throw Error('This container is read only.');
+    if (mode === 'copy') regular(items);
+    if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
+    publishTransfer(null);
+    view.basket = { items, mode, folder: cwd };
+    view.selected.clear();
+    refreshSelection();
+    focusFiles();
+    toast(
+      mode === 'copy'
+        ? 'Open another folder or switch machines, then choose Paste.'
+        : 'Open a destination folder and choose Paste.',
+    );
+  }
+  async function putSelection() {
+    const basket = view.basket;
+    if (!basket || !basket.items.length) return;
+    const { items, mode, folder } = basket,
+      gen = version;
+    if (folder === cwd) throw Error('Open another folder to paste here.');
+    if (items.some((f) => listing.some((x) => x.name === f.name)))
+      throw Error('A name already exists in this folder. Choose another destination.');
+    if (items.some((f) => cwd === join(folder, f.name) || cwd.startsWith(join(folder, f.name) + '/')))
+      throw Error('Choose a destination outside the selected folder.');
+    const verb = mode === 'copy' ? 'Copy' : 'Move';
+    if (
+      !(await approved(
+        verb +
+          ' ' +
+          items.length +
+          (items.length === 1 ? ' item on ' : ' items on ') +
+          guestName() +
+          '?\n\n' +
+          folder +
+          ' → ' +
+          cwd +
+          '\n\n' +
+          items.map((f) => f.name).join('\n'),
+      ))
+    )
+      return;
+    const job = (sending = { stopped: false }),
+      total = items.length;
+    try {
+      while (items.length && !job.stopped) {
+        const f = items[0];
+        $('[data-part=exSelection]').innerHTML =
+          '<strong role="status">' +
+          verb +
+          ' ' +
+          (total - items.length + 1) +
+          ' of ' +
+          total +
+          ' · ' +
+          esc(f.name) +
+          '</strong>' +
+          button('stop', 'Stop after item', 'thin');
+        await remote(mode, { path: join(folder, f.name), destination: join(cwd, f.name) });
+        if (gen !== version) return;
+        items.shift();
+      }
+      if (!items.length) {
+        view.basket = null;
+        toast(mode === 'move' ? 'Move complete' : 'Copy complete');
+      }
+    } finally {
+      if (gen === version) {
+        sending = null;
+        refreshSelection();
+        if (items.length !== total) await list(cwd);
+      }
+    }
+  }
+  function createForm(mode) {
+    const folder = mode === 'mkdir';
+    $('[data-part=fileBody]').innerHTML =
+      `<section class="card filelogin"><h2>New ${folder ? 'folder' : 'file'}</h2><p>${esc(cwd)}</p>
+      <form ${part('create')} data-mode="${mode}"><input name="name" required placeholder="Name" aria-label="Name" autocomplete="off">${button('back', 'Cancel')}<button class="primary">${folder ? 'Create folder' : 'Open editor'}</button></form></section>`;
+    $('[data-part=create] input').focus();
+    showQueue();
+  }
+  async function createItem(mode, name) {
+    if (!plainName(name)) throw Error('Enter a plain name.');
+    if (listing.some((f) => f.name === name)) throw Error('A file or folder already has that name.');
+    if (mode === 'new') return editor(join(cwd, name), { data: '', revision: null });
+    const gen = version;
+    await remote('mkdir', { path: join(cwd, name) });
+    if (gen === version) await list(cwd);
+  }
+  function relocateForm(mode, f) {
+    const path = join(cwd, f.name),
+      copy = mode === 'copy';
+    $('[data-part=fileBody]').innerHTML =
+      `<section class="card filelogin"><h2>${copy ? 'Copy file' : 'Rename or move'}</h2>
+    <p>${esc(path)} · ${esc(guestName())}</p>
+    <form ${part('relocate')} data-mode="${mode}" data-path="${esc(path)}"><label>Full destination path, including the name
+    <input name="destination" value="${esc(path)}" autocomplete="off" required></label>
+    <small>Existing files and folders will be kept.${copy ? ' Copies are limited to ' + sizeLabel() + '.' : ''}</small>
+    <div>${button('back', 'Cancel')} <button class="primary">${copy ? 'Copy' : 'Move'}</button></div></form></section>`;
+    const input = $('[data-part=relocate] input');
+    input.focus();
+    input.setSelectionRange(path.length - f.name.length, path.length);
+    showQueue();
+  }
+  async function relocate(mode, path, destination) {
+    destination = normalizePath(destination);
+    if (
+      !destination.startsWith('/') ||
+      destination
+        .split('/')
+        .slice(1)
+        .some((s) => !plainName(s)) ||
+      path === destination ||
+      destination.startsWith(path + '/')
+    )
+      throw Error('Choose a different absolute path in an existing folder.');
+    if (!(await approved(`${mode === 'copy' ? 'Copy' : 'Move'} on ${guestName()}?\n\n${path}\n→ ${destination}`)))
+      return;
+    const gen = version;
+    await remote(mode, { path, destination });
+    if (gen !== version) return;
+    toast(mode === 'copy' ? 'File copied' : 'Item moved');
+    await list(cwd);
+  }
+
+  function stage(files) {
+    if (!files.length) return;
+    if (readOnly()) throw Error('This container is read only.');
+    if (disc() && [...queue, ...files].reduce((n, f) => n + f.size, 0) > 536870912)
+      throw Error('Data discs accept up to 512 MiB in total.');
+    if (agent() && queue.length + files.length > 1) throw Error('Choose one VM replacement at a time.');
+    if (queue.length + files.length > 64) throw Error('Choose up to 64 files at a time.');
+    const names = new Set(queue.map((f) => f.name));
+    for (const file of files) {
+      if (!plainName(file.name)) throw Error('Choose files with plain filenames.');
+      if (names.has(file.name)) throw Error(file.name + ' is already in the queue.');
+      if (!disc() && file.size > maxFile()) throw Error(file.name + ' exceeds the ' + sizeLabel() + ' limit.');
+      names.add(file.name);
+    }
+    pendingISO = null;
+    queue.push(...files);
+    showQueue();
+    $('[data-part=fileQueue]').scrollIntoView?.({ block: 'nearest' });
+  }
+  function showQueue() {
+    const tray = $('[data-part=fileQueue]');
+    const store = $('[data-part=discStore]');
+    if (store) {
+      store.disabled = !!pendingISO;
+      if (pendingISO) store.value = pendingISO.split(':')[0];
+      else if (!store.value) store.selectedIndex = 0;
+    }
+    if (!queue.length) {
+      tray.replaceChildren();
+      return;
+    }
+    const ready = disc()
+      ? canMount()
+      : agent()
+        ? !!$('.fileagent')
+        : !!$('.filelist') && !windowsRoot() && !readOnly();
+    const conflicts = (f) => browsing() && ready && listing.some((item) => item.name === f.name);
+    const canSend =
+      ready &&
+      !(browsing() && queue.some((f) => f.size > maxFile())) &&
+      !queue.some(conflicts) &&
+      (!agent() || (queue.length === 1 && queue[0].size <= 40960));
+    const hint = reopen
+      ? 'Reconnect to keep working with your queued files.'
+      : readOnly()
+        ? 'Your queue is paused until write access is restored.'
+        : windowsRoot()
+          ? 'Open a drive, then choose a destination folder.'
+          : doc
+            ? 'Return from the editor to send files.'
+            : disc()
+              ? pendingISO
+                ? 'Already uploaded. Retry mounting without uploading again.'
+                : 'Use an empty CD/DVD drive to access these files in the VM.'
+              : agent()
+                ? 'Replace one existing VM file up to 40 KiB.'
+                : !disc() && queue.some((f) => f.size > maxFile())
+                  ? 'Choose files up to ' + sizeLabel() + ' each or use Data disc.'
+                  : !cwd
+                    ? 'Connect to choose a destination folder.'
+                    : queue.some(conflicts)
+                      ? 'Remove duplicate names or choose another folder.'
+                      : 'Open the destination folder, then choose Upload here.';
+    tray.innerHTML = `<section class="card filequeue" aria-label="Upload queue">
+      <div class="filebar"><strong>${queue.length} queued · ${bytes(queue.reduce((sum, f) => sum + f.size, 0))}</strong>
+      ${button('clear', 'Clear', 'textbtn')}${button('send', disc() ? (pendingISO ? 'Retry mount' : 'Upload & mount') : agent() ? 'Replace file' : 'Upload here', 'primary', canSend ? '' : 'disabled')}</div>
+      <div class="fileitems">${queue.map((f, k) => `<div><span>${esc(f.name)}</span><small>${conflicts(f) ? 'Already exists' : bytes(f.size)}</small>${icon('remove', 'X', 'Remove ' + f.name, `data-key="${k}"`)}</div>`).join('')}</div>
+      <div class="filequeuefoot"><small>${hint}</small>
+      ${ready && agent() ? `<input ${part('vmDestination')} aria-label="Existing VM file to replace" placeholder="Full path to the existing VM file" autocomplete="off">` : ''}
+      ${ready && browsing() ? `<strong>${esc(guestName())} → ${esc(cwd)}</strong>` : ''}</div></section>`;
+  }
+  async function send() {
+    if (!queue.length || doc || readOnly()) return;
+    if (disc()) return sendDisc();
+    if (windowsRoot()) throw Error('Open a drive to choose a destination folder.');
+    if (!agent() && (!browsing() || !$('.filelist') || queue.some((f) => f.size > maxFile())))
+      throw Error('Choose a writable folder and files up to ' + sizeLabel() + ' each.');
+    const gen = version;
+    const dest = agent() ? $('[data-part=vmDestination]')?.value : cwd;
+    if (!dest || (agent() && !/^(\/|[a-zA-Z]:[\\/])/.test(dest)))
+      throw Error('Enter the absolute path of an existing VM file.');
+    let revision = null;
+    if (agent()) {
+      if (queue.length !== 1 || queue[0].size > 40960) throw Error('Choose one file up to 40 KiB.');
+      const previous = await remote('read', { path: dest });
+      if (gen !== version) return;
+      if (
+        !(await approved(
+          `Replace ${dest} on ${guestName()} with ${queue[0].name}?\n\nThe existing contents will be overwritten. Keep a backup first.`,
+        ))
+      )
+        return;
+      revision = previous.revision;
+    } else if (
+      !(await approved(
+        `Upload ${queue.length} file${queue.length === 1 ? '' : 's'} to ${guestName()}?\n\n${dest}\n\nExisting files will be kept.`,
+      ))
+    )
+      return;
+    const total = queue.length;
+    const job = (sending = { stopped: false });
+    $('[data-part=fileQueue]').innerHTML =
+      `<section class="card filequeue"><div class="filebar"><strong role="status"></strong>${total > 1 ? button('stop', 'Stop after file', 'thin') : ''}</div>
+      <progress aria-label="Files transferred" max="${total}" value="0"></progress></section>`;
+    try {
+      while (queue.length && !job.stopped) {
+        const file = queue[0],
+          path = agent() ? dest : join(dest, file.name);
+        $('[data-part=fileQueue] strong').textContent = `${total - queue.length + 1} of ${total} · ${file.name}`;
+        const data = encode(new Uint8Array(await file.arrayBuffer()));
+        if (gen !== version) return;
+        await remote('write', { path, data, revision });
+        if (gen !== version) return;
+        pendingISO = null;
+        queue.shift();
+        $('[data-part=fileQueue] progress').value = total - queue.length;
+      }
+      toast(
+        queue.length
+          ? `${total - queue.length} uploaded · ${queue.length} queued`
+          : total === 1
+            ? 'File uploaded'
+            : `${total} files uploaded`,
+      );
+    } finally {
+      if (gen === version) {
+        sending = null;
+        showQueue();
+        if (!agent() && total > queue.length) await list(dest);
+      }
+    }
+  }
+  function download(path, data) {
+    const el = document.createElement('a');
+    el.href = URL.createObjectURL(
+      data instanceof Blob ? data : new Blob([data], { type: 'application/octet-stream' }),
+    );
+    el.download = base(path);
+    el.click();
+    setTimeout(() => URL.revokeObjectURL(el.href), 10000);
+  }
+  async function openFile(path) {
+    const gen = version,
+      info = await remote('read', { path });
+    if (gen === version) editor(path, info);
+  }
+  // The textarea normalizes newlines. Keep the original byte conventions on
+  // the document so a save and a download of the same draft are identical.
+  function editorBytes(file, value) {
+    const endings = file.mixed && file.mixed.matchAll(/\r\n?|\n/g);
+    const body = endings
+      ? value.replace(/\n/g, () => endings.next().value?.[0] ?? file.eol)
+      : value.replaceAll('\n', file.eol);
+    return new TextEncoder().encode(file.bom + body);
+  }
+
+  const saveButton = () => button('save', 'Save', 'primary', `${part('save')} title="Save (Ctrl+S or ⌘S)"`);
+  function editor(path, { data, revision }) {
+    const b = decode(data);
+    let source = null;
+    try {
+      if (!b.includes(0) && b.length <= 1048576) source = decodeText(b);
+    } catch {}
+    const largeVM = backend === 'vm' && revision !== null && b.byteLength > 32768;
+    const locked = !!readOnly() || largeVM || source === null;
+    const bom = source?.startsWith('\uFEFF') ? '\uFEFF' : '';
+    const eol = source?.match(/\r\n?|\n/)?.[0] ?? '\n';
+    const mixed = source?.includes('\r') && /[\r\n]/.test(source.replaceAll(eol, '')) ? source : '';
+    const format = mixed ? 'Mixed' : eol === '\r\n' ? 'CRLF' : eol === '\r' ? 'CR' : 'LF';
+    const file = (doc = { path, revision, data, size: b.length, eol, bom, mixed, dirty: false, locked });
+    const via = ssh() ? (viaHost() ? 'Via host' : 'SFTP') : 'QEMU agent';
+    const ctrl = (code, symbol, label) =>
+      `<button type="button" class="ib" data-ed="${code}" aria-label="${label}" title="${label}">${i(symbol, 16)}</button>`;
+    $('[data-part=fileBody]').innerHTML = `<section class="card fileedit">
+        <div class="filebar ed-top">${button('back', i('ArrowLeft', 15) + 'Back')}
+          <strong title="${esc(path)}">${esc(path)}</strong>
+          ${source === null ? '' : ctrl('find', 'Search', 'Find in file (Ctrl+F or ⌘F)')}
+          ${button('download', i('ArrowDownToLine', 16) + '<span>Download</span>', 'thin', 'aria-label="Download file" title="Download file"')}
+          ${locked ? '' : saveButton()}
+        </div>
+        <div class="ed-info"><span role="status" class="ed-state">Read only</span>
+          <span>${esc(guestName())} · ${via}</span>
+          ${largeVM ? '<span>Existing VM files can be edited up to 32 KiB.</span>' : ''}
+        </div>
+        ${
+          source === null
+            ? empty('Use Download for binary files or text over 1 MiB.')
+            : `
+          <div class="ed-find" role="search" hidden>
+            <input type="search" spellcheck="false" autocomplete="off" aria-label="Find in file" placeholder="Find in file">
+            <span role="status"></span>
+            ${ctrl('prev', 'ArrowUp', 'Previous match (Shift+Enter)')}
+            ${ctrl('next', 'ArrowDown', 'Next match (Enter)')}
+            ${ctrl('close', 'X', 'Close search (Esc)')}
+          </div>
+          <div class="ed-body">
+            <div class="ed-lines" aria-hidden="true"><pre></pre></div>
+            <textarea wrap="off" spellcheck="false" autocapitalize="none" autocomplete="off" autocorrect="off" ${part('editor')} aria-label="File contents"></textarea>
+          </div>`
+        }
+        <div class="ed-foot"><span class="ed-cursor"></span>
+          <span>${source === null ? '' : 'UTF-8' + (bom ? ' BOM' : '') + ' · ' + format}</span>
+          <span class="ed-size">${bytes(b.length)}</span>
+        </div></section>`;
+    if (source !== null) {
+      const area = $('[data-part=editor]');
+      area.readOnly = locked;
+      area.value = source.slice(bom.length);
+      area.setSelectionRange(0, 0);
+      file.original = area.value;
+      setupEditor(file, area);
+    }
+    showQueue();
+  }
+
+  function setupEditor(file, area) {
+    const panel = area.closest('.fileedit');
+    const find = panel.querySelector('.ed-find');
+    const query = find.querySelector('input');
+    const gutter = panel.querySelector('.ed-lines pre');
+    const position = panel.querySelector('.ed-cursor');
+    const status = panel.querySelector('.ed-state');
+    let save = panel.querySelector('[data-part=save]');
+    const tool = (key) => panel.querySelector('[data-ed="' + key + '"]');
+    const starts = [],
+      matches = [];
+    let match = -1;
+    const leading = 24;
+    panel.style.setProperty('--ed-leading', leading + 'px');
+    // Only render the visible line numbers, even for a large log file.
+    function numbers() {
+      const first = Math.floor(area.scrollTop / leading);
+      const end = Math.min(starts.length, first + Math.ceil(window.innerHeight / leading) + 2);
+      let text = '';
+      for (let n = first; n < end; n++) text += n + 1 + '\n';
+      if (text !== gutter.textContent) gutter.textContent = text;
+      gutter.style.transform = 'translateY(' + (first * leading - area.scrollTop) + 'px)';
+    }
+    function cursor() {
+      const offset = area.selectionDirection === 'backward' ? area.selectionStart : area.selectionEnd;
+      let line = 0,
+        upper = starts.length;
+      while (line + 1 < upper) {
+        const mid = (line + upper) >> 1;
+        if (starts[mid] <= offset) line = mid;
+        else upper = mid;
+      }
+      position.textContent = 'Ln ' + (line + 1) + ', Col ' + (offset - starts[line] + 1);
+      return line;
+    }
+    function locate(step) {
+      const n = matches.length;
+      tool('prev').disabled = tool('next').disabled = !n;
+      match = n ? (match + step + n) % n : -1;
+      find.querySelector('span').textContent = !query.value ? '' : n ? match + 1 + ' of ' + n : 'No matches';
+      if (!n) return;
+      const at = matches[match];
+      area.setSelectionRange(at, at + query.value.length);
+      area.scrollTop = Math.max(0, cursor() * leading - area.clientHeight / 2);
+      numbers();
+    }
+    function search() {
+      matches.length = 0;
+      match = -1;
+      if (query.value) {
+        const pattern = new RegExp(query.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+        let hit;
+        const value = area.value;
+        while ((hit = pattern.exec(value))) matches.push(hit.index);
+      }
+      locate(1);
+    }
+    function open() {
+      const selected = area.value.slice(area.selectionStart, area.selectionEnd);
+      if (selected && selected.length <= 256 && !selected.includes('\n')) query.value = selected;
+      find.hidden = false;
+      query.focus();
+      query.select();
+      search();
+    }
+    function close() {
+      find.hidden = true;
+      area.focus();
+    }
+    tool('find').onclick = open;
+    tool('close').onclick = close;
+    tool('prev').onclick = () => locate(-1);
+    tool('next').onclick = () => locate(1);
+    query.oninput = search;
+    panel.onkeydown = (e) => {
+      if (e.isComposing) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f') open();
+      else if (e.key === 'Escape' && !find.hidden) close();
+      else if (e.key === 'Enter' && e.target === query) locate(e.shiftKey ? -1 : 1);
+      else if (e.key === 'F3') find.hidden ? open() : locate(e.shiftKey ? -1 : 1);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    area.onscroll = numbers;
+    area.onselect = area.onkeyup = area.onclick = area.onselectionchange = cursor;
+    file.updateAccess = () => {
+      file.locked = readOnly();
+      area.readOnly = file.locked || !!file.saving;
+      if (file.locked) {
+        save?.remove();
+        save = null;
+      } else if (!save) {
+        panel.querySelector('.ed-top').insertAdjacentHTML('beforeend', saveButton());
+        save = panel.querySelector('[data-part=save]');
+      }
+      file.refresh();
+    };
+    file.refresh = () => {
+      const value = area.value;
+      file.dirty = value !== file.original;
+      if (save) save.disabled = file.saving || (!file.dirty && file.revision !== null);
+      status.textContent = file.locked
+        ? file.dirty
+          ? 'Read only · Download your draft or restore write access'
+          : 'Read only'
+        : file.saving
+          ? 'Saving…'
+          : file.dirty
+            ? 'Unsaved changes'
+            : file.revision === null
+              ? 'New file'
+              : 'Editing';
+      status.classList.toggle('changed', file.dirty);
+      if (!file.dirty) panel.querySelector('.ed-size').textContent = bytes(file.size);
+      else panel.querySelector('.ed-size').textContent = '';
+      starts.length = 0;
+      starts.push(0);
+      for (let n = value.indexOf('\n'); n !== -1; n = value.indexOf('\n', n + 1)) starts.push(n + 1);
+      gutter.parentElement.style.width = String(starts.length).length + 3 + 'ch';
+      numbers();
+      cursor();
+    };
+    area.oninput = () => {
+      if (!find.hidden) find.hidden = true;
+      file.refresh();
+    };
+    file.refresh();
+  }
+
+  function fileNavAction(delta) {
+    if (!root || root.hidden || (delta !== -1 && delta !== 1)) return;
+    if ($('.fileedit, [data-part=create], [data-part=relocate]')) return delta === -1 ? 'back' : undefined;
+    if ($('.filelist') && view.step(delta).path) return delta < 0 ? 'older' : 'newer';
+  }
+  function navFiles(delta) {
+    const name = fileNavAction(delta);
+    if (!name) return false;
+    run(() => action(name, {}));
+    return true;
+  }
+  async function action(a, d) {
+    if (
+      readOnly() &&
+      ![
+        'deselect',
+        'clearFolders',
+        'transfer',
+        'release',
+        'omit',
+        'clear',
+        'remove',
+        'reopen',
+        'take',
+        'get',
+        'download',
+        'older',
+        'newer',
+        'folder',
+        'address',
+        'cancelAddress',
+        'copyPath',
+        'gridview',
+        'listview',
+        'sort',
+        'disconnect',
+        'bridge',
+        'up',
+        'reload',
+        'open',
+        'back',
+      ].includes(a)
+    )
+      throw Error('This container is read only.');
+    switch (a) {
+      case 'reopen':
+        if (reopen && usingSession()) return reopenHost();
+        return;
+      case 'clearFolders':
+        view.clearFolders();
+        $('.ex-places').innerHTML = explorer.places(cwd, view);
+        toast('Folder history cleared for this connection.');
+        return;
+      case 'refreshAccess':
+        return home(false);
+      case 'clipboard':
+        return openClipboard();
+      case 'closeClipboard':
+        return closeClipboard();
+      case 'older':
+      case 'newer': {
+        const step = view.step(a === 'older' ? -1 : 1);
+        if (step.path) return list(step.path, step.index);
+        return;
+      }
+      case 'folder':
+        return list(d.folder);
+      case 'address':
+        return address(true);
+      case 'cancelAddress':
+        return address(false);
+      case 'copyPath':
+        return copyPath();
+      case 'gridview':
+      case 'listview':
+        tiles = a === 'gridview';
+        try {
+          localStorage.setItem('atlas.fileView', tiles ? 'grid' : 'list');
+        } catch {}
+        return displayList(view.query);
+      case 'sort':
+        view.sort(d.order);
+        return displayList(view.query);
+      case 'deselect':
+        view.selected.clear();
+        return refreshSelection();
+      case 'delete':
+        return deleteFiles([listing?.[d.key]]);
+      case 'deleteSelected':
+        return deleteFiles(selection());
+      case 'take':
+        return takeSelection();
+      case 'release':
+        clearTransfer();
+        return focusFiles();
+      case 'omit':
+        if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
+        clipboard.data?.files.splice(+d.key, 1);
+        publishTransfer(clipboard.data?.files.length ? clipboard.data : null);
+        return;
+      case 'transfer':
+        return copyAcross(d?.key == null ? selection() : [listing[d.key]], cwd);
+      case 'duplicate':
+      case 'cut':
+        return collect(a === 'duplicate' ? 'copy' : 'move');
+      case 'paste':
+        return clipboard.data ? pasteAcross() : putSelection();
+      case 'queueDisc': {
+        if (!disc() || !canMount() || pendingISO || !clipboard.data || clipboard.data.user !== helpers.user?.())
+          return;
+        if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
+        const additions = clipboard.data.files.map((f) => new File([f.contents], f.name));
+        stage(additions);
+        for (const file of additions) discCopies.add(file);
+        publishTransfer(null);
+        return;
+      }
+      case 'disconnect':
+        return home();
+      case 'vm':
+      case 'bridge':
+      case 'disc':
+      case 'sftp':
+      case 'agent':
+        return choose(a);
+      case 'eject':
+        return eject(d.key);
+      case 'up':
+        return list(parent(cwd));
+      case 'reload':
+        return list(cwd);
+      case 'open': {
+        const f = listing[d.key],
+          path = join(cwd, f.name);
+        return f.type === 'dir' ? list(path) : openFile(path);
+      }
+      case 'upload':
+        return $('[data-part=fileIn]').click();
+      case 'remove':
+        pendingISO = null;
+        queue.splice(+d.key, 1);
+        return showQueue();
+      case 'clear':
+        pendingISO = null;
+        queue = [];
+        return showQueue();
+      case 'send':
+        return send();
+      case 'get': {
+        const path = join(cwd, listing[d.key].name),
+          gen = version;
+        const data = await remote('read', { path });
+        if (gen === version) download(path, decode(data.data));
+        return;
+      }
+      case 'move':
+      case 'copy':
+        return relocateForm(a, listing[d.key]);
+      case 'mkdir':
+      case 'new':
+        return createForm(a);
+      case 'back':
+        return agent() ? choose('agent') : list(cwd);
+      case 'save': {
+        const file = doc,
+          area = $('[data-part=editor]'),
+          gen = version;
+        if (!file || file.locked || !area || area.readOnly) throw Error('This file is read only.');
+        const { path, revision } = file,
+          val = area.value;
+        if (revision !== null && val === file.original) return;
+        const content = editorBytes(file, val);
+        if (backend === 'vm' && revision !== null && content.length > 32768)
+          throw Error('Edits to existing VM files are limited to 32 KiB.');
+        if (backend === 'agent' && content.length > 40960) throw Error('QEMU agent limit is 40 KiB.');
+        if (content.length > 1048576) throw Error('Text editor limit is 1 MiB.');
+        if (!(await approved(`${revision === null ? 'Create' : 'Replace'} ${path} on ${guestName()}?`))) return;
+        if (gen !== version || file !== doc || !area.isConnected) return;
+        if (val !== area.value) throw Error('The text changed. Review it and save again.');
+        const data = encode(content);
+        area.readOnly = file.saving = true;
+        file.refresh();
+        try {
+          const saved = await remote('write', { path, revision, data });
+          if (gen !== version || file !== doc || !area.isConnected) return;
+          if (backend === 'vm' && content.length > 32768 && val === area.value) {
+            editor(path, { data, revision: saved.revision });
+          } else {
+            file.data = data;
+            file.size = content.length;
+            file.revision = saved.revision;
+            file.original = val;
+            if (file.mixed) file.mixed = decodeText(content);
+          }
+          toast('File saved');
+        } finally {
+          if (gen === version && doc === file && area.isConnected) {
+            area.readOnly = file.saving = false;
+            file.refresh();
+          }
+        }
+        break;
+      }
+      case 'download': {
+        const data =
+          doc.dirty && $('[data-part=editor]')
+            ? editorBytes(doc, $('[data-part=editor]').value)
+            : decode(doc.data);
+        download(doc.path, data);
+        break;
+      }
+    }
+  }
+  return {
+    mount,
+    files,
+    applyFileAccess,
+    fileDepth: () =>
+      Math.max(0, view.step(0).index) + ($('.fileedit, [data-part=create], [data-part=relocate]') ? 1 : 0),
+    canNavigateFiles: (delta) => !!fileNavAction(delta),
+    navFiles,
+    pick,
+    getTarget: () => current,
+    isBusy: () => lock,
+    hasQueue: () => !!queue.length,
+    usesChannel: () => !demo && ssh() && !!current,
+    clearTransfer,
+    destroy,
+    unsaved: () => !!doc?.dirty || !!sending,
+    inspect: manage.inspect,
+    users: manage.users,
+  };
+}
+
+export { createTools };

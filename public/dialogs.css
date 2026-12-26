@@ -1,0 +1,246 @@
+/* Native controls remain in the form. The open picker is rendered in the
+   top layer, including when its trigger is in a drawer or console dialog. */
+select,
+optgroup,
+option {
+  color: var(--fg);
+  background-color: var(--card);
+}
+.select,
+.ac-config .setting select {
+  transition:
+    border-color 120ms,
+    background 120ms;
+}
+.select {
+  cursor: pointer;
+}
+.select > select {
+  background-color: transparent;
+  text-overflow: ellipsis;
+}
+.select > svg {
+  color: var(--dim);
+}
+.select:has(select:disabled) {
+  opacity: 0.58;
+  cursor: default;
+}
+.select:hover:not(:has(select:disabled)),
+.ac-config .setting select:hover {
+  border-color: color-mix(in srgb, var(--dim) 55%, var(--line));
+}
+.select:has(select[aria-expanded='true']),
+.ac-config .setting select[aria-expanded='true'] {
+  border-color: var(--orange);
+}
+.select:has(select[aria-expanded='true']) > svg {
+  color: var(--orange);
+  transform: rotate(180deg);
+}
+.ac-config .setting select {
+  appearance: none;
+  background:
+    linear-gradient(45deg, transparent 45%, var(--dim) 46% 64%, transparent 65%) right 15px center / 6px 6px
+      no-repeat,
+    linear-gradient(-45deg, transparent 45%, var(--dim) 46% 64%, transparent 65%) right 10px center / 6px 6px
+      no-repeat,
+    var(--card);
+  border: 1px solid var(--line);
+  font-size: 0.84rem;
+  padding: 6px 31px 6px 11px;
+  border-radius: 8px;
+}
+dialog {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted) 40%, transparent) transparent;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+dialog :is(input, textarea) {
+  accent-color: var(--orange);
+}
+dialog :is(.modalhead, .modalbody) {
+  color: var(--fg);
+}
+.atlas-menu {
+  position: fixed;
+  inset: auto;
+  width: max-content;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 11px;
+  border-color: color-mix(in srgb, var(--dim) 18%, var(--line));
+  background: var(--card);
+  box-shadow:
+    0 12px 36px #0004,
+    0 2px 8px #0002;
+  font-size: 0.875rem;
+}
+:root[data-theme='light'] .atlas-menu {
+  box-shadow:
+    0 10px 36px #121a2a18,
+    0 2px 8px #121a2a10;
+}
+.atlas-menu[open] {
+  display: flex;
+  flex-direction: column;
+}
+.atlas-menu::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+}
+.atlas-find {
+  display: flex;
+  align-items: center;
+  padding: 10px 14px;
+  gap: 9px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--dim);
+}
+.atlas-find:focus-within {
+  color: var(--orange);
+}
+.atlas-find input {
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 0.875rem;
+  outline: none;
+  line-height: 1.7;
+}
+#atlas-options {
+  min-height: 0;
+  padding: 5px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  outline: none;
+  scrollbar-width: thin;
+}
+.atlas-section {
+  padding: 11px 9px 5px;
+  color: var(--dim);
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+#atlas-options [role='group']:not(:first-child) {
+  margin-top: 5px;
+  border-top: 1px solid var(--rule);
+}
+#atlas-options [role='option'] {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 7px 9px;
+  gap: 9px;
+  font-weight: 450;
+  border-radius: 7px;
+  cursor: pointer;
+}
+#atlas-options [role='option'] > span {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+#atlas-options [role='option'] > small {
+  white-space: nowrap;
+  font-size: 0.76rem;
+}
+#atlas-options [role='option'] > svg {
+  color: var(--dim);
+}
+#atlas-options [role='option'] > svg:last-child {
+  visibility: hidden;
+  color: var(--orange);
+}
+#atlas-options [aria-selected='true'] {
+  background: var(--tint);
+  color: var(--orange);
+}
+#atlas-options [aria-selected='true'] > svg {
+  color: var(--orange);
+}
+#atlas-options [aria-selected='true'] > svg:last-child {
+  visibility: visible;
+}
+#atlas-options [aria-disabled='true'] {
+  opacity: 0.52;
+  cursor: default;
+}
+#atlas-options [role='option']:is(.is-active, :hover):not([aria-selected='true'], [aria-disabled='true']) {
+  background: var(--hover);
+}
+#atlas-options [role='option'].is-active:where([aria-selected='false']) {
+  box-shadow: inset 2px 0 var(--orange);
+}
+.atlas-none {
+  padding: 18px 10px;
+  text-align: center;
+  color: var(--dim);
+}
+.atlas-ask > .modalhead > svg {
+  color: var(--orange);
+  margin-right: 5px;
+}
+.atlas-ask.atlas-danger > .modalhead > svg {
+  color: var(--red);
+}
+#atlas-message {
+  max-height: 52dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  white-space: pre-wrap;
+}
+#atlas-message > p {
+  unicode-bidi: plaintext;
+  overflow-wrap: anywhere;
+}
+#atlas-message > p:first-child {
+  color: var(--fg);
+  font-weight: 500;
+  line-height: 1.5;
+}
+#atlas-message > p:nth-child(2) {
+  background: var(--soft);
+  padding: 10px 12px;
+  color: var(--fg);
+  border-radius: 7px;
+  font:
+    0.825rem/1.6 ui-monospace,
+    monospace;
+}
+.atlas-ask .power,
+#confirm .power {
+  margin-top: 10px;
+  justify-content: flex-end;
+}
+.atlas-ask .power button,
+#confirm .power button {
+  min-width: 88px;
+}
+.atlas-danger .power .primary,
+#confirm .power .primary:is([data-power='shutdown'], [data-power='reboot']) {
+  color: white;
+  background-color: #b63442;
+}
+.atlas-danger .power .primary:hover,
+#confirm .power .primary:is([data-power='shutdown'], [data-power='reboot']):hover {
+  background-color: #a22a36;
+}
+@media (pointer: coarse) {
+  /* Let the wrapper receive taps, preventing mobile browsers from showing
+     an OS picker before the page receives its click event. */
+  .atlas-controls :is(.select, .ac-config .setting) > select:not([multiple]):not([size]) {
+    pointer-events: none;
+  }
+  .atlas-menu .atlas-find input {
+    font-size: 16px;
+  }
+  #atlas-options [role='option'],
+  .atlas-ask .power button {
+    min-height: 44px;
+  }
+}

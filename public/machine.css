@@ -1,0 +1,257 @@
+/* Settings share the machine drawer so the resource list keeps its place. */
+.machine-drawer .modalbody {
+  padding-bottom: 0;
+}
+.machine-drawer [data-machine-back] {
+  padding: 6px 8px;
+  gap: 5px;
+}
+.machine-settings {
+  font-size: 0.89rem;
+  min-width: 0;
+}
+.machine-settings [hidden] {
+  display: none;
+}
+.machine-settings fieldset {
+  border: none;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.machine-settings :is(button, input):disabled {
+  cursor: default;
+}
+.ms-identity,
+.ms-heading,
+.ms-hint,
+.ms-buttons,
+.ms-input,
+.ms-boot,
+.ms-field > span:first-child,
+.machine-settings summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ms-identity {
+  padding: 10px 0 2px;
+  gap: 11px;
+}
+.ms-identity strong {
+  font-size: 1rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+.ms-identity small {
+  display: block;
+}
+.ms-identity .status {
+  margin-left: auto;
+  text-transform: capitalize;
+}
+.ms-hint {
+  align-items: flex-start;
+  color: var(--dim);
+  font-size: 0.83rem;
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: var(--soft);
+  border-radius: 8px;
+}
+.ms-hint svg {
+  margin-top: 1px;
+  color: var(--orange);
+}
+.machine-settings section {
+  display: grid;
+  gap: 12px;
+  padding: 18px 0;
+}
+.machine-settings section + section,
+.machine-settings details {
+  border-top: 1px solid var(--rule);
+}
+.ms-heading h3,
+.machine-settings summary {
+  font-size: 0.93rem;
+  font-weight: 600;
+  color: var(--fg);
+  margin: 0;
+  letter-spacing: -0.01em;
+}
+.ms-heading > svg,
+.machine-settings summary svg {
+  color: var(--dim);
+}
+.ms-heading small,
+.machine-settings summary small {
+  margin-left: auto;
+  font-weight: 400;
+}
+.ms-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.ms-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  font-size: 0.85rem;
+}
+.ms-field > span:first-child svg {
+  color: var(--muted);
+}
+.ms-input {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  gap: 0;
+}
+.ms-input > span {
+  flex: none;
+  white-space: nowrap;
+  padding-right: 10px;
+  font-size: 0.78rem;
+  color: var(--dim);
+}
+.ms-input :is(input, textarea) {
+  font: inherit;
+  font-size: 0.91rem;
+  resize: vertical;
+  color: var(--fg);
+  width: 100%;
+  min-width: 0;
+  min-height: 37px;
+  background: none;
+  padding: 7px 10px;
+  outline: none;
+  border: none;
+  font-variant-numeric: tabular-nums;
+}
+.ms-input textarea {
+  line-height: 1.55;
+  min-height: 85px;
+}
+.ms-input:has(:disabled) {
+  background: var(--soft);
+}
+.ms-input :disabled {
+  color: var(--dim);
+}
+.ms-input.ms-changed {
+  border-color: color-mix(in srgb, var(--orange) 55%, var(--line));
+}
+.ms-input:focus-within {
+  border-color: var(--orange);
+  box-shadow: 0 0 0 2px var(--tint);
+}
+.ms-input:has([aria-invalid='true']) {
+  border-color: var(--red);
+}
+.ms-boot {
+  width: fit-content;
+  font-size: 0.855rem;
+  cursor: pointer;
+}
+.ms-boot input {
+  height: 16px;
+  width: 16px;
+  margin: 0;
+}
+.ms-boot:has(:disabled) {
+  cursor: default;
+  color: var(--dim);
+}
+.ms-boot.ms-changed {
+  color: var(--orange);
+}
+.ms-field + small {
+  margin-top: -6px;
+}
+.machine-settings details {
+  margin-bottom: 10px;
+}
+.machine-settings summary {
+  list-style: none;
+  padding: 15px 0;
+  cursor: pointer;
+}
+.machine-settings summary::-webkit-details-marker {
+  display: none;
+}
+.machine-settings details[open] summary svg:last-child {
+  transform: rotate(180deg);
+}
+.machine-settings dl {
+  margin-top: 0;
+}
+.machine-settings dl div {
+  padding: 9px 0;
+}
+.ms-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  padding: 14px 0 max(14px, env(safe-area-inset-bottom));
+}
+.ms-buttons {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 14px;
+}
+.ms-buttons [role='status'] {
+  color: var(--orange);
+  margin-right: auto;
+}
+.machine-settings [role='alert'] {
+  font-size: 0.86rem;
+  color: var(--red);
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+@media (pointer: coarse) {
+  .ms-input :is(input, textarea) {
+    min-height: 44px;
+    font-size: 1rem;
+  }
+}
+@media (max-width: 420px) {
+  .ms-grid {
+    gap: 10px 8px;
+  }
+  .ms-buttons {
+    gap: 8px;
+  }
+  .ms-buttons .primary {
+    font-size: 0.82rem;
+    padding: 8px 9px;
+  }
+  .ms-input :is(input, textarea) {
+    padding: 7px 8px;
+  }
+  .ms-input > span {
+    padding-right: 6px;
+  }
+}
+.ms-heading h3 {
+  text-transform: none;
+}
+.ms-startup {
+  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1fr) minmax(0, 1.15fr);
+}
+@media (max-width: 470px) {
+  .ms-startup {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ms-startup > label:first-child {
+    grid-column: 1 / -1;
+  }
+  .ms-heading small {
+    font-size: 0.74rem;
+    text-align: right;
+  }
+}

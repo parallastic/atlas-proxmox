@@ -1,0 +1,75 @@
+dialog.atlas-context {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: min(232px, calc(100vw - 12px));
+  max-height: calc(100dvh - 12px);
+  margin: 0;
+  padding: 5px;
+  overflow: auto;
+  border: 1px solid color-mix(in srgb, var(--dim) 20%, var(--line));
+  border-radius: 11px;
+  background: var(--card);
+  color: var(--fg);
+  box-shadow:
+    0 12px 40px #0004,
+    0 2px 8px #0002;
+  overscroll-behavior: contain;
+}
+dialog.atlas-context::backdrop {
+  background: transparent;
+  backdrop-filter: none;
+}
+.atlas-context > div {
+  padding: 7px 10px 9px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--rule);
+  color: var(--dim);
+  font-size: 0.76rem;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.atlas-context > button {
+  width: 100%;
+  min-height: 34px;
+  justify-content: flex-start;
+  padding: 6px 10px;
+  gap: 11px;
+  font-size: 0.85rem;
+  text-align: left;
+  border-radius: 6px;
+  color: var(--fg);
+}
+.atlas-context > button svg {
+  color: var(--dim);
+}
+.atlas-context > button:is(:hover, :focus-visible) {
+  background: var(--hover);
+  outline: none;
+}
+.atlas-context > button:is(:hover, :focus-visible) svg {
+  color: var(--orange);
+}
+@media (pointer: coarse) {
+  .atlas-context > button {
+    min-height: 42px;
+  }
+}
+.atlas-context > button:not(.power) + .power,
+.atlas-context > .power + button:not(.power) {
+  margin-top: 5px;
+  position: relative;
+}
+.atlas-context > button:not(.power) + .power::before,
+.atlas-context > .power + button:not(.power)::before {
+  content: '';
+  position: absolute;
+  inset: -3px 6px auto;
+  border-top: 1px solid var(--rule);
+}
+.atlas-context > button.danger,
+.atlas-context > button.danger:is(:hover, :focus-visible) svg,
+.atlas-context > button.danger svg {
+  color: var(--red);
+}

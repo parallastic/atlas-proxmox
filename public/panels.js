@@ -1,0 +1,417 @@
+import { createTools } from './tools.js';
+import { showConsoleErrors, clearConsoleErrors } from './health.js';
+
+// An explorer belongs to a console for its whole lifetime. Swapping the
+// visible side leaves the other DOM (including editors) and connection intact.
+export function createPanels(h, desk, { page, canReport, expandErrors, selectTools, changed, read, save }) {
+  const { btn, ib, i, esc, toast } = h;
+  const panes = new Map(),
+    closing = new Map(),
+    targets = new Map();
+  let current = null,
+    expanded = null,
+    main,
+    pendingInventory;
+  const open = (p) => p?.el.isConnected && !p.el.closest('[hidden]');
+  const get = (id) => panes.get(Number(id));
+  const panelFor = (el) => get(el?.closest?.('.ac-companion')?.dataset.acFor);
+  const owner = (p) => h.guests().find((g) => g.vmid === p.id && g.type === p.g.type) || p.g;
+  const card = (p) => document.querySelector('.ac-tile[data-ac-id="' + p.id + '"]');
+  const onFiles = (p) => p?.el.dataset.kind === 'files';
+  const visibleFile = () =>
+    page() === 'files'
+      ? expanded?.files || main
+      : page() === 'consoles' && open(current) && onFiles(current)
+        ? current.files
+        : null;
+  const select = (p) => {
+    current = p;
+    selectTools(p && onFiles(p) ? p.tools : null);
+  };
+  function highlight(el) {
+    const old = document.querySelector('.panel-current');
+    if (old === el) return;
+    old?.classList.remove('panel-current');
+    el?.classList.add('panel-current');
+  }
+  function activate(e) {
+    const el = e.target.closest?.('.ac-tile,.ac-companion,.workspace > .file-root');
+    if (!el || el.closest('[hidden]') || e.target.closest('dialog')) return;
+    if (e.type === 'mousedown' && e.button === 0) return;
+    if (e.type === 'pointerover') {
+      if (
+        e.buttons ||
+        e.pointerType === 'touch' ||
+        el.contains(e.relatedTarget) ||
+        document.querySelector('dialog[open]')
+      )
+        return;
+      const editing = document.activeElement;
+      if (
+        !el.contains(editing) &&
+        !editing.closest('[hidden]') &&
+        (editing.matches('input,textarea,select,[contenteditable=true]') || editing.closest('.ac-output'))
+      )
+        return;
+    }
+    highlight(el);
+    if (page() === 'consoles') {
+      const p = panelFor(el);
+      if (p !== current) select(p || null);
+    }
+  }
+  for (const type of ['pointerover', 'pointerdown', 'focusin', 'mousedown'])
+    document.addEventListener(type, activate, true);
+  function mount(root) {
+    main = root;
+    root.classList.add('file-root');
+    setWidth(Number(read('fileShare', 50)) || 50);
+  }
+  function setWidth(value) {
+    const ratio = Math.min(68, Math.max(32, Math.round(value)));
+    document.querySelector('#desk')?.style.setProperty('--file-share', ratio + '%');
+    for (const p of panes.values()) p.handle.setAttribute('aria-valuenow', String(ratio));
+    return ratio;
+  }
+  function bindHandle(handle) {
+    handle.setAttribute(
+      'aria-valuenow',
+      String(parseInt(document.querySelector('#desk').style.getPropertyValue('--file-share')) || 50),
+    );
+    const persist = () => save('fileShare', Number(handle.getAttribute('aria-valuenow')));
+    handle.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
+    };
+    handle.onpointermove = (e) => {
+      if (!handle.hasPointerCapture(e.pointerId)) return;
+      const bounds = handle.closest('.ac-grid').getBoundingClientRect();
+      if (bounds.width) setWidth((100 * (bounds.right - e.clientX)) / bounds.width);
+    };
+    handle.onlostpointercapture = persist;
+    handle.ondblclick = () => {
+      setWidth(50);
+      persist();
+    };
+    handle.onkeydown = (e) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      setWidth(
+        e.key === 'Home'
+          ? 32
+          : e.key === 'End'
+            ? 68
+            : Number(handle.getAttribute('aria-valuenow')) + (e.key === 'ArrowLeft' ? 3 : -3),
+      );
+      persist();
+    };
+  }
+  function canClose(id, quiet = false) {
+    const p = get(id);
+    if (!p) return true;
+    if (p.tools.isBusy() || p.tools.unsaved() || p.tools.hasQueue()) {
+      if (quiet) return false;
+      toast(
+        p.tools.isBusy()
+          ? 'Wait for the file operation to finish.'
+          : p.tools.hasQueue()
+            ? 'Upload or clear the queued files first.'
+            : 'Save or discard your file changes first.',
+      );
+      if (page() === 'consoles' && p.el.isConnected) reveal(p, 'files');
+      return false;
+    }
+    return true;
+  }
+  // Keep at most six pairs, including hidden explorers retained for quick
+  // reopening. Reclaim only a closed, clean pane. A reused SFTP slot waits
+  // for the previous close to finish, even if its console was just removed.
+  function dispose(p, release = true) {
+    if (current === p) select(null);
+    if (expanded === p) {
+      expanded = null;
+      p.files.remove();
+      if (main && page() === 'files') {
+        main.hidden = false;
+        selectTools(null);
+      }
+    }
+    panes.delete(p.id);
+    clearConsoleErrors(p.body);
+    if (release && p.tools.usesChannel()) {
+      const done = h
+        .request('/api/sftp/close', { pane: p.channel })
+        .catch(() => {})
+        .finally(() => {
+          if (closing.get(p.channel) === done) closing.delete(p.channel);
+        });
+      closing.set(p.channel, done);
+    }
+    p.tools.destroy();
+    p.el.remove();
+  }
+  function inventory() {
+    // Simultaneously restored pairs share the same ACL discovery call.
+    if (!pendingInventory) {
+      const promise = h.request('/api/sftp/targets', {}).finally(() => {
+        if (pendingInventory === promise) pendingInventory = null;
+      });
+      pendingInventory = promise;
+    }
+    return pendingInventory;
+  }
+  function ensure(g) {
+    const id = Number(g.vmid);
+    if (!desk.list().some((t) => t.vmid === id && t.type === g.type)) return;
+    const old = get(id);
+    if (old?.el.isConnected) return old;
+    if (desk.slots() >= 12) {
+      toast('All 12 slots are in use. Close a pane or console first.');
+      return;
+    }
+    if (old) return old;
+    if (panes.size >= 6) {
+      const parked = [...panes.values()].find(
+        (p) => !p.el.isConnected && !p.tools.isBusy() && !p.tools.unsaved() && !p.tools.hasQueue(),
+      );
+      if (!parked) {
+        toast('Finish a file operation before opening another panel.');
+        return;
+      }
+      dispose(parked);
+    }
+    const used = new Set([...panes.values()].map((p) => p.channel));
+    let slot = 0;
+    while (used.has('console-' + slot)) slot++;
+    const channel = 'console-' + slot;
+    const el = document.createElement('section');
+    el.className = 'ac-companion file-split';
+    el.dataset.acFor = id;
+    const label = (g.type === 'qemu' ? 'VM ' : 'LXC ') + id;
+    el.setAttribute('aria-label', label + ' panel');
+    const tab = (key, icon, text, controls) =>
+      btn(key, i(icon, 15) + text, 'pane-tab', 'aria-controls="' + controls + '"');
+    el.innerHTML = `<div role="separator" class="pane-handle" tabindex="0" aria-label="File pane width" aria-orientation="vertical" aria-valuemin="32" aria-valuemax="68"></div>
+    <div class="pane-bar">
+     <div role="group" aria-label="Console panel">${tab('returnFiles', 'FolderOpen', 'Files', 'files-' + id)}${canReport() ? tab('returnErrors', 'TriangleAlert', 'Errors', 'consoleErrors-' + id) : ''}</div>
+     <small>${esc(label)}</small>
+     ${btn('expandFiles', i('Scan', 15) + '<span>Expand</span>', 'thin pane-expand')}
+     ${ib('hideFiles', 'X', 'Close file pane')}</div>
+    <div class="file-root" id="files-${id}" hidden></div>
+    <section id="consoleErrors-${id}" class="console-errors" aria-label="Errors for ${esc(label)}" hidden><div class="console-error-body"></div></section>`;
+    const p = {
+      g,
+      id,
+      el,
+      channel,
+      files: el.querySelector('.file-root'),
+      logs: el.querySelector('.console-errors'),
+      body: el.querySelector('.console-error-body'),
+      handle: el.querySelector('.pane-handle'),
+    };
+    p.tools = createTools({
+      ...h,
+      fileSuffix: '-p' + id,
+      request: async (path, body) => {
+        if (path === '/api/sftp/targets') return inventory();
+        if (!path.startsWith('/api/sftp/')) return h.request(path, body);
+        if (closing.has(channel)) await closing.get(channel);
+        if (get(id) !== p) throw Error('File pane closed.');
+        return h.request(path, { ...body, pane: channel });
+      },
+      fileNavChanged: () => {
+        if (get(id) !== p) return;
+        if (!p.changing) {
+          const dest = p.tools.getTarget();
+          if (dest) targets.set(id, dest);
+          else targets.delete(id);
+        }
+        if (visibleFile() === p.files) changed();
+      },
+    });
+    panes.set(id, p);
+    p.tools.mount(p.files);
+    bindHandle(p.handle);
+    return p;
+  }
+  function buttons(p) {
+    const files = onFiles(p);
+    for (const [kind, action] of [
+      ['files', 'returnFiles'],
+      ['errors', 'returnErrors'],
+    ]) {
+      const active = kind === p.el.dataset.kind;
+      const tab = p.el.querySelector('[data-action=' + action + ']');
+      if (tab) {
+        tab.disabled = active;
+        tab.setAttribute('aria-pressed', String(active));
+      }
+      const b = card(p)?.querySelector('[data-desk=' + kind + ']');
+      if (!b) continue;
+      b.setAttribute('aria-expanded', String(active && p.el.isConnected));
+      if (p.el.isConnected) b.setAttribute('aria-controls', (kind === 'files' ? p.files : p.logs).id);
+      else b.removeAttribute('aria-controls');
+    }
+    const expand = p.el.querySelector('.pane-expand'),
+      close = p.el.querySelector('[data-action=hideFiles]');
+    expand.dataset.action = files ? 'expandFiles' : 'expandErrors';
+    expand.setAttribute('aria-label', (expand.title = files ? 'Expand files' : 'Expand errors'));
+    close.setAttribute('aria-label', (close.title = files ? 'Close file pane' : 'Close errors pane'));
+  }
+  function reveal(p, kind, restore = false) {
+    const files = kind === 'files';
+    p.el.dataset.kind = kind;
+    if (!open(p) && !desk.attach(p.id, p.el)) return false;
+    p.files.hidden = !files;
+    p.logs.hidden = files;
+    buttons(p);
+    if (!restore || !current) {
+      select(p);
+      highlight(p.el);
+    }
+    if (!files) {
+      p.reading = true;
+      void showConsoleErrors(p.body, h, owner(p));
+    } else if (p.reading) {
+      p.reading = false;
+      clearConsoleErrors(p.body);
+    }
+    if (!restore) p.el.scrollIntoView({ block: 'nearest' });
+    return true;
+  }
+  function errors(g, { restore = false } = {}) {
+    if (!g || !canReport() || page() !== 'consoles') return;
+    const p = ensure(g);
+    if (p) reveal(p, 'errors', restore);
+  }
+  async function files(g, incoming, { restore = false } = {}) {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    if (!h.user() || page() !== 'consoles') return;
+    const p = ensure(g);
+    if (!p || !reveal(p, 'files', restore)) return;
+    if (p.changing || p.tools.isBusy()) {
+      if (incoming?.length) toast('Wait for the file operation to finish before dropping files.');
+      return;
+    }
+    if (!incoming?.length && p.tools.getTarget()) return;
+    const choice = targets.get(p.id);
+    const saved =
+      choice?.type === 'node'
+        ? choice
+        : choice &&
+          h
+            .guests()
+            .find(
+              (row) =>
+                row.vmid === choice.vmid &&
+                row.node === choice.node &&
+                row.type === choice.type &&
+                row.status === 'running',
+            );
+    const dest = incoming?.length ? g : saved || g;
+    p.changing = true;
+    try {
+      await p.tools.pick(dest, incoming);
+      if (get(p.id) !== p) return;
+      const actual = p.tools.getTarget();
+      if (actual && !incoming?.length) targets.set(p.id, actual);
+    } finally {
+      p.changing = false;
+    }
+  }
+  function action(button) {
+    const p = panelFor(button);
+    if (!p) return;
+    switch (button.dataset.action) {
+      case 'returnFiles':
+        return files(owner(p));
+      case 'returnErrors':
+        return errors(owner(p));
+      case 'expandFiles':
+        return h.go('files', { expanded: p.id });
+      case 'expandErrors':
+        return expandErrors(owner(p));
+      case 'hideFiles':
+        if (!canClose(p.id)) return;
+        p.reading = false;
+        clearConsoleErrors(p.body);
+        p.files.hidden = p.logs.hidden = true;
+        if (current === p) select(null);
+        p.el.classList.remove('panel-current');
+        desk.attach(p.id, null);
+        buttons(p);
+        highlight(card(p));
+    }
+  }
+  function update(expandId) {
+    const next = page() === 'files' && expandId ? get(expandId) : null;
+    if (expanded && expanded !== next) {
+      expanded.el.insertBefore(expanded.files, expanded.logs);
+      expanded.files.hidden = !onFiles(expanded);
+      expanded = null;
+    }
+    main.hidden = page() !== 'files' || !!next;
+    if (next && !expanded) {
+      expanded = next;
+      main.after(next.files);
+      next.files.hidden = false;
+    }
+    if (page() === 'files') {
+      selectTools(next?.tools || null);
+      highlight(next?.files || main);
+    } else if (page() === 'consoles') {
+      if (!open(current)) current = null;
+      select(current);
+      const active = document.querySelector('.panel-current');
+      if (!active || active.closest('[hidden]') || !active.closest('#desk'))
+        highlight(current?.el || document.querySelector('.ac-tile:not([hidden])'));
+    } else {
+      highlight(null);
+      selectTools(null);
+    }
+    for (const p of panes.values()) {
+      const shown = page() === 'consoles' && open(p) && !onFiles(p);
+      if (p.reading && !shown) {
+        p.reading = false;
+        clearConsoleErrors(p.body);
+      } else if (shown && !p.reading) {
+        p.reading = true;
+        void showConsoleErrors(p.body, h, owner(p));
+      }
+    }
+  }
+  function reconcile(tiles) {
+    for (const p of panes.values())
+      if (!tiles.some((t) => t.vmid === p.id)) {
+        dispose(p);
+        targets.delete(p.id);
+      }
+    if (page() === 'consoles') {
+      if (current && !open(current)) select(null);
+      const active = document.querySelector('.panel-current');
+      if (!active || active.closest('[hidden]')) highlight(document.querySelector('.ac-tile:not([hidden])'));
+    }
+  }
+  function destroy() {
+    for (const p of panes.values()) dispose(p, false);
+    closing.clear();
+    targets.clear();
+    current = expanded = main = pendingInventory = null;
+  }
+  return {
+    mount,
+    update,
+    action,
+    files,
+    errors,
+    destroy,
+    canClose,
+    reconcile,
+    visibleFile,
+    applyFileAccess(snapshot, id) {
+      for (const p of panes.values()) p.tools.applyFileAccess(snapshot, id);
+    },
+    unsaved: () => [...panes.values()].some((p) => p.tools.unsaved()),
+  };
+}

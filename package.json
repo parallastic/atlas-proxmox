@@ -1,0 +1,15 @@
+{
+  "name": "atlas",
+  "version": "4.1.0",
+  "private": true,
+  "dependencies": {
+    "@fontsource/jetbrains-mono": "6.0.0",
+    "@novnc/novnc": "1.7.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/xterm": "6.0.0",
+    "ssh2": "1.17.0",
+    "ws": "8.23.4"
+  },
+  "type": "module"
+}

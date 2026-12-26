@@ -1,0 +1,37 @@
+services:
+  atlas:
+    build: .
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${ATLAS_BIND_IP:-127.0.0.1}:${ATLAS_PORT:-8787}:8787"
+    environment:
+      ATLAS_FILE_POLICY: /var/lib/atlas/uploads/file-access.json
+      PERSIST_WORKSPACE: "${PERSIST_WORKSPACE:-0}"
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://localhost:8787}"
+      PVE_URL: "${PVE_URL:-https://pve.invalid:8006}"
+      NATIVE_URL: "${NATIVE_URL:-}"
+      PVE_CA_FILE: "${PVE_CA_FILE:-}"
+      ENABLE_CONSOLE: "${ENABLE_CONSOLE:-1}"
+      ENABLE_NODE_RESTART: "${ENABLE_NODE_RESTART:-0}"
+      ENABLE_POWER: "${ENABLE_POWER:-0}"
+      ENABLE_SNAPSHOT: "${ENABLE_SNAPSHOT:-0}"
+      ENABLE_NOTES: "${ENABLE_NOTES:-0}"
+      ENABLE_PROFILE: "${ENABLE_PROFILE:-0}"
+      ENABLE_UPLOAD: "${ENABLE_UPLOAD:-0}"
+      ENABLE_FILE_DISCS: "${ENABLE_FILE_DISCS:-0}"
+      UPLOAD_MAX_BYTES: "${UPLOAD_MAX_BYTES:-4294967296}"
+      ENABLE_AGENT_FILES: "${ENABLE_AGENT_FILES:-0}"
+      ENABLE_VM_EXPLORER: "${ENABLE_VM_EXPLORER:-0}"
+      ENABLE_MACHINE_SETTINGS: "${ENABLE_MACHINE_SETTINGS:-0}"
+      FILE_SESSION_NODE: "${FILE_SESSION_NODE:-}"
+      SFTP_TARGETS_FILE: "${SFTP_TARGETS_FILE:-}"
+      PROTECTED_IDS: "${PROTECTED_IDS:-}"
+    volumes:
+      - ./certs:/opt/atlas/certs:ro
+      - atlas-spool:/var/lib/atlas
+volumes:
+  atlas-spool:

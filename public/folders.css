@@ -1,0 +1,60 @@
+/* Keep shortcuts scrollable independently of a tall file list. */
+.filelist .ex-places {
+  max-height: max(360px, calc(100dvh - 332px));
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.filelist .ex-places .ex-link {
+  min-height: 33px;
+  padding-block: 7px;
+}
+.ex-places .ex-clear-history {
+  margin: 9px 4px 0;
+  min-height: 30px;
+  padding: 5px;
+  color: var(--dim);
+  font-size: 0.76rem;
+}
+.ex-places .ex-clear-history:hover {
+  color: var(--orange);
+}
+.file-split .filelist .ex-places {
+  max-height: none;
+}
+
+/* On phones and split panes, scroll the shortcuts along a single row. */
+@container explorer (max-width: 760px) {
+  .filelist .ex-body {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .filelist .ex-places {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    padding: 4px 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+    white-space: nowrap;
+  }
+  .filelist .ex-places > * {
+    flex: none;
+  }
+  .filelist .ex-places h3 {
+    margin: 0 2px 0 10px;
+  }
+  .filelist .ex-places h3:first-child {
+    display: none;
+  }
+  .filelist .ex-places .ex-link {
+    width: auto;
+    max-width: 178px;
+    padding-inline: 7px;
+    gap: 6px;
+    font-size: 0.8rem;
+  }
+  .filelist .ex-places .ex-clear-history {
+    margin: 0 4px;
+  }
+}

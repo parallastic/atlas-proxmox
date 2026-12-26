@@ -1,0 +1,74 @@
+dialog.fp-dialog {
+  width: min(550px, 94vw);
+}
+.fp-dialog .modalhead {
+  flex-wrap: wrap;
+}
+.fp-controls,
+.fp-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.fp-controls .filter,
+.fp-name {
+  min-width: 0;
+  flex: 1;
+}
+.fp-controls .filter {
+  background: var(--bg);
+}
+.fp-status {
+  margin: 12px 0 5px;
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+.fp-error {
+  color: var(--red);
+}
+.fp-list {
+  max-height: 49dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.fp-row {
+  border-top: 1px solid var(--rule);
+  padding: 12px 3px;
+  font-size: 0.875rem;
+}
+.fp-row[hidden] {
+  display: none;
+}
+.fp-name strong {
+  font-weight: 600;
+}
+.fp-row small {
+  display: block;
+  color: var(--dim);
+  font-size: 0.78rem;
+  margin-top: 2px;
+}
+.fp-row .select,
+.fp-locked {
+  width: 185px;
+}
+.fp-locked > svg {
+  vertical-align: -2px;
+  margin: 0 6px 0 1px;
+  color: var(--dim);
+}
+.fp-row:has(select:focus-visible) {
+  background: var(--soft);
+}
+@media (max-width: 450px) {
+  .fp-row {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .fp-row .select,
+  .fp-locked {
+    width: auto;
+  }
+}

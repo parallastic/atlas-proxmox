@@ -1,0 +1,362 @@
+// Browser shortcuts contain only paths and visit counts. The opaque key keeps
+// account names out of storage. Never restore a connection, selection, clipboard
+// or current directory from these optional shortcuts.
+function folderScope(c) {
+  if (!c || (!c.demo && !c.account) || !c.node || !c.type || !c.backend || (c.type !== 'node' && !c.vmid))
+    return null;
+  return JSON.stringify([
+    !!c.demo,
+    c.account ?? null,
+    c.node,
+    c.type,
+    String(c.vmid ?? ''),
+    c.backend,
+    c.connectedAs ?? null,
+  ]);
+}
+async function storageKey(scope) {
+  try {
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scope));
+    return (
+      'atlas.folders.v1.' + Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
+    );
+  } catch {
+    return null;
+  }
+}
+function folderPath(path) {
+  return (
+    typeof path === 'string' &&
+    path.length <= 1024 &&
+    path.startsWith('/') &&
+    !/[\\\x00-\x1f\x7f]/u.test(path) &&
+    path
+      .slice(1)
+      .split('/')
+      .every((s) => s && s !== '.' && s !== '..')
+  );
+}
+
+function savedFolders(value) {
+  if (!value || value.length > 160000) return [];
+  let list;
+  try {
+    list = JSON.parse(value);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.slice(0, 24).filter((row) => {
+    if (!Array.isArray(row) || row.length !== 2) return false;
+    const [path, count] = row;
+    if (!folderPath(path) || seen.has(path) || !Number.isSafeInteger(count) || count <= 0) return false;
+    seen.add(path);
+    return true;
+  });
+}
+
+export function directoryState(getStore = () => localStorage) {
+  let paths = [],
+    at = -1,
+    scope = null,
+    key = null,
+    memoryOnly = false,
+    records = [];
+  function shortcuts(path) {
+    if (key && !memoryOnly) {
+      try {
+        records = savedFolders(getStore().getItem(key));
+      } catch {
+        memoryOnly = true;
+      }
+    }
+    if (path !== state.home && folderPath(path)) {
+      const previous = records.find(([p]) => p === path)?.[1] || 0;
+      records = [[path, Math.min(1000000, previous + 1)], ...records.filter(([p]) => p !== path)].slice(0, 24);
+      if (key && !memoryOnly) {
+        try {
+          getStore().setItem(key, JSON.stringify(records));
+        } catch {
+          memoryOnly = true;
+        }
+      }
+    }
+    const candidates = records.filter(([p]) => p !== state.home);
+    state.frequent = candidates
+      .filter(([, n]) => n >= 2)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([p]) => p);
+    state.recent = candidates.slice(0, 9).map(([p]) => p);
+  }
+  const state = {
+    home: null,
+    recent: [],
+    frequent: [],
+    selected: new Set(),
+    basket: null,
+    order: 'name',
+    direction: 1,
+    query: '',
+    async visit(path, index, context) {
+      const next = folderScope(context);
+      if (next !== scope) {
+        scope = next;
+        memoryOnly = false;
+        key = state.home = state.basket = null;
+        records = [];
+        paths = [];
+        at = -1;
+        state.recent = [];
+        state.frequent = [];
+        state.selected.clear();
+        if (scope) {
+          const loaded = await storageKey(scope);
+          if (scope !== next) return;
+          key = loaded;
+        }
+      }
+      const changed = paths[at] !== path;
+      if (!state.home) state.home = path;
+      if (index !== undefined && paths[index] === path) at = index;
+      else if (changed) {
+        paths.splice(at + 1);
+        paths.push(path);
+        if (paths.length > 80) paths.shift();
+        at = paths.length - 1;
+      }
+      if (changed) shortcuts(path);
+      state.selected.clear();
+      state.query = '';
+    },
+    clearFolders() {
+      records = [];
+      state.recent = [];
+      state.frequent = [];
+      if (key) {
+        try {
+          getStore().removeItem(key);
+        } catch {
+          memoryOnly = true;
+        }
+      }
+    },
+    step(delta) {
+      return { path: paths[at + delta], index: at + delta };
+    },
+    sort(key) {
+      if (!['name', 'size', 'mtime'].includes(key)) return;
+      state.direction = state.order === key ? -state.direction : 1;
+      state.order = key;
+    },
+    rows(entries) {
+      const query = state.query.toLowerCase();
+      return entries
+        .map((f, k) => ({ f, k }))
+        .filter(({ f }) => f.name.toLowerCase().includes(query))
+        .sort(
+          ({ f: a }, { f: b }) =>
+            (a.type !== 'dir') - (b.type !== 'dir') ||
+            state.direction *
+              ((state.order === 'name' ? 0 : (a[state.order] || 0) - (b[state.order] || 0)) ||
+                collate.compare(a.name, b.name)),
+        );
+    },
+  };
+  return state;
+}
+const collate = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+function symbol(f) {
+  if (f.type === 'dir') return 'Folder';
+  if (/\.(png|webp|jpe?g|svg|gif|ico|avif|bmp|tiff)$/i.test(f.name)) return 'Image';
+  if (/\.(zip|tar|gz|xz|rar|7z|zst|iso|deb|rpm)$/i.test(f.name)) return 'Archive';
+  if (
+    /\.(js|json|mjs|ts|jsx|py|sh|css|html|yaml|yml|xml|conf|toml|ini|go|php|c|rs|sql|java|rb|cpp)$/i.test(f.name)
+  )
+    return 'FileCode';
+  if (/\.(txt|md|log|rtf|csv|pdf|docx?)$/i.test(f.name)) return 'FileText';
+  return 'File';
+}
+export function makeExplorer({
+  button,
+  icon,
+  i,
+  esc,
+  bytes,
+  empty,
+  join,
+  parent,
+  demo,
+  readOnly = () => false,
+  canDelete = () => false,
+  suffix = '',
+  part = (name) => `id="${name}" data-part="${name}"`,
+}) {
+  const attr = (path) => 'data-folder="' + esc(path) + '"';
+  const jump = (path, label, image, cwd) =>
+    button(
+      'folder',
+      i(image, 16) + '<span>' + esc(label) + '</span>',
+      'ex-link',
+      attr(path) +
+        ' title="' +
+        esc(path) +
+        '" aria-label="' +
+        esc(label === path ? path : label + ', ' + path) +
+        '" ' +
+        (path === cwd ? 'aria-current="location"' : ''),
+    );
+  function places(cwd, v) {
+    const recent = v.recent.filter((p) => !v.frequent.includes(p)).slice(0, 6);
+    const shortcuts = [...v.frequent, ...recent];
+    const label = (path) => {
+      const leaf = path.split('/').at(-1);
+      return shortcuts.some((p) => p !== path && p.split('/').at(-1) === leaf) ? path : leaf;
+    };
+    const group = (paths, name, image) =>
+      paths.length ? '<h3>' + name + '</h3>' + paths.map((p) => jump(p, label(p), image, cwd)).join('') : '';
+    return (
+      '<h3>Locations</h3>' +
+      (v.home === '/' ? '' : jump(v.home, 'Home', 'House', cwd)) +
+      jump('/', 'File system', 'HardDrive', cwd) +
+      group(v.frequent, 'Frequent folders', 'Star') +
+      group(recent, 'Recent folders', 'Clock') +
+      (shortcuts.length
+        ? button(
+            'clearFolders',
+            'Clear history',
+            'textbtn ex-clear-history',
+            'title="Forget recent and frequent folders for this connection in this browser"',
+          )
+        : '')
+    );
+  }
+  function frame(cwd, v) {
+    let path = '';
+    const parts = cwd.split('/').filter(Boolean);
+    const crumbs =
+      button(
+        'folder',
+        '/',
+        'ex-root',
+        attr('/') +
+          ' aria-label="Root folder"' +
+          (parts.length ? '' : ' aria-current="location" title="Edit path"'),
+      ) +
+      parts
+        .map((part, n) => {
+          path += '/' + part;
+          return (
+            i('ChevronRight', 13) +
+            button(
+              'folder',
+              esc(part),
+              'ex-segment',
+              attr(path) + (n === parts.length - 1 ? ' aria-current="location" title="Edit path"' : ''),
+            )
+          );
+        })
+        .join('');
+    return `<section class="card filelist" tabindex="-1" aria-label="Files in ${esc(cwd)}" aria-describedby="fileDropHint${suffix}">
+      <div class="ex-nav">
+        ${icon('older', 'ArrowLeft', 'Previous folder', v.step(-1).path ? '' : 'disabled')}
+        ${icon('newer', 'ArrowRight', 'Next folder', v.step(1).path ? '' : 'disabled')}
+        ${icon('up', 'ArrowUp', 'Parent directory', cwd === '/' ? 'disabled' : attr(parent(cwd)))}
+        ${icon('reload', 'RefreshCw', 'Refresh folder')}
+        <form ${part('browse')}>
+          <div class="ex-path">${i('FolderOpen', 17)}<div class="ex-crumbs">${crumbs}</div>${button('address', 'Edit path', 'textbtn')}${icon('copyPath', 'Copy', 'Copy folder path')}</div>
+          <input hidden aria-label="Current folder" name="path" value="${esc(cwd)}" autocomplete="off" spellcheck="false" required>
+          <button type="submit" hidden class="thin">Go</button>
+          ${icon('cancelAddress', 'X', 'Cancel path editing', 'hidden')}
+        </form>
+        <label class="ex-search">${i('Search', 16)}<input ${part('fileQuery')} aria-label="Search this folder" placeholder="Search this folder" type="search" autocomplete="off"></label>
+      </div>
+      <div class="ex-actions">
+        ${
+          readOnly()
+            ? ''
+            : `${button('upload', i('Upload', 16) + 'Upload', 'primary', `aria-describedby="fileDropHint${suffix}"`)}
+        <input type="file" hidden multiple ${part('fileIn')} aria-label="Select files to upload">
+        ${button('mkdir', i('FolderPlus', 16) + 'New folder', 'ex-tool', 'title="New folder"')}${button('new', i('FilePlus', 16) + 'New file', 'ex-tool', 'title="New file"')}${button('clipboard', i('ClipboardPaste', 15) + 'Paste files', 'ex-tool', 'title="Paste files from this device"')}`
+        }
+        <span class="ex-spacer"></span>
+        <span class="ex-layout">${icon('listview', 'List', 'Details view')}${icon('gridview', 'Grid2x2', 'Icon view')}</span>
+        ${demo ? '' : button('disconnect', 'Disconnect', 'textbtn')}
+      </div>
+      <div class="ex-body">
+        <div class="ex-places" role="navigation" aria-label="Folder shortcuts">${places(cwd, v)}</div>
+        <div class="ex-main">
+          <div ${part('exSelection')}></div>
+          <div ${part('exHeader')}></div><div ${part('entries')}></div>
+        </div>
+      </div>
+      <div class="ex-foot"><span ${part('exCount')}></span><span ${part('fileDropHint')}>Drop files to upload · 8 MiB each · Drag items into folders to move them</span></div>
+    </section>`;
+  }
+  function selection(v, entries) {
+    const total = v.selected.size;
+    const limited = [...v.selected].some((k) => entries[k].type !== 'file');
+    const basket = v.basket;
+    return (
+      (total
+        ? `<strong>${total} selected</strong>
+      ${button('take', i('Download', 15) + (total > 1 ? 'Download ZIP' : 'Download'), 'ex-tool', limited ? 'disabled title="Select files only"' : '')}
+      ${
+        readOnly()
+          ? ''
+          : `${button('cut', i('Scissors', 15) + 'Cut', 'ex-tool')}
+      ${button('duplicate', i('Copy', 15) + 'Copy', 'ex-tool', limited ? 'disabled title="Select files only"' : '')}`
+      }
+      ${limited ? '' : button('transfer', i('FolderInput', 16) + 'Copy across machines', 'ex-tool')}
+      ${[...v.selected].every((k) => canDelete(entries[k])) ? button('deleteSelected', i('Trash2', 15) + 'Delete', 'ex-tool ex-delete') : ''}
+      ${icon('deselect', 'X', 'Clear selection')}`
+        : '') +
+      (basket
+        ? `<div class="ex-clipboard">${button('paste', i('ClipboardPaste', 16) + 'Paste ' + basket.items.length + ' here', 'thin')}
+        <small>${basket.mode === 'copy' ? 'Copy' : 'Move'} from ${esc(basket.folder)}</small>
+        ${icon('release', 'X', 'Clear file clipboard')}</div>`
+        : '')
+    );
+  }
+  function heading(v, rows) {
+    const col = (key, label) =>
+      button(
+        'sort',
+        label + (v.order === key ? i(v.direction > 0 ? 'ArrowUp' : 'ArrowDown', 12) : ''),
+        'ex-sort',
+        'data-order="' + key + '"',
+      );
+    return `<div class="ex-columns"><input type="checkbox" aria-label="Select visible items" ${part('exAll')} ${rows.length ? '' : 'disabled'}>${col('name', 'Name')}${col('size', 'Size')}${col('mtime', 'Modified')}<span></span></div>`;
+  }
+  function items(v, rows, cwd, tiles) {
+    return (
+      rows
+        .map(({ f, k }) => {
+          const dir = f.type === 'dir',
+            regular = f.type === 'file',
+            movable = dir || regular;
+          const key = 'data-key="' + k + '"',
+            image = symbol(f);
+          const meta = dir ? 'Folder' : regular ? bytes(f.size) : 'Special';
+          const selected = v.selected.has(k);
+          return `<div class="filerow ${selected ? 'picked' : ''}" ${key} draggable="${movable && !readOnly()}" ${dir ? attr(join(cwd, f.name)) : ''}>
+        <input type="checkbox" data-pick="${k}" aria-label="Select ${esc(f.name)}" ${selected ? 'checked' : ''} ${movable ? '' : 'disabled'}>
+        ${button('open', i(image, tiles ? 40 : 19) + '<span>' + esc(f.name) + '</span><small>' + meta + '</small><time>' + (f.mtime ? new Date(f.mtime * 1000).toLocaleDateString() : '') + '</time>', 'fileline ex-' + image, key + ' title="' + esc(f.name) + '"' + (movable ? '' : ' disabled'))}
+        <div class="fileactions">${regular ? icon('get', 'Download', 'Download ' + f.name, key) + icon('transfer', 'FolderInput', 'Copy ' + f.name + ' to another machine', key) + (readOnly() ? '' : icon('copy', 'Copy', 'Copy ' + f.name, key)) : ''}
+        ${movable && !readOnly() ? button('move', i('MoveRight', 16), 'ib', key + ' title="Rename or move" aria-label="Rename or move ' + esc(f.name) + '"') : ''}
+        ${canDelete(f) ? button('delete', i('Trash2', 16), 'ib ex-delete', key + ' title="Delete ' + esc(f.name) + '" aria-label="Delete ' + esc(f.name) + '"') : ''}</div>
+      </div>`;
+        })
+        .join('') ||
+      empty(
+        v.query
+          ? 'No matching items'
+          : readOnly()
+            ? 'This folder is empty.'
+            : 'This folder is empty. Drop files here or choose Upload.',
+      )
+    );
+  }
+  return { frame, places, selection, heading, items };
+}

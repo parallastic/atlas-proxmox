@@ -1,0 +1,331 @@
+// One small request budget across fast page switches. Each mounted page only
+// retains its own snapshot and releases it when its section is replaced.
+let active = 0;
+const waiting = [];
+async function withSlot(work) {
+  if (active < 3) active++;
+  else await new Promise((resolve) => waiting.push(resolve));
+  try {
+    return await work();
+  } finally {
+    const next = waiting.shift();
+    if (next) next();
+    else active--;
+  }
+}
+
+function sample(g) {
+  const running = g.status === 'running';
+  const apps = {
+    'pi-hole': 'pihole-FTL',
+    postgres: 'postgresql',
+    grafana: 'grafana-server',
+    paperless: 'paperless-webserver',
+  };
+  const settings = g.machineSettings;
+  const order = settings ? settings.startupOrder : ({ 103: 1, 113: 2, 110: 2, 100: 3, 104: 3 }[g.vmid] ?? null);
+  return {
+    onboot: g.machineSettings?.onboot ?? running,
+    order,
+    up: settings ? settings.startupDelay : order === 1 ? 15 : null,
+    down: settings ? settings.shutdownTimeout : order === 2 ? 90 : null,
+    status: running ? 'ok' : 'stopped',
+    services: running
+      ? [
+          [apps[g.name] || g.name, g.name + ' server'],
+          ['ssh', 'OpenSSH server'],
+          ['cron', 'Scheduled tasks'],
+          ['systemd-journald', 'System journal'],
+          ['dbus', 'System message bus'],
+        ].map(([name, description]) => ({ name: name + '.service', description, state: 'running' }))
+      : [],
+  };
+}
+
+const isNumber = (value) => Number.isFinite(value) && value >= 0;
+const duration = (value) => (isNumber(value) ? value + ' s' : 'Default');
+const group = (data) => (data?.onboot === true ? 0 : data?.onboot === false ? 1 : 2);
+const order = (data) => (data?.onboot && isNumber(data.order) ? data.order : Infinity);
+
+export async function showServices(el, helpers, focusId = null) {
+  if (!el) return;
+  const { i, esc, guests, currentNode, user, demo, request, canMachine, openMachine } = helpers;
+  const account = user(),
+    node = currentNode();
+  if (!demo && account !== 'root@pam') {
+    el.innerHTML = '<div class="empty">Only the host administrator can view container services.</div>';
+    return;
+  }
+  const list = guests()
+    .filter((g) => g.node === node && g.type === 'lxc' && !g.template)
+    .map((g) => ({
+      id: Number(g.vmid),
+      name: g.name || 'LXC ' + g.vmid,
+      running: g.status === 'running',
+      machine: g,
+    }))
+    .filter((g) => Number.isSafeInteger(g.id) && g.id > 0)
+    .sort((a, b) => a.id - b.id);
+  const key = JSON.stringify([
+    account,
+    node,
+    demo,
+    list.map((g) => {
+      const s = g.machine.machineSettings;
+      return [g.id, g.name, g.running, s?.onboot, s?.startupOrder, s?.startupDelay, s?.shutdownTimeout];
+    }),
+  ]);
+  const existing = el.querySelector('.sv-board');
+  if (existing?.snapshotKey === key) return existing.revisit(focusId);
+  if (!list.length) {
+    el.innerHTML = '<div class="card empty">No containers on this node.</div>';
+    return;
+  }
+  el.innerHTML = `<section class="card sv-board" aria-label="Container services">
+    <div class="panelhead"><div><h2>Container services</h2><small class="sv-progress" role="status"></small></div>
+      <div class="controls">
+        <label class="filter">${i('Search', 16)}<input type="search" autocomplete="off" aria-label="Search names, IDs and services" placeholder="Container or service"></label>
+        <label class="select"><select aria-label="Filter containers">
+          <option value="all">All containers</option><option value="running">Running</option><option value="stopped">Stopped</option>
+          <option value="boot">Start at boot</option><option value="manual">Manual start</option><option value="unavailable">Unavailable</option>
+        </select>${i('ChevronDown', 15)}</label>
+        <button class="thin" type="button" data-sv="refresh">${i('RefreshCw', 15)}Refresh</button>
+      </div>
+    </div>
+    <div class="sv-note">${i('Info', 15)}<span>Lower start orders go first. Containers without an order follow. Shutdown runs in reverse.</span></div>
+    <div class="sv-line sv-columns"><span>Start order</span><span>Container</span><span>Start delay</span><span>Stop timeout</span><span>System services</span>
+    <button type="button" class="textbtn" data-sv="all">Expand all</button></div>
+    <div class="sv-list"></div>
+  </section>`;
+  const board = el.querySelector('.sv-board');
+  board.snapshotKey = key;
+  const find = (s) => board.querySelector(s);
+  const search = find('input'),
+    filter = find('select'),
+    body = find('.sv-list'),
+    refresh = find('[data-sv=refresh]'),
+    toggle = find('[data-sv=all]');
+  const valid = () => board.isConnected && account === user() && node === currentNode();
+  const expanded = new Set(),
+    folded = new Set();
+  let visible = [],
+    busy = false,
+    checked = 0,
+    focus = Number(focusId),
+    updated = '',
+    work;
+  if (focus) expanded.add(focus);
+
+  function accepted(row) {
+    switch (filter.value) {
+      case 'running':
+        return row.running;
+      case 'stopped':
+        return !row.running;
+      case 'manual':
+        return row.data?.onboot === false;
+      case 'boot':
+        return row.data?.onboot === true;
+      case 'unavailable':
+        return ['unsupported', 'unavailable'].includes(row.data?.status);
+      default:
+        return true;
+    }
+  }
+  const button = (id, action, icon, label) =>
+    canMachine(id, action)
+      ? `<button type="button" class="ib" data-sv="${action}" title="${label}" aria-label="${label}">${i(icon, 16)}</button>`
+      : '';
+  function panel(row) {
+    const status = row.data?.status;
+    const message = !row.data
+      ? 'Reading services…'
+      : status === 'stopped'
+        ? 'Start this container to see its running services.'
+        : status === 'unsupported'
+          ? 'This container does not support service listing.'
+          : status !== 'ok'
+            ? 'Service details are unavailable. Refresh to try again.'
+            : !row.matches.length
+              ? 'No running system services reported.'
+              : '';
+    if (message) return `<div class="sv-message">${message}</div>`;
+    return `<ul>${row.matches
+      .map(
+        (s) => `<li>
+      <span class="status ${['running', 'active'].includes(s.state) ? 'ok' : ''}"><b></b>${esc(s.state || 'running')}</span>
+      <code>${esc(s.name)}</code><small>${esc(s.description || '')}</small>
+      </li>`,
+      )
+      .join('')}</ul>`;
+  }
+  function render() {
+    if (!valid()) return;
+    const q = search.value.trim().toLowerCase();
+    const total = list.reduce((n, g) => n + (g.data?.services?.length || 0), 0);
+    const auto = list.filter((g) => g.data?.onboot === true).length;
+    const previous = body.contains(document.activeElement) && document.activeElement;
+    visible = [];
+    for (const row of list) {
+      if (!accepted(row)) continue;
+      const items = row.data?.services || [];
+      const own = !q || (row.name + ' ' + row.id).toLowerCase().includes(q);
+      row.matches = own ? items : items.filter((s) => (s.name + ' ' + s.description).toLowerCase().includes(q));
+      if (!own && !row.matches.length) continue;
+      row.open = expanded.has(row.id) || (!own && !folded.has(row.id));
+      visible.push(row);
+    }
+    const allOpen = visible.length && visible.every((g) => g.open);
+    toggle.textContent = allOpen ? 'Collapse all' : 'Expand all';
+    toggle.disabled = !visible.length;
+    const progress = busy
+      ? 'Checking ' + checked + ' of ' + list.length
+      : auto + ' at boot · ' + total + (total === 1 ? ' service' : ' services') + ' · ' + updated;
+    const count = visible.length === list.length ? list.length : visible.length + ' of ' + list.length;
+    find('.sv-progress').textContent = count + (list.length === 1 ? ' container · ' : ' containers · ') + progress;
+    body.innerHTML =
+      visible
+        .map((row) => {
+          const { id, data, running, open } = row;
+          const boot =
+            data?.onboot === true
+              ? isNumber(data.order)
+                ? String(data.order)
+                : 'Last'
+              : data?.onboot === false
+                ? 'Manual'
+                : '—';
+          const services = !data
+            ? 'Checking…'
+            : data.status === 'stopped'
+              ? 'Stopped'
+              : data.status === 'unsupported'
+                ? 'Unsupported'
+                : data.status !== 'ok'
+                  ? 'Unavailable'
+                  : row.matches.length === data.services.length
+                    ? data.services.length + ' running'
+                    : row.matches.length + ' matched';
+          const hint = running ? 'Running' : 'Stopped';
+          return `<article class="sv-item${open ? ' sv-open' : ''}" data-vmid="${id}">
+        <div class="sv-line">
+          <button class="sv-summary" type="button" data-sv="expand" aria-expanded="${open}" aria-controls="sv-panel-${id}">
+            <span class="sv-boot ${data?.onboot ? 'sv-auto' : ''}">${i('ChevronRight', 15)}<span>${boot}</span></span>
+            <span class="sv-machine"><strong>${esc(row.name)}</strong><small>LXC ${id} · <span class="${running ? 'sv-live' : ''}">${hint}</span></small></span>
+            <span class="sv-duration"><small>Start delay</small>${data?.onboot ? duration(data.up) : '—'}</span>
+            <span class="sv-duration"><small>Stop timeout</small>${data?.onboot ? duration(data.down) : '—'}</span>
+            <span class="sv-total">${services}</span>
+          </button>
+          <div class="sv-actions" role="group" aria-label="${esc(row.name)} controls">
+            ${button(id, 'details', 'Info', 'Open details')}
+            ${button(id, 'console', 'SquareTerminal', 'Open console')}
+            ${button(id, 'files', 'FolderOpen', 'Open files')}
+            ${button(id, 'edit', 'Settings', 'Edit settings')}
+          </div>
+        </div>
+        <div class="sv-expanded" id="sv-panel-${id}" ${open ? '' : 'hidden'}>${open ? panel(row) : ''}</div>
+      </article>`;
+        })
+        .join('') ||
+      `<div class="empty">${busy ? 'Checking remaining containers…' : 'No matches.'}<button type="button" class="textbtn" data-sv="clear">Clear filters</button></div>`;
+    if (previous) {
+      const id = previous.closest('[data-vmid]')?.dataset.vmid;
+      if (id)
+        body
+          .querySelector(`[data-vmid="${id}"] [data-sv="${previous.dataset.sv}"]`)
+          ?.focus({ preventScroll: true });
+    }
+  }
+  function reveal(id) {
+    if (!id || !valid()) return;
+    focus = Number(id);
+    search.value = '';
+    filter.value = 'all';
+    folded.clear();
+    expanded.add(focus);
+    render();
+    const target = body.querySelector(`[data-vmid="${focus}"]`);
+    target?.scrollIntoView?.({ block: 'nearest' });
+    target?.querySelector('[data-sv=expand]')?.focus({ preventScroll: true });
+  }
+  async function load() {
+    if (busy || !valid()) return;
+    checked = 0;
+    busy = refresh.disabled = true;
+    render();
+    const queue = list.slice().sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
+    async function worker() {
+      while (queue.length && valid()) {
+        const row = queue.shift();
+        try {
+          const result = demo
+            ? sample(row.machine)
+            : await withSlot(() => (valid() ? request('/api/services', { node, vmid: row.id }) : null));
+          if (!valid()) return;
+          row.data = { ...result, services: Array.isArray(result?.services) ? result.services : [] };
+        } catch {
+          if (!valid()) return;
+          row.data = { status: 'unavailable', services: [] };
+        }
+        checked++;
+        // Keep the list stable while checking a large inventory.
+        if (!demo && (row.id === focus || checked % 3 === 0)) render();
+      }
+    }
+    await Promise.all([worker(), worker(), worker()]);
+    if (!valid()) return;
+    busy = refresh.disabled = false;
+    list.sort((a, b) => group(a.data) - group(b.data) || order(a.data) - order(b.data) || a.id - b.id);
+    updated = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    render();
+    if (focus) reveal(focus);
+  }
+  board.revisit = (id) => {
+    if (id && Number(id) !== focus) reveal(id);
+    return work;
+  };
+  const filterChanged = () => {
+    focus = 0;
+    folded.clear();
+    render();
+  };
+  search.oninput = filterChanged;
+  filter.onchange = filterChanged;
+  board.onclick = (e) => {
+    const button = e.target.closest('button[data-sv]');
+    if (!button || button.disabled || !valid()) return;
+    focus = 0;
+    const op = button.dataset.sv;
+    if (op === 'refresh') {
+      work = load();
+      return;
+    }
+    if (op === 'clear') {
+      search.value = '';
+      filter.value = 'all';
+      filterChanged();
+      return;
+    }
+    if (op === 'all') {
+      const expand = !visible.every((g) => g.open);
+      for (const row of visible) {
+        expanded.delete(row.id);
+        folded.delete(row.id);
+        (expand ? expanded : folded).add(row.id);
+      }
+      render();
+      return;
+    }
+    const id = Number(button.closest('[data-vmid]')?.dataset.vmid);
+    const row = visible.find((r) => r.id === id);
+    if (!row) return;
+    if (op === 'expand') {
+      expanded.delete(id);
+      folded.delete(id);
+      (row.open ? folded : expanded).add(id);
+      render();
+    } else if (['edit', 'details', 'files', 'console'].includes(op) && canMachine(id, op)) openMachine(id, op);
+  };
+  work = load();
+  return work;
+}

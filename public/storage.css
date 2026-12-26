@@ -1,0 +1,377 @@
+#diskMap {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+#diskMap:empty {
+  display: none;
+}
+.st-drives {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(365px, 100%), 1fr));
+  gap: var(--gap);
+}
+.st-drive {
+  padding: 16px 18px;
+  overflow-wrap: anywhere;
+}
+.st-row,
+.st-controls,
+.st-alloc > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px 10px;
+  flex-wrap: wrap;
+}
+.st-id > svg,
+.st-alloc > summary svg:first-child {
+  color: var(--blue);
+}
+.st-id > div {
+  min-width: 0;
+  flex: 1;
+}
+.st-id h3:first-child {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--fg);
+  margin: 0;
+  letter-spacing: -0.01em;
+  text-transform: none;
+}
+.st-id small {
+  display: block;
+}
+.st-id .status.bad {
+  color: var(--red);
+}
+.st-id .status.bad b {
+  background: var(--red);
+}
+.st-usage {
+  margin-top: 15px;
+  align-items: baseline;
+  color: var(--dim);
+  font-size: 0.83rem;
+}
+.st-usage strong {
+  font-size: 1.36rem;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--fg);
+}
+.st-usage em {
+  margin-left: auto;
+  color: var(--fg);
+  font-weight: 600;
+}
+.st-meter {
+  height: 7px;
+  border-radius: 8px;
+  background: var(--line);
+  overflow: hidden;
+  margin: 7px 0;
+}
+.st-meter b {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+}
+.st-fine,
+.st-pool {
+  justify-content: space-between;
+  font-size: 0.8rem;
+  gap: 2px 8px;
+}
+.st-fine {
+  color: var(--dim);
+}
+.st-part,
+.st-missing {
+  display: block;
+  border-top: 1px solid var(--rule);
+  margin-top: 12px;
+  padding-top: 10px;
+  font-size: 0.88rem;
+}
+.st-part > .st-row:first-child {
+  margin-bottom: 4px;
+}
+.st-part strong {
+  font-weight: 600;
+}
+.st-part .st-meter {
+  height: 4px;
+}
+.st-part button[data-store] {
+  font-size: 0.79rem;
+  gap: 1px;
+  color: var(--blue);
+  padding: 3px 5px;
+  background: color-mix(in srgb, var(--blue) 9%, transparent);
+  max-width: 100%;
+}
+.st-part button[data-store]:first-of-type {
+  margin-left: auto;
+}
+.st-part button[data-store]:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.st-shared,
+.st-note {
+  display: block;
+  border-radius: 7px;
+  color: var(--dim);
+  background: var(--soft);
+  padding: 8px 10px;
+  font-size: 0.79rem;
+  margin-top: 7px;
+}
+.st-note {
+  display: flex;
+  padding: 12px 16px;
+  margin: 0;
+  gap: 8px;
+  align-items: center;
+}
+.st-note button {
+  margin-left: auto;
+}
+.st-alloc > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 15px 18px;
+  font-weight: 600;
+  font-size: 0.95rem;
+}
+.st-alloc > summary::-webkit-details-marker {
+  display: none;
+}
+.st-alloc > summary small {
+  font-weight: 400;
+}
+.st-alloc > summary svg:last-child {
+  margin-left: auto;
+  color: var(--dim);
+}
+.st-alloc[open] > summary svg:last-child {
+  transform: rotate(180deg);
+}
+.st-controls {
+  padding: 0 18px 14px;
+  gap: 12px;
+}
+.st-totals {
+  flex: 1 1 300px;
+}
+.st-controls .filter {
+  width: auto;
+  min-width: 0;
+  flex: 0 1 210px;
+}
+.st-scroll {
+  overflow: auto;
+  max-height: min(62dvh, 620px);
+}
+.st-scroll table {
+  min-width: 480px;
+}
+.st-scroll td small {
+  display: block;
+  font-size: 0.76rem;
+}
+.st-scroll :is(th, td):nth-child(2),
+.st-scroll :is(th, td):nth-child(3) {
+  display: table-cell;
+}
+.st-scroll :is(th, td):nth-child(n + 3) {
+  text-align: right;
+  padding-right: 18px;
+}
+.st-scroll td:nth-child(3),
+.st-scroll td:nth-child(4) {
+  color: var(--fg);
+}
+.st-scroll tr[data-action]:hover {
+  background: var(--hover);
+}
+.st-scroll td[colspan] {
+  text-align: center;
+}
+@media (max-width: 530px) {
+  .st-drive {
+    padding: 14px;
+  }
+  .st-controls .filter {
+    flex-basis: 100%;
+  }
+  .st-part button[data-store] {
+    min-height: 32px;
+  }
+  .st-alloc > summary {
+    padding: 14px;
+  }
+}
+
+.st-report {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.st-report:empty,
+.st-error:empty,
+.st-controls [hidden] {
+  display: none;
+}
+.st-head small {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.st-pending-disks {
+  min-height: 54px;
+  margin-top: 24px;
+}
+.st-placeholder {
+  min-height: 420px;
+  display: grid;
+  gap: 18px;
+  align-content: start;
+}
+.st-placeholder b {
+  display: block;
+  background: var(--soft);
+  border-radius: 6px;
+  height: 48px;
+}
+.st-placeholder b:first-child {
+  background: var(--line);
+  height: 30px;
+  width: 55%;
+}
+.st-placeholder b:nth-child(2) {
+  width: 35%;
+  height: 25px;
+}
+.st-placeholder b:nth-child(3) {
+  height: 7px;
+  background: var(--line);
+}
+.st-placeholder b:nth-child(5) {
+  height: 88px;
+}
+.st-inspect {
+  width: 100%;
+  justify-content: start;
+  text-align: left;
+  padding: 9px 12px;
+  margin-top: 12px;
+  border: 1px solid var(--rule);
+  color: var(--fg);
+  background: var(--soft);
+}
+.st-inspect > span {
+  flex: 1;
+  min-width: 0;
+}
+.st-inspect strong {
+  font-weight: 550;
+  font-size: 0.84rem;
+}
+.st-inspect small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-inspect svg,
+.st-disks summary {
+  color: var(--blue);
+}
+.st-inspect:hover,
+.st-inspect[aria-expanded='true'] {
+  background: var(--hover);
+  border-color: var(--blue);
+}
+.st-alloc {
+  scroll-margin-block-start: 12px;
+}
+.st-totals {
+  color: var(--fg);
+  font-size: 0.83rem;
+  font-variant-numeric: tabular-nums;
+}
+.st-scroll th {
+  position: sticky;
+  top: 0;
+  background: var(--card);
+  box-shadow: 0 1px 0 var(--rule);
+}
+.st-scroll th[aria-sort='descending'] :is(svg, button) {
+  color: var(--blue);
+}
+.st-scroll th[aria-sort='none'] svg {
+  opacity: 0.35;
+}
+.st-scroll th[aria-sort] button {
+  min-height: 34px;
+}
+.st-scroll td small {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 28em;
+}
+.st-scroll td:nth-child(2) {
+  overflow-wrap: anywhere;
+  white-space: normal;
+  max-width: 12em;
+}
+.st-scroll td[colspan] {
+  white-space: normal;
+}
+.st-scroll td button.thin {
+  font-size: 0.79rem;
+  padding: 5px 8px;
+  min-height: 30px;
+}
+.st-column {
+  height: 4px;
+  margin-top: 4px;
+  margin-left: auto;
+  width: min(84px, 100%);
+  border-radius: 6px;
+  background: var(--line);
+}
+.st-column b {
+  display: block;
+  border-radius: inherit;
+  height: 100%;
+  background: var(--blue);
+}
+.st-disks summary {
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.st-help {
+  display: block;
+  border-top: 1px solid var(--rule);
+  padding: 12px 18px;
+}
+@media (max-width: 530px) {
+  .st-head small {
+    order: 1;
+    flex-basis: 100%;
+  }
+  .st-head button {
+    margin-left: auto;
+  }
+  .st-scroll :is(th, td):nth-child(n + 3) {
+    padding-right: 9px;
+  }
+  .st-drives .st-placeholder {
+    min-height: 320px;
+    gap: 10px;
+  }
+}
