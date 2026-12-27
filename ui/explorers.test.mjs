@@ -170,7 +170,7 @@ function key(el, key, altKey = false) {
   el.dispatchEvent(event);
   assert.ok(event.defaultPrevented, 'Unhandled key ' + key);
 }
-async function signIn(multi = false, readMode) {
+async function openExplorer(multi = false, readMode) {
   server = fixture(multi, readMode);
   const form = $('#sign');
   form.elements.username.value = 'root@pam';
@@ -179,8 +179,10 @@ async function signIn(multi = false, readMode) {
   await settle();
   await click('aside [data-page=files]');
   checkGrid(1);
-  const [first] = panes();
-  if (multi) assert.equal($('.ex-machine[data-id="102"]', first), null, 'Initial picker must respect node scope');
+  return panes()[0];
+}
+async function signIn(multi, readMode) {
+  const first = await openExplorer(multi, readMode);
   await click('.ex-machine[data-id="101"]', first);
   assert.ok(row(first, '101.txt'));
   return first;
@@ -350,6 +352,32 @@ test('single host: duplicate connections keep independent folders and history th
   assert.deepEqual([...server.channels], [['main', 'lxc:101']]);
 });
 
+test('the first explorer opens either host and switches across nodes without adding a pane', async () => {
+  const first = await openExplorer(true);
+  const select = $('[data-part=fileGuest]', first);
+  assert.equal(select.options[0].textContent, 'All machines');
+  for (const id of ['node:north', 'node:south', '101', '102', '104']) {
+    assert.ok($(`.ex-machine[data-id="${id}"]`, first), 'Missing connection ' + id);
+    assert.ok($(`option[value="${id}"]`, select), 'Missing menu option ' + id);
+  }
+  assert.equal($('.ex-machine[data-id="106"]', first), null, 'Templates stay hidden');
+  assert.equal($('option[value="105"]', select), null, 'Stopped guests cannot be opened');
+  await click('.ex-machine[data-id="node:south"]', first);
+  assert.ok(row(first, 'south.txt'));
+  for (const [query, id, name] of [['north', 'node:north', 'north'], ['mirror', '102', '102'],
+    ['workstation', '104', '104'], ['web', '101', '101']]) {
+    await click('[data-part=fileGuest]', first);
+    const search = $('.atlas-menu input');
+    input(search, query);
+    key(search, 'Enter');
+    await settle();
+    checkGrid(1);
+    assert.equal(target(first), id);
+    assert.ok(row(first, name + '.txt'));
+  }
+  assert.deepEqual([...server.channels], [['main', 'lxc:101']]);
+});
+
 test('cluster: picker finds another node, VM and host while stopped targets stay disconnected', async () => {
   const first = await signIn(true);
   await click('[data-xf-add]');
@@ -378,6 +406,9 @@ test('cluster: picker finds another node, VM and host while stopped targets stay
   await click('aside [data-page=files]');
   assert.equal(target(first), '101');
   assert.equal(target(other), '102');
+  const choices = pane => all('[data-part=fileGuest] option', pane).map(o => o.value);
+  assert.deepEqual(choices(first), choices(other));
+  assert.ok(choices(first).includes('node:north') && choices(first).includes('node:south'));
   assert.ok(row(first, '101.txt') && row(other, '102.txt'));
   await click('[data-xf-close]', other);
   checkGrid(3);

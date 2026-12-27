@@ -244,7 +244,6 @@ export function createExplorers(h) {
       fileClipboard,
       management,
       fileSuffix: slot ? '-explorer-' + slot : '',
-      fileNode: first ? h.fileNode : () => '',
       multipleExplorers: () => panes.length > 1,
       isActivePane: () => active === p,
       request: (path, body) => request(p, path, body),

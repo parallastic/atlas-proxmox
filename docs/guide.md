@@ -107,7 +107,7 @@ The graphical **Adaptive** profile uses browser connection information when avai
 
 ## File explorer
 
-Open **File explorer** from the sidebar and choose the host, a container or a VM. You can also choose **Files** from a machine’s details. If the machine is stopped, open its details and start it before browsing.
+Open **File explorer** from the sidebar and choose a host, container or VM. Every pane lists machines across all visible nodes, even when Overview is filtered to one node. Use the dropdown at the top of the pane to switch machines. You can also choose **Files** from a machine’s details. If the machine is stopped, open its details and start it before browsing.
 
 Owners can open **Preferences → File access**, select a node and choose **Setup guide**. The same guide is available in **Cluster → Host access** after updating. To browse the LXC running Atlas, opt in explicitly to owner-only read access. Its files can contain secrets. [Review the setup steps](configuration.md#additional-nodes-in-the-same-cluster) first.
 

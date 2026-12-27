@@ -200,8 +200,6 @@ function createTools(helpers) {
     suffix,
   });
   const kind = (g) => (g.type === 'node' ? 'Host' : g.type === 'qemu' ? 'VM' : 'LXC');
-  // Filtering new connections must not change an existing editor or transfer.
-  const fileScope = (g) => !helpers.fileNode?.() || g.node === helpers.fileNode();
   function fileOptions() {
     const showNode = (helpers.nodes?.().length || 0) > 1;
     const groups = [
@@ -212,7 +210,7 @@ function createTools(helpers) {
     return groups
       .map(([type, label]) => {
         const opts = running()
-          .filter((g) => g.type === type && (fileScope(g) || (g.vmid === current?.vmid && g.node === current.node)))
+          .filter((g) => g.type === type)
           .sort((a, b) => a.vmid - b.vmid)
           .map(
             (g) =>
@@ -293,8 +291,7 @@ function createTools(helpers) {
       ${error ? '<p role="alert">' + esc(error) + '</p>' : ''}${details}
       <div>${action}${checkButton()}</div></section>`;
   }
-  // Additional explorers use the same ACLs and connection labels as the
-  // original landing page, without its selected-node filter.
+  // The landing page and Add explorer share the full permitted inventory.
   function connections() {
     return [...running(), ...guests().filter((g) => !g.template && g.status !== 'running')]
       .map((g) => {
@@ -353,7 +350,7 @@ function createTools(helpers) {
       }
     }
     if (gen !== version || !root || current || !ids) return;
-    const options = connections().filter(({ g }) => fileScope(g));
+    const options = connections();
     const markup = options.length
       ? `<section class="card ex-landing"><div class="ex-head"><h2>Choose a connection</h2><small>Select a machine to browse files, or drop files onto its console to upload.</small></div>
       <div class="ex-machines">${options.map(({ g, score, label }) => button('machine', i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 19) + '<span>' + esc(g.name || kind(g)) + '<small>' + (g.type === 'node' ? 'Proxmox VE' : kind(g) + ' ' + esc(g.vmid) + ' · ' + esc(g.node)) + '</small></span><small>' + label + '</small>', 'ex-machine', `data-id="${esc(g.vmid)}" ${score === 2 ? 'disabled' : ''}`)).join('')}</div></section>`
@@ -725,8 +722,7 @@ function createTools(helpers) {
   }
 
   function options() {
-    const scope = helpers.fileNode?.();
-    const opts = `<option value="">${scope ? 'Machines on ' + esc(scope) : 'All machines'}</option>` + fileOptions();
+    const opts = '<option value="">All machines</option>' + fileOptions();
     const select = $('[data-part=fileGuest]');
     if (select._html !== opts) {
       select.innerHTML = opts;

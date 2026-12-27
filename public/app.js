@@ -413,7 +413,6 @@ const desk = createWorkspace(helpers),
       restoringFolder = false;
       syncArrows();
     },
-    fileNode: () => (nodes().length > 1 ? currentNode : ''),
     fileNavChanged: () => {
       if (tools === mainTools) fileNavChanged();
     },
