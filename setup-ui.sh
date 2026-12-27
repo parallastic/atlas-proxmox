@@ -47,8 +47,10 @@ atlas_banner() {
   local section=$1 row n=0 tone
   local -a bands=(223 216 215 209 208 202 166)
   printf '\n'
-  if [[ $atlas_blocks == yes ]] && (( atlas_cols >= 76 && atlas_rows >= 21 )); then
+  if [[ $atlas_blocks == yes ]] && (( atlas_cols >= 58 && atlas_rows >= 21 )); then
+    # Keep the 54-column lettering intact when the 18-column emblem will not fit.
     while IFS= read -r row; do
+      if (( atlas_cols < 76 )); then row=${row:18}; fi
       tone=$atlas_orange
       if [[ $atlas_color == yes && $tone == *'38;5;'* ]]; then
         printf -v tone '\033[38;5;%sm' "${bands[n]}"
@@ -56,27 +58,37 @@ atlas_banner() {
       atlas_text "$tone$row$atlas_reset"
       n=$((n+1))
     done <<'LOGO'
-       ▄▄             ▄███▄    █████████  ██          ▄███▄     ▄██████
-    ▄██████▄         ██▀ ▀██   ▀▀▀███▀▀▀  ██         ██▀ ▀██   ██▀
- ▄███▀    ▀███▄     ██▀   ▀██     ███     ██        ██▀   ▀██  ▀██▄▄
-  ▀██████████▀      █████████     ███     ██        █████████    ▀▀███▄
- ▀█▄ ▀████▀ ▄█▀     ██▀▀▀▀▀██     ███     ██        ██▀▀▀▀▀██        ▀██
-  ▀███▄  ▄███▀      ██     ██     ███     ████████  ██     ██  ███████▀
-     ▀████▀
+       ▄▄            ▄███▄   █████████  ███          ▄███▄      ▄██████▄
+    ▄██████▄        ▄██▀██▄  ▀▀▀███▀▀▀  ███         ▄██▀██▄    ███▀▀▀▀▀▀
+ ▄███▀    ▀███▄     ██▀ ▀██     ███     ███         ██▀ ▀██    ███▄▄▄
+  ▀██████████▀     ▄██   ██▄    ███     ███        ▄██   ██▄    ▀██████▄
+ ▀█▄ ▀████▀ ▄█▀    █████████    ███     ███        █████████       ▀▀███
+  ▀███▄  ▄███▀    ▄██▀   ▀██▄   ███     ███▄▄▄▄▄  ▄██▀   ▀██▄  ▄▄▄▄▄▄███
+     ▀████▀       ███     ███   ███     ████████  ███     ███  ▀██████▀
 LOGO
     if (( atlas_rows >= 24 )); then printf '\n'; fi
+  elif [[ $atlas_blocks == yes ]] && (( atlas_cols >= 42 && atlas_rows >= 19 )); then
+    atlas_text "${atlas_orange} ▄███▄  ██████  ██      ▄███▄   ▄█████$atlas_reset"
+    atlas_text "${atlas_orange}██▀ ▀██   ██    ██     ██▀ ▀██  ██▄▄$atlas_reset"
+    atlas_text "${atlas_orange}███████   ██    ██     ███████   ▀▀▀██$atlas_reset"
+    atlas_text "${atlas_orange}██   ██   ██    █████  ██   ██  █████▀$atlas_reset"
   elif [[ $atlas_blocks == yes ]] && (( atlas_cols >= 32 && atlas_rows >= 18 )); then
-    atlas_text "${atlas_orange}▄█▄  ▀█▀  █    ▄█▄  █▀▀$atlas_reset"
-    atlas_text "${atlas_orange}█▀█   █   █    █▀█  ▀▀█$atlas_reset"
-    atlas_text "${atlas_orange}▀ ▀   ▀   ▀▀▀  ▀ ▀  ▀▀▀$atlas_reset"
+    atlas_text "${atlas_orange} ▄█▄  █████ █     ▄█▄   █▀▀▀$atlas_reset"
+    atlas_text "${atlas_orange}█▄▄▄█   █   █    █▄▄▄█  ▀▀▀█$atlas_reset"
+    atlas_text "${atlas_orange}█   █   █   █▄▄▄ █   █  ▄▄▄█$atlas_reset"
   elif [[ $atlas_tty == yes ]] && (( atlas_cols >= 40 && atlas_rows >= 19 )); then
-    atlas_text "${atlas_orange}  ##    ######  ##      ##    #####${atlas_reset}"
-    atlas_text "${atlas_orange} #  #     ##    ##     #  #   ##${atlas_reset}"
-    atlas_text "${atlas_orange}######    ##    ##    ######   ###${atlas_reset}"
-    atlas_text "${atlas_orange}##  ##    ##    ##    ##  ##     ##${atlas_reset}"
-    atlas_text "${atlas_orange}##  ##    ##    ####  ##  ##  ####${atlas_reset}"
+    atlas_text "${atlas_orange}  ##   ######  ##       ##    #####$atlas_reset"
+    atlas_text "${atlas_orange} #  #    ##    ##      #  #  ##$atlas_reset"
+    atlas_text "${atlas_orange}######   ##    ##     ######  ####$atlas_reset"
+    atlas_text "${atlas_orange}##  ##   ##    ##     ##  ##     ##$atlas_reset"
+    atlas_text "${atlas_orange}##  ##   ##    #####  ##  ## #####$atlas_reset"
   fi
-  atlas_text "${atlas_bold}ATLAS${atlas_reset}  ${atlas_orange}${atlas_version:+v$atlas_version}${atlas_reset}   $section"
+  if (( atlas_cols <= 42 )); then
+    atlas_text "${atlas_bold}ATLAS${atlas_reset}  ${atlas_orange}${atlas_version:+v$atlas_version}${atlas_reset}"
+    atlas_text "$section"
+  else
+    atlas_text "${atlas_bold}ATLAS${atlas_reset}  ${atlas_orange}${atlas_version:+v$atlas_version}${atlas_reset}   $section"
+  fi
   atlas_line
 }
 atlas_step() {
