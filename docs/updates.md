@@ -10,8 +10,6 @@ Click the version beside the Atlas logo or open **Preferences → Update status*
 
 Use a trusted checkout on `main`. Get the full 40-character commit ID from a trusted independent source. Replace `FULL_COMMIT_ID` in each command below. The updater stops if the fetched commit differs. It doesn't check signatures or authenticate ZIPs.
 
-Versions 4.7.0 and 4.7.1 are unsigned. See [Signing Atlas releases](signing.md) to sign future tags and ZIPs or verify them before you update.
-
 ```sh
 bash update.sh --check --expect FULL_COMMIT_ID
 ```

@@ -36,4 +36,4 @@ bash setup.sh
 
 The wizard can create an unprivileged LXC or use an existing one. Keep the original Proxmox address for recovery and [review access settings](docs/access.md) before connecting a reverse proxy.
 
-[Latest release](https://github.com/parallastic/atlas-proxmox/releases/latest) · [Verify a release](docs/signing.md) · [MIT license](LICENSE) · [Icon credits](LICENSE-Lucide.txt)
+[Latest release](https://github.com/parallastic/atlas-proxmox/releases/latest) · [MIT license](LICENSE) · [Icon credits](LICENSE-Lucide.txt)
