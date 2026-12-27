@@ -8,14 +8,13 @@ Press **Ctrl+K** or **⌘K** to find a page, node or machine. Use **Back** and *
 
 With several nodes, **Overview** opens on **All nodes**. Two nodes appear in a comparison table, and larger clusters get one card per node. Switch between the table and cards to suit your screen. CPU is weighted by logical CPU count. Memory, root disk and performance totals use online nodes. A gap in a chart means Atlas lacks a complete sample.
 
-Select a node in the sidebar or page heading to focus on it. **Containers & VMs** keeps that selection. Choose **All nodes** to return to the full list, then click **Node** to sort by host. Host actions such as reboot require a specific node.
+Select a node in the sidebar or page heading to focus on it. Choose **All nodes** to return to the full list, then click **Node** to sort by host. Host actions such as reboot require a specific node.
 
 If the Proxmox web console uses a different address, open **Preferences → Proxmox web URL** and save its HTTPS address, including the port if needed. This changes the sidebar and machine links for your account on this browser. **Reset** restores the server default. Atlas keeps using the configured API for sign-in.
 
 | Page | Where to start |
 | --- | --- |
-| **Overview** | Select CPU, memory, root disk or running machines for details. |
-| **Containers & VMs** | Pin machines you use often. Compare CPU, memory and LXC root disk readings, or open a machine’s charts. CPU trends need two inventory samples. A blank or dash means no reading is available. |
+| **Overview** | Select CPU, memory, root disk or running machines for details. Pin machines you use often. Compare CPU, memory and LXC root disk readings, or open a machine’s charts. CPU trends need two inventory samples. A blank or dash means no reading is available. |
 | **Startup**, **Health & backups**, **Error logs** | Select a node and open an [on-demand report](#check-the-node-and-its-machines). |
 | **Storage** | Find a drive, inspect its volumes or upload installation media and templates. |
 | **Task history** | Search by operation, user, machine or ID. Select a job to read its Proxmox output. Refresh to follow a running job. |
@@ -34,7 +33,7 @@ On a cluster, choose the node beside the page title or in the header. Atlas reme
 
 ![Checking an LXC address against the selected bridge in Atlas](images/create.webp)
 
-With **Create VMs and LXCs** enabled (`ENABLE_MACHINE_CREATE=1`), owners can select **Create VM** or **Create LXC** on **Overview** or **Containers & VMs**.
+With **Create VMs and LXCs** enabled (`ENABLE_MACHINE_CREATE=1`), owners can select **Create VM** or **Create LXC** on **Overview**.
 
 1. Pick the node, an unused cluster ID and a name. Choose a VM installer ISO or an LXC template available on that node. If the list is empty, check **Storage → Files**.
 2. Choose CPU, memory, disk size and storage. For a VM, review the operating system and firmware choices.
@@ -44,6 +43,12 @@ With **Create VMs and LXCs** enabled (`ENABLE_MACHINE_CREATE=1`), owners can sel
 **Known addresses** follows the bridge and VLAN. For a static address, **Try** fills in an unlisted address on the observed subnet. Check your router’s DHCP range, reservations and devices outside Proxmox before using it. Atlas cannot reserve an IP or prove that it is free.
 
 Creating a machine leaves host access lists unchanged. Add its ID to the appropriate host mapping if you need host-backed file access, services or extra shells.
+
+## Delete a machine
+
+Back up the machine and shut it down. On **Overview**, select it and choose **Delete VM** or **Delete LXC**. Check the node, name and ID, type the exact phrase shown (for example `DELETE LXC 101`), then choose **Delete permanently**. Proxmox removes the guest, its managed disks, snapshots, firewall rules and machine-specific permissions. Existing backups and unreferenced volumes remain.
+
+Deletion requires an Atlas owner, **Machine settings**, **Power controls** and Proxmox `VM.Allocate` permission. Atlas blocks running, locked, protected and HA-managed guests, templates and the configured Atlas service containers. Check the message beside the button if deletion is unavailable.
 
 ## Work with several consoles
 
@@ -77,6 +82,10 @@ Switching pages keeps your connections open. A refresh closes panes for machines
 
 ### Clipboard and keyboard
 
+At an empty text terminal prompt, choose **Edit command** to draft a new line. Click to place the cursor or select a word and type to replace it. **Enter** sends the line and **Esc** discards it. Use the terminal directly for passwords. The editor cannot change text already sent to the terminal.
+
+Use the **folder** button to browse the same machine. When the shell reports its current directory or shows a recognized local prompt, Atlas opens that directory. If the directory is unknown or inaccessible, use the usual file browser to navigate. Atlas never types a directory lookup into your console.
+
 Right-click terminal text for **Copy**, **Paste**, **Find** and pane controls. In Firefox, use **Shift+right-click** for the browser menu.
 
 | Action | LXC text terminal | VM or graphical LXC console |
@@ -96,6 +105,8 @@ The graphical **Adaptive** profile uses browser connection information when avai
 ## File explorer
 
 Open **File explorer** from the sidebar and choose the host, a container or a VM. You can also choose **Files** from a machine’s details. If the machine is stopped, open its details and start it before browsing.
+
+Owners can open **Preferences → File access**, select a node and choose **Setup guide**. The same guide is available in **Cluster → Host access** after updating. To browse the LXC running Atlas, opt in explicitly to owner-only read access. Its files can contain secrets. [Review the setup steps](configuration.md#additional-nodes-in-the-same-cluster) first.
 
 If Atlas can see a machine but cannot open files, select it in **File explorer**. For a host or LXC, choose **Set up host access** for the [initial mapping](configuration.md#additional-nodes-in-the-same-cluster), or connect to an already registered host. A mapped LXC must be listed on its current node and have `/usr/lib/openssh/sftp-server` for standard **Via host** access. For a VM, enable **Browse VM** and start the QEMU guest agent, or use a configured direct SFTP login. Your PC does not need an SSH key.
 
@@ -130,11 +141,14 @@ Available connections depend on your administrator’s settings. SFTP and normal
 - **Browse** by clicking a folder name. Use the path segments, folder arrows, **Home** or **File system** to navigate. Over the explorer, use your mouse’s side buttons or **Alt+←** and **Alt+→** for folder history. Back also returns from an editor or rename form. Click the current folder or the blank part of the path bar to select the full path. Copy with **Ctrl+C** or **⌘C**, type a new path and press **Enter**, or press **Esc** to cancel. The copy icon copies the folder path directly. In a Windows VM, open a drive first. Use **Search this folder** to filter names, click column headings to sort, or switch to icon view.
 - **Frequent folders** and **Recent folders** are shortcuts for the current account, machine, connection method and file login. With persistent workspace storage enabled, Atlas saves up to 24 paths and visit counts locally. The paths can remain after sign-out. Use **Clear history** on that connection to remove the saved shortcuts. Avoid shared browser profiles for private paths.
 - **Upload** by opening the destination folder and dropping files into the list or choosing **Upload**. Check the machine and path, then choose **Upload here**. A queue holds up to 64 individual files. Existing names block uploads. **Stop after file** finishes the current file and leaves the rest queued. Check the destination before retrying a failed transfer. Reloading or signing out clears the queue.
+- **Compress** selected files or folders to ZIP, TAR or TAR.GZ. Use the selection toolbar or right-click an item. **Extract** a ZIP, TAR, TAR.GZ or TGZ into a new folder. Originals stay in place. Empty folders are included. Atlas uses the destination account’s permissions and does not restore original ownership or modes.
+- Archive limits are 64 selected items, 1,024 entries including subfolders, 32 levels and 128 MiB. The connection’s own limits also apply. Links, special files, unsafe names and overwriting existing items are blocked. If you cancel during extraction, already created items may remain.
 - **Download** a single file using its arrow, or tick several files and choose **Download ZIP**. Select up to 64 files and 128 MiB total. The connection’s per-file limit still applies.
 - **Delete** permanently removes regular files on writable connections. Choose the bin icon or right-click a file. For a batch, select up to 64 files and choose **Delete**. Check the machine and full paths before confirming. Folders, special entries, read-only targets and the limited **By path** method are excluded. The batch stops if any removal cannot be confirmed. Previous removals stay in effect. There is no trash or undo. Avoid deleting while another process is changing those paths.
 - **Move or copy** by ticking items and choosing **Cut** or **Copy**. Navigate to another folder on the same machine, choose **Paste** and confirm. The list supports **Ctrl+X**, **Ctrl+C** and **Ctrl+V** or their **⌘** equivalents. Drag an item onto a folder or the parent arrow to move it. Choose **Rename or move** and change the final name to rename it. Existing destinations are preserved. Moves across filesystems may fail.
 - **Paste files** from your computer by pressing **Ctrl+V** or **⌘V** with the file list focused. If Atlas already has copied items, choose **Paste files** first and paste into the highlighted area. This also works for screenshots in supported browsers. If your browser supplies only text, use **Upload** or drop the files instead.
 - **Edit** a UTF-8 text file or choose **New file**. The editor shows line numbers, cursor position, line endings and unsaved changes. Press **Ctrl+F** or **⌘F** to find text, **Enter** or **Shift+Enter** to move between matches and **Esc** to close search. **Ctrl+S** or **⌘S** asks you to confirm the save. **Download** keeps a local copy of your current draft. Keep backups of important files and avoid editing the same file in another application.
+- **Reconnect** if a file pane disconnects. SFTP channels close after ten idle minutes. Atlas can reopen an expired channel for safe reads through an active host session. If a copy stops, look for the warning on the affected pane. Reconnect, sign in again if prompted and inspect the destination before retrying. Atlas never repeats an interrupted write automatically.
 - **Disconnect** to return to the machine picker. Save unfinished edits before switching machines. Disconnecting the file browser leaves the Atlas session open. Sign out of Atlas to end automatic host access.
 
 ### Copy files between machines
@@ -164,7 +178,7 @@ Choose **Review changes** to check the old and new values, then **Save changes**
 
 ## Network, firewall and node services
 
-Open **Network → IP addresses** to search by address, machine or bridge. Choose the current node or all nodes. Configured addresses can include stopped machines. Live addresses come from LXC interfaces or the VM guest agent. Select an address to copy it. **Containers & VMs** shows the first known address for each machine. On **Overview**, toggle **IPs** to show them there too.
+Open **Network → IP addresses** to search by address, machine or bridge. Choose the current node or all nodes. Configured addresses can include stopped machines. Live addresses come from LXC interfaces or the VM guest agent. Select an address to copy it. On **Overview**, toggle **IPs** to show the first known address for each machine.
 
 **Network → Interfaces** shows links, addresses, DNS, active bridges and pending changes. Select a machine for its NICs. With changes enabled, edit the bridge, VLAN tag or firewall flag on an adapter. A new isolated bridge is staged without an uplink. Review pending node changes and apply them in Proxmox.
 

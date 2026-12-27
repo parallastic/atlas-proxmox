@@ -203,7 +203,9 @@ export function createExplorers(h) {
         }
         const { source } = drag;
         clear();
-        if (!ready) return h.toast('Open a writable destination folder first.');
+        if (!ready) return h.toast(tools.needsReconnect()
+          ? 'Reconnect the destination explorer before copying files.'
+          : 'Open a writable destination folder first.');
         activate(p);
         tools.dropFiles(source, folder);
       });

@@ -456,7 +456,11 @@ test('errors view combines repeated journal messages and preserves pre-grouped A
   const root = {
     isConnected: true,
     querySelector(selector) {
-      if (!elements.has(selector)) elements.set(selector, { value: selector === 'input' ? '' : 'all' });
+      if (!elements.has(selector)) elements.set(selector, {
+        value: selector === 'input' ? '' : 'all',
+        setAttribute(key, value) { this[key] = value; },
+        removeAttribute(key) { delete this[key]; },
+      });
       return elements.get(selector);
     },
   };
@@ -482,6 +486,16 @@ test('errors view combines repeated journal messages and preserves pre-grouped A
   source.value = 'host';
   source.onchange();
   assert.match(root.querySelector('.hr-summary').innerHTML, /2 errors.*1 warnings.*2 groups/);
+  const copy = root.querySelector('[data-hr="copyAll"]');
+  assert.equal(copy.disabled, false);
+  source.value = 'tasks';
+  source.onchange();
+  assert.equal(copy.disabled, true);
+  assert.match(copy['aria-description'], /No matching log entries/);
+  source.value = 'all';
+  source.onchange();
+  assert.equal(copy.disabled, false);
+  assert.equal(copy['aria-description'], undefined);
 });
 
 test('startup exposes edit versions only for eligible mapped machines on the selected node', async (t) => {

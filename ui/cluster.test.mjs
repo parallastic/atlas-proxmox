@@ -61,6 +61,7 @@ globalThis.fetch = async (path, options = {}) => {
     case '/api/atlas-release': return json({ status: 'disabled' });
     case '/api/resources': return json([...nodes, ...guests.filter(included)]);
     case '/api/tasks': return json([]);
+    case '/api/operations': return json({ membership: [], ha: [], replication: [] });
     case '/api/interfaces': return json({ addresses: [] });
     case '/api/status': return json(guests.find(g => g.vmid === Number(url.searchParams.get('vmid'))) || {});
     case '/api/history':
@@ -132,7 +133,7 @@ function expectScope(node) {
   assert.equal($('#overviewNode').value, node);
   assert.equal($('aside [data-action=allNodes].current') ? '*' : $('aside [data-action=node].current')?.dataset.node, node);
   const count = guests.filter(g => nodes.some(n => n.node === g.node) && (node === '*' || g.node === node)).length;
-  assert.equal($('aside [data-page=guests] small').textContent, String(count));
+  assert.equal($('aside [data-page=overview] small').textContent, String(count));
 }
 function expectPanel() {
   const cards = all('.node-overview [data-node-card]');
@@ -166,67 +167,58 @@ afterEach(async () => {
 });
 after(() => window.close());
 
-test('one node keeps the existing overview and Containers without redundant node controls', async () => {
+test('one Overview inventory with console shortcuts and no duplicate page or node controls', async () => {
   await signIn(1);
   assert.ok($('.metrics'));
-  for (const page of ['overview', 'guests']) {
-    if (page === 'guests') await click('aside [data-page=guests]');
-    assert.equal($('#main').dataset.page, page);
-    assert.equal($('#overviewNode, .node-overview, aside [data-action=allNodes]'), null);
-    expectFleet(101, 103);
-    search('missing');
-    expectFleet();
-    await click('.fleet-table [data-action=clear]');
-    expectFleet(101, 103);
-  }
+  assert.equal($('aside [data-page=guests]'), null);
+  assert.equal(all('#main .fleet-table').length, 1);
+  assert.equal($('#overviewNode, .node-overview, aside [data-action=allNodes]'), null);
+  expectFleet(101, 103);
+  assert.equal(all('.fleet-console').length, 2);
+  search('missing');
+  expectFleet();
+  await click('.fleet-table [data-action=clear]');
+  expectFleet(101, 103);
 });
 
-test('both fleet tables start on All nodes and sort and search across hosts', async () => {
+test('Overview sorts and searches all hosts by node, type, state, ID and IP', async () => {
   await signIn(2);
   expectPanel();
-  for (const page of ['overview', 'guests']) {
-    if (page === 'guests') await click('aside [data-page=guests]');
-    assert.equal($('#main').dataset.page, page);
-    expectScope('*');
-    assert.equal($('#overviewNode option:checked').textContent.trim(), 'All nodes');
-    expectFleet(101, 102, 103, 104);
-    for (const order of ['ascending', 'descending']) {
-      await click(sortNode);
-      const th = $(sortNode).closest('th');
-      assert.equal(th.getAttribute('aria-sort'), order);
-      const values = rows().map(r => r.cells[th.cellIndex].textContent.trim());
-      const sorted = ['alpha', 'alpha', 'zeta', 'zeta'];
-      assert.deepEqual(values, order === 'ascending' ? sorted : sorted.reverse());
-    }
-    search('ALpha');
-    expectFleet(102, 104);
-    await select('#state', 'stopped');
-    expectFleet(104);
-    await select('#kind', 'qemu');
-    expectFleet();
-    await click('.fleet-table [data-action=clear]');
-    expectFleet(101, 102, 103, 104);
-    assert.equal($('#filter').value, '');
-    assert.equal($('#kind').value, 'all');
-    assert.equal($('#state').value, 'all');
-    search('103');
-    expectFleet(103);
-    if (page === 'guests') {
-      search('192.0.2.102');
-      expectFleet(102);
-    }
-    search('');
+  expectScope('*');
+  assert.equal($('#overviewNode option:checked').textContent.trim(), 'All nodes');
+  expectFleet(101, 102, 103, 104);
+  for (const order of ['ascending', 'descending']) {
+    await click(sortNode);
+    const th = $(sortNode).closest('th');
+    assert.equal(th.getAttribute('aria-sort'), order);
+    const values = rows().map(r => r.cells[th.cellIndex].textContent.trim());
+    const sorted = ['alpha', 'alpha', 'zeta', 'zeta'];
+    assert.deepEqual(values, order === 'ascending' ? sorted : sorted.reverse());
   }
+  search('ALpha');
+  expectFleet(102, 104);
+  await select('#state', 'stopped');
+  expectFleet(104);
+  await select('#kind', 'qemu');
+  expectFleet();
+  await click('.fleet-table [data-action=clear]');
+  expectFleet(101, 102, 103, 104);
+  assert.equal($('#filter').value, '');
+  assert.equal($('#kind').value, 'all');
+  assert.equal($('#state').value, 'all');
+  search('103');
+  expectFleet(103);
+  await click('[data-action=toggleIps]');
+  search('192.0.2.102');
+  expectFleet(102);
+  assert.equal($('.fleet-ip button').textContent, '192.0.2.102');
 });
 
-test('node scope follows the user between both pages and can be cleared from either control', async () => {
+test('node scope follows both selectors and Overview history preserves filters', async () => {
   await signIn(2);
   await select('#overviewNode', 'alpha');
   expectScope('alpha');
   expectPanel();
-  expectFleet(102, 104);
-  await click('aside [data-page=guests]');
-  expectScope('alpha');
   expectFleet(102, 104);
   search('zeta');
   expectFleet();
@@ -234,10 +226,16 @@ test('node scope follows the user between both pages and can be cleared from eit
   await click('aside [data-action=node][data-node=zeta]');
   expectScope('zeta');
   expectFleet(101, 103);
-  await click('aside [data-page=overview]');
-  expectPanel();
+  search('mail');
+  const previous = history.state;
+  await click('aside [data-page=consoles]');
+  window.dispatchEvent(new window.PopStateEvent('popstate', { state: previous }));
+  await settle();
+  assert.equal($('#main').dataset.page, 'overview');
   expectScope('zeta');
-  expectFleet(101, 103);
+  assert.equal($('#filter').value, 'mail');
+  expectFleet(101);
+  search('');
   await select('#overviewNode', '*');
   expectScope('*');
   expectFleet(101, 102, 103, 104);
@@ -245,6 +243,42 @@ test('node scope follows the user between both pages and can be cleared from eit
   await click('aside [data-action=allNodes]');
   expectScope('*');
   expectFleet(101, 102, 103, 104);
+});
+
+test('sidebar preferences, search and old shortcuts resolve to the sole Overview inventory', async t => {
+  const key = 'atlas.sidebar.root@pam';
+  localStorage.setItem(key, JSON.stringify(['guests', 'services']));
+  t.after(() => localStorage.removeItem(key));
+  await signIn(2);
+  assert.deepEqual(JSON.parse(localStorage.getItem(key)), ['services']);
+  assert.ok($('aside [data-page=overview]'));
+  await click('aside [data-action=settings]');
+  await click('#overlay [data-action=pages]');
+  assert.equal($('[data-visibility=guests]'), null);
+  assert.equal($('[data-visibility=overview]').checked, true);
+  await click('#overlay [data-action=close]');
+  await click('aside [data-page=consoles]');
+  await click('header [data-action=search]');
+  $('#find').value = 'containers';
+  $('#find').dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal($('.results [data-page=guests]'), null);
+  await click('.results [data-page=overview][data-inventory]');
+  assert.equal($('#main').dataset.page, 'overview');
+  expectFleet(101, 102, 103, 104);
+  await click('aside [data-page=cluster]');
+  assert.equal($('[data-jump=guests]'), null);
+  await click('[data-jump=overview][data-origin=alpha]');
+  expectScope('alpha');
+  expectFleet(102, 104);
+  await click('aside [data-page=consoles]');
+  const old = document.createElement('button');
+  Object.assign(old.dataset, { action: 'page', page: 'guests' });
+  document.body.append(old);
+  old.click();
+  old.remove();
+  await settle();
+  assert.equal($('#main').dataset.page, 'overview');
+  expectFleet(102, 104);
 });
 
 test('three nodes use the comparison grid and keep offline inventory separate from online machines', async () => {
@@ -257,7 +291,7 @@ test('three nodes use the comparison grid and keep offline inventory separate fr
   expectScope('gamma');
   expectPanel();
   expectFleet(105);
-  await click('aside [data-page=guests]');
+  await click('[data-node-machines=gamma]');
   expectFleet(105);
   await select('#overviewNode', '*');
   expectScope('*');
@@ -288,9 +322,21 @@ test('comparison controls reorder live readings, leave missing metrics last, and
   expectScope('*');
   expectFleet(101, 102, 103, 104, 105);
   await click('[data-node-machines=zeta]');
-  assert.equal($('#main').dataset.page, 'guests');
+  assert.equal($('#main').dataset.page, 'overview');
   expectScope('zeta');
   expectFleet(101, 103);
+});
+
+test('Preferences opens file access setup for the selected node without changing the active scope', async () => {
+  await signIn(2);
+  await click('aside [data-action=settings]');
+  assert.equal(all('#fileSetupNode option').length, 2);
+  await select('#fileSetupNode', 'alpha');
+  await click('#fileSetup button[type=submit]');
+  assert.match($('#modalTitle').textContent, /Manage file access · alpha/);
+  assert.equal($('.op-command code').textContent, 'bash setup.sh --host-access');
+  await click('#overlay [data-action=close]');
+  expectScope('*');
 });
 
 test('Proxmox link preference validates origins, preserves machine routes and resets to the server URL', async () => {
@@ -357,7 +403,7 @@ for (const count of [1, 2, 3]) {
 
 test('page help works with hover, Escape, focus and click, including explorer and consoles', async () => {
   await signIn(2);
-  for (const [page, phrase] of [['overview', /node health/], ['guests', /virtual machines/], ['consoles', /terminals/]]) {
+  for (const [page, phrase] of [['overview', /node health.*virtual machines/], ['consoles', /terminals/]]) {
     if (page !== 'overview') await click('aside [data-page='+page+']');
     const trigger = $('[data-page-help='+page+']');
     trigger.dispatchEvent(new Event('pointerover', {bubbles:true}));

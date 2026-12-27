@@ -1,4 +1,4 @@
-import { pageHelp, installPageHelp } from './page-help.js';
+import { pageHelp, installPageHelp, disabledAttrs, setDisabled } from './page-help.js';
 import { createNodeOverview } from './overview-nodes.js';
 import { summarize, clusterHistory } from './cluster.js';
 import { savePosition, restorePosition, cancelRestore } from './viewport.js';
@@ -7,7 +7,7 @@ import { trackActivity } from './activity.js';
 import { createReleaseNotice } from './release.js';
 import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo } from './access.js';
 import { showDiskGrowth } from './disk-growth.js';
-import { canRecover, showRecovery } from './recovery.js';
+import { recoveryRestriction, showRecovery } from './recovery.js';
 import { showOperations, showMetric, showCapacity, connectHost, showNodeSetup } from './operations.js';
 import { showHostAccess } from './host-access.js';
 import { showFilePermissions } from './file-permissions.js';
@@ -89,7 +89,6 @@ const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${can
   : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
-  guests: ['Boxes', 'Containers & VMs'],
   consoles: ['SquareTerminal', 'Consoles'],
   files: ['FolderOpen', 'File explorer'],
   services: ['Activity', 'Services'],
@@ -209,7 +208,9 @@ const displayName = (g) => g.name || `${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vm
 const nodes = () => resources.filter((r) => r.type === 'node');
 // Scope is a display preference. Keep currentNode a real target for host operations.
 let allNodes = true;
-const canCombine = (view) => ['overview', 'guests', 'tasks'].includes(view);
+// Older shortcuts target the former standalone inventory.
+const canonicalPage = key => key === 'guests' ? 'overview' : key;
+const canCombine = view => view === 'overview' || view === 'tasks';
 const combined = () => allNodes && canCombine(page) && nodes().length > 1;
 const viewNode = () => combined() ? '*' : currentNode;
 const scoped = () => resources.filter((r) => r.node === currentNode);
@@ -259,7 +260,7 @@ const helpers = {
     desk.add({ vmid: id });
   },
   connectNode: (name, ready) => connectHost(name, helpers, ready),
-  setupNode: name => showNodeSetup(name, helpers),
+  setupNode: (name, vmid) => showNodeSetup(name, helpers, vmid),
   isNodeConnected: async (node) => !!(await request('/api/host-session', { node })).connected,
   infrastructureFocus: () => trail[position]?.infrastructureFocus,
   setInfrastructureFocus: (focus) => {
@@ -332,6 +333,7 @@ const helpers = {
   showGuest,
   openMachine,
   canMachine,
+  machineRestriction,
   powerOptions,
   machinePowerButton,
   login,
@@ -354,7 +356,7 @@ const helpers = {
 const nodeOverview = createNodeOverview({
   i, esc, bytes, uptime, stateBadge,
   focus: name => selectScope(name || '*'),
-  machines: node => go('guests', { node }),
+  machines: node => go('overview', { node, inventory: true }),
   storage: node => go('storage', { node }),
 });
 const desk = createWorkspace(helpers),
@@ -566,7 +568,8 @@ function syncArrows() {
   for (const b of document.querySelectorAll('.navhistory button')) {
     const back = b.dataset.action === 'back';
     const folders = filesVisible() && !overlay.open && tools.canNavigateFiles(back ? -1 : 1);
-    b.disabled = !folders && (back ? position === 0 : position >= trail.length - 1);
+    const end = !folders && (back ? position === 0 : position >= trail.length - 1);
+    setDisabled(b, end && (back ? 'There is no earlier view in this session.' : 'There is no later view in this session.'));
     b.title = folders ? (back ? 'Previous folder' : 'Next folder') : back ? 'Back' : 'Forward';
   }
 }
@@ -606,7 +609,7 @@ function moveHistory(direction) {
 }
 function restore(index) {
   if (!user || !trail[index]) return;
-  if (trail[index].page === page || trail[index].guest || overlay.open) {
+  if (canonicalPage(trail[index].page) === page || trail[index].guest || overlay.open) {
     stopPageSwitch();
     return applyHistory(index);
   }
@@ -623,7 +626,7 @@ function applyHistory(index) {
   const scopeChange = entry.all !== allNodes;
   allNodes = entry.all;
   if (changed || scopeChange) changeNode(changed ? entry.node : currentNode);
-  page = entry.page;
+  page = canonicalPage(entry.page);
   filters = { ...entry.filters };
   $('.layout')?.classList.remove('open');
   detailVersion++;
@@ -708,8 +711,9 @@ function selectScope(value) {
     go(page, { node: value, all: false });
   }
 }
-function go(next, options = {}) {
-  const { node = currentNode, tile = null, expanded = false, scope,
+function go(destination, options = {}) {
+  const next = canonicalPage(destination);
+  const { node = currentNode, tile = null, expanded = false, scope, inventory = destination !== next,
     all = options.node && canCombine(next) ? false : allNodes } = options;
   dismissContext();
   remember(next, { node, tile, expanded, all });
@@ -724,6 +728,11 @@ function go(next, options = {}) {
   restorePosition($('#main'));
   if (next === 'consoles' && !tile) desk.grid();
   refreshOnEntry(switched);
+  if (inventory && next === 'overview') {
+    const table = $('#main .fleet');
+    table?.querySelector('h2')?.focus({ preventScroll: true });
+    table?.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  }
 }
 function consoleFor(g) {
   const matches = desk.list().filter((t) => t.machineId === g.vmid && t.type === g.type && t.node === g.node);
@@ -747,7 +756,8 @@ function consoleNavigation() {
   panels.reconcile(tiles);
   return {
     tiles, dock: dock.current(), expanded: consoleGroup,
-    disabled: desk.slots() >= 12 || !config.consoleEnabled,
+    restriction: !config.consoleEnabled ? 'Consoles are turned off in Atlas.'
+      : desk.slots() >= 12 ? 'All 12 console slots are in use. Close one to open another.' : '',
   };
 }
 function consoleChanged() {
@@ -764,6 +774,9 @@ if (accounts)
 async function request(path, body, expected = user) {
   const account = user;
   const binary = body instanceof Blob;
+  const fileChannel = path.startsWith('/api/sftp/') || path.startsWith('/api/file-chunk/');
+  const interrupted = (status) => Object.assign(
+    Error('File connection interrupted. Check the folder before retrying.'), { status, code: 'SFTP_INTERRUPTED' });
   const res = await fetch(path, {
     method: body ? 'POST' : 'GET',
     body: binary ? body : body ? JSON.stringify(body) : undefined,
@@ -786,13 +799,20 @@ async function request(path, body, expected = user) {
     signal: AbortSignal.timeout(
       binary ? 100000 : path.startsWith('/api/vmfiles/') ? 95000 : path.startsWith('/api/sftp/') ? 75000 : 35000,
     ),
+  }).catch(error => {
+    if (account !== user) throw Error('Your session changed.');
+    if (fileChannel && ['TimeoutError', 'TypeError', 'AbortError'].includes(error.name)) throw interrupted(0);
+    throw error;
   });
   const data = await res.json().catch(() => null);
   if (account !== user) throw Error('Your session changed.');
   if (res.status === 401 && user) login(data?.error || 'Your session expired. Sign in again.');
+  // A proxy timeout or a truncated success response can hide an already completed write.
+  if (fileChannel && !data && (res.ok || [408, 502, 503, 504].includes(res.status))) throw interrupted(res.status);
   if (!res.ok || !data)
     throw Object.assign(Error(data?.error || 'Couldn’t load this page. Refresh and try again.'), {
       status: res.status,
+      code: data?.code,
     });
   if (path === '/api/addresses' && Array.isArray(data.rows) && canReport()) rememberAddresses(data, body.node);
   if (path === '/api/login' || path === '/api/logout') accounts?.postMessage('changed');
@@ -821,6 +841,7 @@ function login(error = '', two = false) {
   webOverride = '';
   // Forget all capabilities and target names before rendering a new form.
   ipIndex.clear();
+  deletions.clear();
   overviewIps=false;
   ipPending.clear();
   config = { fileSessionEnabled: !!config.fileSessionEnabled, protectedIds: [] };
@@ -950,6 +971,8 @@ function start(username, fresh = false) {
   releases.start();
   const hidden = read(sidebarKey(), []);
   hiddenPages = new Set(Array.isArray(hidden) ? hidden : []);
+  // Hiding the old duplicate should never also hide Overview.
+  if (hiddenPages.delete('guests')) save(sidebarKey(), [...hiddenPages]);
   beginHistory();
   pinned = config.persistWorkspace === false ? [] : read(pinKey(), []);
   if (!Array.isArray(pinned)) pinned = [];
@@ -992,7 +1015,7 @@ function shell() {
   }
   document.title = pages[page][1] + ' · Atlas';
 }
-const periodicPage = () => ['overview', 'guests', 'tasks'].includes(page);
+const periodicPage = () => page === 'overview' || page === 'tasks';
 const refreshLabel = () =>
   periodicPage() && interval ? (interval === 1 ? 'Live · 1s' : interval + 's') : 'Manual';
 function applyRefreshRate(rate) {
@@ -1256,8 +1279,8 @@ async function provisionComplete(node, vmid, action) {
   if (action === 'refresh') return refresh();
   if (action === 'tasks') return go('tasks', { node });
   const account = user;
-  go('guests', { node });
-  const stillHere = () => user === account && page === 'guests' && currentNode === node && !overlay.open;
+  go('overview', { node, inventory: true });
+  const stillHere = () => user === account && page === 'overview' && currentNode === node && !combined() && !overlay.open;
   // Cluster inventory can trail the successful task by a few seconds.
   for (let attempt = 0; attempt < 4; attempt++) {
     if (!stillHere()) return;
@@ -1302,18 +1325,19 @@ function featureHelp(key) {
     <p>Restarting Atlas disconnects open consoles. Proxmox permissions and machine protections still apply.</p>`);
 }
 function createActions() {
-  if (!canReport()) return '';
+  if (!canReport()) return '<div class="create-actions"><small class="access-note">' + i('LockKeyhole', 13) +
+    'Creating machines and rebooting nodes require an Atlas owner.</small></div>';
   const all = combined();
   const reboot = config.powerEnabled && config.nodeRestartEnabled;
   const creation = config.machineCreateEnabled;
   const lock = (label, feature, cls = 'thin') => btn('featureHelp', i('LockKeyhole', 14) + label, cls,
     `data-feature="${feature}" title="Disabled on this installation. Show setup instructions"`);
-  const restart = page !== 'overview' ? '' : !reboot
+  const restart = !reboot
     ? lock('Reboot node', 'restart', 'thin overview-reboot')
     : btn('restartOverview', i('RotateCw', 15) + '<span>Reboot node</span>', 'thin overview-reboot',
         all ? 'title="Choose a node to reboot…" aria-haspopup="dialog"'
-          : `data-node="${esc(currentNode)}" title="Reboot ${esc(currentNode)}…" ${canNode(currentNode) ? '' : 'disabled'}`);
-  const attrs = canCreate(creationNode()) ? '' : 'disabled title="Choose an online node"';
+          : `data-node="${esc(currentNode)}" title="Reboot ${esc(currentNode)}…" ${disabledAttrs(!canNode(currentNode) && 'This node must be online before you can reboot it.', esc)}`);
+  const attrs = disabledAttrs(!canCreate(creationNode()) && 'Choose an online node to create a machine.', esc);
   return `<div class="create-actions">
     ${creation ? btn('createMachine', i('Monitor', 16) + 'Create VM', 'primary', `data-type="qemu" ${attrs}`) : lock('Create VM', 'create')}
     ${creation ? btn('createMachine', i('Box', 16) + 'Create LXC', 'thin', `data-type="lxc" ${attrs}`) : lock('Create LXC', 'create')}
@@ -1383,7 +1407,7 @@ function render(keepReport = false) {
     search = ['filter', 'taskSearch'].includes(f?.id) ? '#' + f.id : null,
     pos = f?.selectionStart;
   const n = nodes().find((r) => r.node === currentNode);
-  const inventory = page === 'overview' || page === 'guests';
+  const inventory = page === 'overview';
   const globalView = page === 'users' || page === 'cluster';
   const offline = n?.status === 'offline' && ['storage', 'services', 'system', 'network', 'firewall', 'health', 'startup', 'updates'].includes(page);
   $('#main').innerHTML = `<div class="title${inventory ? ' inventory-title' : ''}"><div>
@@ -1391,7 +1415,7 @@ function render(keepReport = false) {
     <div class="sub">${combined() ? clusterStatus() : globalView ? (page === 'users' ? 'Cluster-wide accounts and permissions' : 'All nodes in this cluster') : n ? `${stateBadge(n.status)}${n.status === 'online' ? `<span>·</span>Uptime ${uptime(n.uptime)}` : ''}` : esc(currentNode)}</div></div>
     <div class="page-tools"><div class="sync"><time>${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}</time>
     ${btn('settings', i('SlidersHorizontal', 15) + refreshLabel(), 'thin', 'aria-label="Refresh preferences"')}</div>${inventory ? createActions() : ''}</div></div>
-    ${offline ? `<div class="card empty">${i('Server', 22)}<span>${esc(currentNode)} is offline. Select an online node or refresh to check again.</span>${btn('refresh', 'Refresh', 'thin')}</div>` : page === 'overview' ? `${n ? metrics(n) : ''}${nodeOverview.render(resources, combined() ? '' : currentNode)}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && pageAllowed(page) ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
+    ${offline ? `<div class="card empty">${i('Server', 22)}<span>${esc(currentNode)} is offline. Select an online node or refresh to check again.</span>${btn('refresh', 'Refresh', 'thin')}</div>` : page === 'overview' ? `${n ? metrics(n) : ''}${nodeOverview.render(resources, combined() ? '' : currentNode)}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && pageAllowed(page) ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
   if (page === 'overview') nodeOverview.update(main, resources, combined() ? '' : currentNode);
   if (f?.id === 'overviewNode') $('#overviewNode')?.focus({ preventScroll: true });
   if (offline) return;
@@ -1571,6 +1595,8 @@ document.addEventListener('pointerout', (e) => {
 });
 const names = {
   push_file: 'File transfer',
+  qmdestroy: 'Delete VM',
+  vzdestroy: 'Delete LXC',
   qmrollback: 'Restore snapshot',
   vzrollback: 'Restore snapshot',
   vzdump: 'Backup',
@@ -1677,7 +1703,7 @@ function select(id, label, opts, value) {
 const ipIndex=new Map(), ipPending=new Map();
 let overviewIps=false;
 function showFleetIps() {
-  return canReport() && (page === 'guests' || (page === 'overview' && overviewIps));
+  return canReport() && page === 'overview' && overviewIps;
 }
 function knownAddresses(g) {
   return ipIndex.get(g.node)?.machines.get(g.type + ':' + g.vmid) || [];
@@ -1827,7 +1853,7 @@ function guestTable() {
     )}</th>`;
   };
   const list = listed();
-  return `<section class="card guests fleet"><div class="panelhead"><h2>Containers &amp; VMs <span class="total">${list.length}</span></h2><div class="controls">${page==='overview'&&canReport()?btn('toggleIps',i('Network',15)+' IPs','thin ip-toggle',`aria-pressed="${overviewIps}" title="Show machine IPs"`):''}<label class="filter">${i('Search', 16)}<input id="filter" aria-label="${hint}" value="${esc(filters.search)}" placeholder="${hint}…" type="search"></label>
+  return `<section class="card guests fleet"><div class="panelhead"><h2 tabindex="-1">Containers &amp; VMs <span class="total">${list.length}</span></h2><div class="controls">${canReport()?btn('toggleIps',i('Network',15)+' IPs','thin ip-toggle',`aria-pressed="${overviewIps}" title="Show machine IPs"`):''}<label class="filter">${i('Search', 16)}<input id="filter" aria-label="${hint}" value="${esc(filters.search)}" placeholder="${hint}…" type="search"></label>
   ${select('kind', 'All types', { qemu: 'VMs', lxc: 'Containers' }, filters.kind)}${select('state', 'All states', { running: 'Running', stopped: 'Stopped', pinned: 'Pinned' }, filters.state)}</div></div>
   <div class="scroll"><table class="fleet-table${cluster ? ' fleet-cluster' : ''}" aria-label="Containers and VMs on ${combined() ? 'all nodes' : esc(currentNode)}"><thead><tr>${sort('name', 'Machine')}${sort('vmid', 'ID')}${cluster ? sort('node', 'Node') : ''}${sort('status', 'State')}${sort('cpu', 'CPU')}${sort('mem', 'Memory')}${sort('disk', 'Root disk')}${sort('uptime', 'Uptime')}<th scope="col">Actions</th></tr></thead>
   <tbody>${rows(list)}</tbody></table></div></section>`;
@@ -1948,11 +1974,14 @@ function search() {
   const f = $('#find');
   f.oninput = () => {
     const q = f.value.trim().toLowerCase();
+    const inventory = q.length >= 2 && ['containers & vms', 'virtual machines', 'lxcs'].some(label => label.includes(q));
     const shortcuts = Object.entries(pages)
-      .filter(([key, [, title]]) => pageAllowed(key) && title.toLowerCase().includes(q))
-      .map(([key, [ico, title]]) =>
-        btn('page', i(ico) + '<span>' + title + '</span><small>Page</small>', '', 'data-page="' + key + '"'),
-      )
+      .filter(([key, [, title]]) => pageAllowed(key) && (title.toLowerCase().includes(q) || (inventory && key === 'overview')))
+      .map(([key, [ico, title]]) => {
+        const machines = inventory && key === 'overview';
+        return btn('page', i(ico) + '<span>' + title + '</span><small>' + (machines ? 'Machine list' : 'Page') + '</small>',
+          '', 'data-page="' + key + '"' + (machines ? ' data-inventory' : ''));
+      })
       .join('');
     const servers = nodes()
       .filter((n) => n.node.toLowerCase().includes(q))
@@ -2024,6 +2053,7 @@ function settings() {
     [0, 'Never'],
   ]);
   const idleValue = helpers.idleMinutes?.() ?? 60;
+  const fileNodes = canReport() ? nodes() : [];
   const named = canHost() && user !== 'root@pam';
   const access = named
     ? `<div class="setting">Host access<span>${isOwner(helpers) ? 'Atlas owner' : canUseSudo(helpers) ? 'Operator' : 'Linux login'} · ${esc(user)}</span></div>
@@ -2049,6 +2079,13 @@ function settings() {
     <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
     <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
     ${user === 'root@pam' && config.hostPolicyEnabled ? `<div class="setting">Host access${btn('hostAccess', 'Manage accounts', 'thin')}</div>` : access}
+    ${fileNodes.length ? `<form class="setting" id="fileSetup">
+      <label for="fileSetupNode">File access</label>
+      <div class="select"><select id="fileSetupNode" aria-label="File access node">
+        ${fileNodes.map(({ node }) => `<option value="${esc(node)}"${node === currentNode ? ' selected' : ''}>${esc(node)}</option>`).join('')}
+      </select>${i('ChevronDown', 14)}</div>
+      <button type="submit" class="thin">Setup guide</button>
+    </form>` : ''}
     ${canReport() ? [['create', 'Create VMs and LXCs', config.machineCreateEnabled],
         ['power', 'Power controls', config.powerEnabled], ['restart', 'Node reboot', config.nodeRestartEnabled],
         ['firewall', 'Firewall changes', config.firewallAdminEnabled]].map(([key, label, enabled]) =>
@@ -2060,6 +2097,11 @@ function settings() {
     <p>Press Ctrl+K or ⌘K to find a page, node, container or VM.</p>
     ${canReport() ? `<div class="setting">Atlas v${atlasVersion}${btn('atlasRelease', 'Update status' + i('ChevronRight', 14), 'thin')}</div>` : `<p class="version">Atlas ${atlasVersion}</p>`}`,
   );
+  const fileSetup = overlay.querySelector('#fileSetup');
+  if (fileSetup) fileSetup.onsubmit = e => {
+    e.preventDefault();
+    showNodeSetup(fileSetup.elements.fileSetupNode.value, helpers);
+  };
   const web = overlay.querySelector('#webLink');
   const field = web.elements.web;
   const feedback = web.querySelector('#webFeedback');
@@ -2175,12 +2217,13 @@ function powerState(g) {
 }
 function powerBlock(g) {
   if (!user || !g || !['qemu', 'lxc'].includes(g.type)) return 'Machine unavailable';
+  if (deletions.get(g.vmid)?.submitted) return 'Deletion is in progress.';
   if (!config.powerEnabled) return 'Power controls disabled in Atlas';
   if (g.template) return 'Templates do not have power controls';
-  if (config.protectedIds.includes(+g.vmid)) return 'Protected machine';
-  if (config.consoleBlockedIds?.includes(+g.vmid)) return 'Machine access restricted';
+  if (config.protectedIds.includes(+g.vmid)) return 'Atlas protects this machine from power changes.';
+  if (config.consoleBlockedIds?.includes(+g.vmid)) return 'Atlas restricts access to this machine for this sign-in.';
   if (g.lock && g.lock !== 'suspended') return 'Proxmox lock · ' + g.lock;
-  if (nodes().find(n => n.node === g.node)?.status !== 'online') return 'Host unavailable';
+  if (nodes().find(n => n.node === g.node)?.status !== 'online') return 'Power actions require an online host.';
   if (overlay.open && detailGuest?.vmid === g.vmid) {
     if ($('#detail[data-detached]')) return 'Status changed · reopen details';
     const waiting = $('#detail [data-controls]')?.dataset.unverified;
@@ -2216,40 +2259,54 @@ function powerOptions(id) {
     key, symbol, label, reason: powerReason(g, key, blocked), danger: key === 'reset' || key === 'stop',
   }));
 }
-function canMachine(id, action) {
+// A single decision governs both the available action and its explanation.
+function machineRestriction(id, action) {
   const g = guestsById(id);
-  if (!g || !user) return false;
-  if (Object.hasOwn(actions, action)) return !powerReason(g, action);
-  if (config.consoleBlockedIds?.includes(Number(g.vmid)) && !['details', 'pin'].includes(action))
-    return false;
-  if (['snapshot', 'backup', 'restore'].includes(action)) return canRecover(g, action, helpers);
-  if (action === 'checkUpdates' || action === 'folderSizes')
-    return canUseSudo(helpers) && g.type === 'lxc' && !g.template && g.status === 'running';
-  if (action === 'grow')
-    return (
-      !g.template &&
-      !config.protectedIds.includes(+g.vmid) &&
-      canReport() &&
-      config.growEnabled &&
-      config.machineSettingsEnabled
-    );
-  if (action === 'details' || action === 'pin') return true;
-  if (action === 'errors') return !g.template && canReadErrors(helpers, g);
-  if (g.template) return false;
-  if (['network', 'firewall'].includes(action)) return canReport();
-  if (action === 'ports')
-    return g.type === 'lxc' && g.status === 'running' && canReport() && canUseSudo(helpers)
-      && config.configuredNodes?.includes(g.node);
-  if (action === 'services') return g.type === 'lxc' && canUseSudo(helpers);
-  if (action === 'edit') return !g.template && config.machineSettingsEnabled && canReport();
-  return (
-    !g.template &&
-    g.status === 'running' &&
-    (action === 'files' || (action === 'console' && config.consoleEnabled))
-  );
+  if (!g || !user) return 'Machine unavailable. Refresh the inventory.';
+  if (Object.hasOwn(actions, action)) return powerReason(g, action);
+  if (action === 'details' || action === 'pin') return '';
+  if (deletions.get(g.vmid)?.submitted) return 'Deletion is in progress.';
+  if (config.consoleBlockedIds?.includes(Number(g.vmid)))
+    return 'Atlas restricts access to this machine for this sign-in.';
+  if (g.template) return 'This action requires a VM or container. This item is a template.';
+  if (['snapshot', 'backup', 'restore'].includes(action)) return recoveryRestriction(g, action, helpers);
+  const owner = 'This action requires an Atlas owner.';
+  const running = 'This tool requires a running machine.';
+  if (action === 'grow') {
+    if (config.protectedIds.includes(+g.vmid)) return 'Atlas protects this machine from disk changes.';
+    if (!canReport()) return owner;
+    if (!config.growEnabled) return 'Disk growth is turned off in Atlas.';
+  }
+  if (action === 'edit' || action === 'grow') {
+    if (!canReport()) return owner;
+    return config.machineSettingsEnabled ? '' : 'Machine settings are turned off in Atlas.';
+  }
+  if (action === 'network' || action === 'firewall') return canReport() ? '' : owner;
+  if (action === 'errors') {
+    if (canReadErrors(helpers, g)) return '';
+    if (g.type !== 'lxc') return owner;
+  }
+  if (['services', 'ports', 'folderSizes', 'checkUpdates', 'errors'].includes(action)) {
+    if (g.type !== 'lxc') return 'This tool works only with Linux containers.';
+    if (action === 'ports' && !canReport()) return owner;
+    if (!canHost()) return 'This tool needs a Linux account with Atlas host access.';
+    if (!canUseSudo(helpers)) return 'This tool needs sudo access in Atlas for this account.';
+    if (action === 'services') return '';
+    if (g.status !== 'running') return running;
+    if (action === 'ports' && !config.configuredNodes?.includes(g.node))
+      return 'Set up host access for ' + g.node + ' in Cluster to see listening ports.';
+    return '';
+  }
+  if (action === 'console' && !config.consoleEnabled) return 'Consoles are turned off in Atlas.';
+  if (action === 'console' || action === 'files') return g.status === 'running' ? '' : running;
+  return 'Unknown machine action.';
+}
+function canMachine(id, action) {
+  return !machineRestriction(id, action);
 }
 async function openMachine(id, action, consoleId) {
-  if (!canMachine(id, action)) return;
+  const reason = machineRestriction(id, action);
+  if (reason) return toast(reason);
   const g = guestsById(id);
   if (consoleId != null && (action === 'errors' || action === 'files')) {
     const tile = consoleFor({ ...g, consoleId });
@@ -2258,7 +2315,7 @@ async function openMachine(id, action, consoleId) {
     if (page !== 'consoles') go('consoles', { node: g.node, tile: tile.vmid });
     desk.jump(tile.vmid);
     const scoped = { ...g, consoleId: tile.vmid };
-    return action === 'files' ? helpers.openFiles(scoped) : helpers.openErrors(scoped);
+    return action === 'files' ? helpers.openFiles(scoped, undefined, { directory: desk.consoleDirectory?.(tile.vmid) }) : helpers.openErrors(scoped);
   }
   if (['snapshot', 'backup', 'restore'].includes(action)) {
     detailVersion++;
@@ -2307,7 +2364,7 @@ async function openMachine(id, action, consoleId) {
     go('consoles', { node: g.node, tile: desk.primaryId(g.vmid) ?? g.vmid });
     desk.add(g);
   } else if (page === 'consoles' && consoleFor(g))
-    await helpers.openFiles({ ...g, consoleId: consoleFor(g).vmid });
+    await helpers.openFiles({ ...g, consoleId: consoleFor(g).vmid }, undefined, { directory: desk.consoleDirectory?.(consoleFor(g).vmid) });
   else {
     go('files', { node: g.node });
     await mainTools.pick(g);
@@ -2343,8 +2400,9 @@ function restartNode(name) {
     send = confirmBox.querySelector('.restart-confirm'),
     cancel = confirmBox.querySelector('[data-action=cancel]');
   input.oninput = () => {
-    send.disabled = input.value !== phrase;
+    setDisabled(send, input.value !== phrase && 'Type the exact confirmation shown above to restart this node.');
   };
+  input.oninput();
   send.onclick = async () => {
     if (!canNode(name) || account !== user || pending || input.value !== phrase || !confirmBox.open) return;
     pending = input.disabled = send.disabled = cancel.disabled = true;
@@ -2446,10 +2504,12 @@ async function refreshDetail() {
     if (account !== config || detailGuest !== g || !panel.isConnected || !overlay.open || document.hidden) return;
     const d = rows.find((r) => r.node === g.node && r.type === g.type && r.vmid === g.vmid);
     if (!d || d.status !== g.status || d.template || (d.lock && d.lock !== g.lock) ||
+        d.name !== g.name || (deletionGuard(d) && !deletionGuard(g)) ||
         (d.qmpstatus && powerState(d) !== powerState(g))) {
       panel.setAttribute('data-detached', '');
       panel.querySelector('.reading-source').textContent = 'Status changed · reopen details';
       panel.querySelector('[data-controls]').innerHTML = powerControls(g, 'Status changed · reopen details');
+      updateDeletion(g, panel);
       return;
     }
     updateDetail(d);
@@ -2542,6 +2602,122 @@ function powerControls(g, notice = powerBlock(g)) {
   return `<div class="power" role="group" aria-label="Power controls">${buttons.join('')}</div>` +
     (notice ? `<small role="status">${i('ShieldCheck', 14)}${esc(notice)}</small>` : '');
 }
+const deletions = new Map();
+function deletionGuard(g) {
+  const active = value => value && value !== '0';
+  if (config.atlasServiceIds?.includes(+g.vmid)) return 'This container runs Atlas.';
+  if (config.protectedIds.includes(+g.vmid) || active(g.protection)) return 'This machine is protected.';
+  if (g.hastate || active(g.ha?.managed) || g.ha?.state) return 'High availability manages this machine in Proxmox.';
+  if (g.lock) return 'Proxmox has locked this machine.';
+  return '';
+}
+function deletionBlock(g) {
+  if (!canReport()) return 'Only an Atlas owner can delete machines.';
+  if (g.template) return 'Templates cannot be deleted here.';
+  const guard = deletionGuard(g);
+  if (guard) return guard;
+  if (!config.powerEnabled || !config.machineSettingsEnabled) return 'Enable Power controls and Machine settings in Atlas.';
+  const blocked = powerBlock(g);
+  if (blocked) return blocked;
+  return g.status === 'stopped' && (!g.qmpstatus || g.qmpstatus === 'stopped')
+    ? '' : 'Shut down this machine before deleting it.';
+}
+function updateDeletion(g, panel, error = '') {
+  const box = panel.querySelector('.machine-delete');
+  if (!box) return;
+  const reason = deletions.get(g.vmid)?.stage || deletionBlock(g);
+  setDisabled(box.querySelector('button'), reason);
+  box.querySelector('small').textContent = error || reason || 'Permanently removes this machine and its managed disks.';
+  box.classList.toggle('failed', !!error);
+}
+async function deleteMachine(g, panel) {
+  if (pending || deletions.has(g.vmid) || confirmBox.open || deletionBlock(g)) return;
+  const account = config, owner = user, { node, type, vmid } = g;
+  const kind = type === 'qemu' ? 'VM' : 'LXC';
+  const name = g.name;
+  const action = { stage: 'Checking Proxmox permissions and configuration…' };
+  const signedIn = () => user === owner && config === account;
+  const current = () => signedIn() && overlay.open && panel.isConnected && detailGuest === g;
+  const matches = () => {
+    const row = guestsById(vmid);
+    return current() && row?.node === node && row.type === type && row.name === name &&
+      !deletionBlock(g) && !deletionBlock(row);
+  };
+  if (!matches()) return;
+  deletions.set(vmid, action);
+  updateDeletion(g, panel);
+  let error = '';
+  try {
+    const preview = await request('/api/machine/delete-preview', { node, type, vmid });
+    if (!current()) return;
+    const phrase = `DELETE ${kind} ${vmid}`;
+    if (!matches() || preview.node !== node || preview.type !== type || preview.vmid !== vmid ||
+        typeof preview.name !== 'string' || !preview.name || (name && preview.name !== name) ||
+        typeof preview.digest !== 'string' || !/^[a-f0-9]{40}$/i.test(preview.digest) ||
+        preview.confirmation !== phrase)
+      throw Error('Machine details changed. Refresh the inventory before deleting.');
+    const form = document.createElement('form');
+    form.innerHTML = `<label class="restart-label">Type <strong>${esc(phrase)}</strong> to confirm
+      <input required autocomplete="off" autocapitalize="off" spellcheck="false"></label>`;
+    const input = form.querySelector('input');
+    input.pattern = phrase;
+    const confirm = ask(
+      `${preview.name} · ${kind} ${vmid} · ${node}\n\n` +
+      'Proxmox will permanently delete this machine, its managed disks, snapshots, firewall rules and machine-specific permissions. ' +
+      'Existing backups and unreferenced volumes are kept. This cannot be undone.',
+      { title: `Delete ${kind} ${vmid}?`, confirmLabel: 'Delete permanently', danger: true, form },
+    );
+    const accept = form.closest('dialog')?.querySelector('.primary');
+    if (accept) {
+      input.oninput = () => setDisabled(accept, input.value !== phrase && 'Type the exact confirmation shown above.');
+      input.oninput();
+      input.focus();
+    }
+    if (!(await confirm) || input.value !== phrase || !current()) return;
+    if (!matches() || pending || confirmBox.open)
+      throw Error('Status changed. Reopen machine details before deleting.');
+    action.stage = 'Submitting deletion…';
+    action.submitted = true;
+    panel.querySelector('[data-controls]').innerHTML = powerControls(g);
+    updateDeletion(g, panel);
+    const { upid } = await request('/api/machine/delete', {
+      node, type, vmid, name: preview.name, digest: preview.digest, confirmation: input.value,
+    });
+    if (!signedIn()) return;
+    const fields = typeof upid === 'string' ? upid.split(':') : [];
+    if (fields[0] !== 'UPID' || fields[1] !== node || fields[5] !== (type === 'qemu' ? 'qmdestroy' : 'vzdestroy') ||
+        fields[6] !== String(vmid))
+      throw Error('Proxmox did not confirm the deletion task.');
+    action.stage = 'Deletion in progress. You can follow it in Task history.';
+    if (current()) updateDeletion(g, panel);
+    for (let i = 0; i < 20; i++) {
+      if (i) await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!signedIn()) return;
+      const task = await request('/api/machine/delete-status', { node, upid });
+      if (!signedIn()) return;
+      if (task.status === 'running') continue;
+      if (task.status !== 'stopped' || task.exitstatus !== 'OK') throw Error('Deletion did not complete successfully.');
+      if (detailGuest?.vmid === vmid && $('#detail')) overlay.close();
+      if (pinned.includes(vmid)) {
+        pinned = pinned.filter(id => id !== vmid);
+        if (config.persistWorkspace !== false) save(pinKey(), pinned);
+      }
+      toast(`Deleted ${kind} ${vmid} on ${node}.`);
+      if (!overlay.open) await refresh();
+      return;
+    }
+    throw Error('The deletion task is still running.');
+  } catch (e) {
+    error = e.message + (action.submitted && !/task history/i.test(e.message) ? ' Check Task history before trying again.' : '');
+    if (signedIn() && !current()) toast(error);
+  } finally {
+    if (deletions.get(vmid) === action) deletions.delete(vmid);
+    if (signedIn() && overlay.open && detailGuest?.vmid === vmid && $('#detail')) {
+      if (action.submitted) $('#detail [data-controls]').innerHTML = powerControls(detailGuest);
+      updateDeletion(detailGuest, $('#detail'), current() ? error : '');
+    }
+  }
+}
 async function showGuest(g, restored = false) {
   if (!g) return;
   if (!restored) remember(page, { guest: Number(g.vmid), tile: trail[position]?.tile || null });
@@ -2559,11 +2735,16 @@ async function showGuest(g, restored = false) {
   syncArrows();
   const panel = $('#detail'),
     network = canReport() && !g.template;
-  const quick = (permission, action, icon, label, cls = 'thin') =>
-    canMachine(g.vmid, permission) ? btn(action, i(icon, 16) + label, cls) : '';
+  // Locked tools stay focusable for touch and keyboard help. They carry no
+  // action attributes, so no delegated handler can launch the restricted tool.
+  const quick = (permission, action, icon, label, cls = 'thin', attrs = '') => {
+    const reason = machineRestriction(g.vmid, permission);
+    return reason
+      ? `<button type="button" class="thin locked-tool" aria-disabled="true" aria-description="${esc(reason)}">${i('LockKeyhole', 14)}${label}</button>`
+      : btn(action, i(icon, 16) + label, cls, attrs);
+  };
   const tabs = [['summary', 'Overview'], ...(network ? [['links', 'Network']] : []), ['disks', 'Recovery']];
   const actionsForRecovery = ['snapshot', 'backup', 'restore', 'grow']
-    .filter((k) => canMachine(g.vmid, k))
     .map((k) => {
       const [icon, title] = {
         snapshot: ['Layers', 'Take snapshot'],
@@ -2571,7 +2752,7 @@ async function showGuest(g, restored = false) {
         restore: ['History', 'Restore snapshot'],
         grow: ['HardDrive', 'Grow disk'],
       }[k];
-      return btn('recover', i(icon, 16) + title, 'thin', `data-id="${g.vmid}" data-kind="${k}"`);
+      return quick(k, 'recover', icon, title, 'thin', `data-id="${g.vmid}" data-kind="${k}"`);
     })
     .join('');
   panel.innerHTML = `<div class="machine-power">
@@ -2610,7 +2791,11 @@ async function showGuest(g, restored = false) {
       .split(/[;, ]/)
       .filter(Boolean)
       .map((t) => `<span>${esc(t)}</span>`)
-      .join('')}</div><small class="reading-source">${readingSource(g)}</small></div>`;
+      .join('')}</div><small class="reading-source">${readingSource(g)}</small></div>
+    <div class="machine-delete"><small role="status">Checking status…</small>
+      <button type="button" class="restart-confirm" disabled>${i('Trash2', 15)}Delete ${g.type === 'qemu' ? 'VM' : 'LXC'}</button>
+    </div>`;
+  panel.querySelector('.machine-delete button').onclick = () => deleteMachine(g, panel);
   if (network) showAddresses($('#networkAccess'), g, helpers);
   const current = () => panel.isConnected && overlay.open && detailGuest === g;
   const status = request('/api/status?' + new URLSearchParams(target(g)))
@@ -2621,11 +2806,13 @@ async function showGuest(g, restored = false) {
       if (s.lock) g.lock = s.lock;
       if (s.qmpstatus) g.qmpstatus = s.qmpstatus;
       if (s.template) g.template = s.template;
+      for (const key of ['ha', 'hastate', 'protection']) if (s[key]) g[key] = s[key];
       overlay.querySelector('.sub .status').outerHTML = stateBadge(powerState(g));
       const controls = panel.querySelector('[data-controls]');
       if (s.status) delete controls.dataset.unverified;
       else controls.dataset.unverified = 'Cannot verify machine status';
       controls.innerHTML = powerControls(g);
+      updateDeletion(g, panel);
       updateDetail(d);
       reveal(controls);
     })
@@ -2634,6 +2821,7 @@ async function showGuest(g, restored = false) {
       const controls = panel.querySelector('[data-controls]');
       controls.dataset.unverified = 'Cannot verify machine status';
       controls.innerHTML = powerControls(g, e.message || controls.dataset.unverified);
+      updateDeletion(g, panel);
     });
   const h = await series(g, period).then(
     (data) => ({ data }),
@@ -2954,18 +3142,18 @@ document.addEventListener('click', async (e) => {
       if (overlay.open) overlay.close();
       go('overview', { node: d.node });
       break;
-    case 'page':
-      if (!pageAllowed(d.page)) return;
+    case 'page': {
+      const next = canonicalPage(d.page);
+      if (!pageAllowed(next)) return;
       if (overlay.open) overlay.close();
-      if (d.page === 'errors') logScope = null;
-      if (d.page === page) {
+      if (next === 'errors') logScope = null;
+      const visit = () => go(next, { inventory: next !== d.page || b.hasAttribute('data-inventory') });
+      if (next === page) {
         stopPageSwitch();
-        go(d.page);
-      } else {
-        const next = d.page;
-        switchPage($('.workspace'), () => go(next));
-      }
+        visit();
+      } else switchPage($('.workspace'), visit);
       break;
+    }
     case 'console': {
       const g = detailGuest;
       overlay.close();
@@ -3160,6 +3348,7 @@ installContext({
   },
   openMachine,
   canMachine,
+  machineRestriction,
   powerOptions,
   canNode,
   restartNode,

@@ -119,10 +119,6 @@
 /* Tables and activity feeds shrink first. Very short or narrow windows use
    the main scroll region so wrapped controls can never bury the first row. */
 @media screen and (min-width: 981px) and (min-height: 620px) {
-  #main[data-page='guests'] > .oo-body {
-    grid-template-rows: minmax(0, 1fr);
-    min-height: 19rem;
-  }
   #main .om-root {
     display: flex;
     flex-direction: column;
@@ -139,7 +135,6 @@
   }
 
   #main > :is(.log, #services, #users, #operations, #report-startup, #report-errors),
-  #main[data-page='guests'] > .guests,
   #main :is(.sv-board, .mg-accounts, .mg-list, .ix, .ix-main, .ix-addresses):not([hidden]),
   #main > :is(#report-startup, #report-errors) > .hr-section {
     display: flex;
@@ -149,8 +144,7 @@
     min-width: 0;
   }
   #main :is(.sv-board, .mg-accounts, .hr-plan, .log, .ix-main, .ix-addresses),
-  #main > #report-errors > .hr-section,
-  #main[data-page='guests'] > .guests {
+  #main > #report-errors > .hr-section {
     overflow: auto;
     scrollbar-width: thin;
   }
@@ -158,7 +152,6 @@
     flex: none;
   }
   #main :is(#taskRows, .sv-list, .mg-people),
-  #main[data-page='guests'] .guests > .scroll,
   #main > :is(#report-startup, #report-errors) :is(.hr-list, .hr-events) {
     flex: 0 1 auto;
     min-height: min(9rem, 20dvh);

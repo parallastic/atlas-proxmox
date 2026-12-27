@@ -31,7 +31,7 @@ const actions = {
 export async function ask(message, options = {}) {
   if (question) return false;
   const dialog = document.createElement('dialog');
-  if (!dialog.showModal) return !!globalThis.confirm?.(message);
+  if (!dialog.showModal) return !options.form && !!globalThis.confirm?.(message);
   menu?.();
   const verb = Object.keys(actions).find((v) => message.startsWith(v + ' '));
   const label = options.confirmLabel || actions[verb] || 'Continue';
@@ -53,6 +53,13 @@ export async function ask(message, options = {}) {
     content.append(p);
   }
   const [close, cancel, accept] = dialog.querySelectorAll('button');
+  if (options.form) {
+    content.after(options.form);
+    options.form.onsubmit = event => {
+      event.preventDefault();
+      accept.click();
+    };
+  }
   cancel.textContent = options.cancelLabel || 'Cancel';
   accept.textContent = label;
   document.body.append(dialog);
@@ -65,7 +72,9 @@ export async function ask(message, options = {}) {
     };
     question = finish;
     cancel.onclick = close.onclick = dialog.onclose = () => finish(false);
-    accept.onclick = () => finish(true);
+    accept.onclick = () => {
+      if (!options.form || options.form.reportValidity()) finish(true);
+    };
     dialog.onclick = (e) => {
       if (outside(dialog, e)) finish(false);
     };
@@ -130,6 +139,8 @@ function labelOf(select) {
 function openMenu(select, initial = '', key = '') {
   if (question || menu || select.matches(':disabled')) return;
   const machine = select.dataset.part === 'fileGuest' || select.id === 'fileGuest';
+  const pane = machine ? select.closest('.xf-pane') : null;
+  const grid = pane?.closest('.xf-grid');
   const search = machine || select.options.length >= 8;
   const dialog = document.createElement('dialog');
   dialog.className = 'atlas-menu';
@@ -162,17 +173,35 @@ function openMenu(select, initial = '', key = '') {
     const height = vp?.height || window.innerHeight;
     const x = vp?.offsetLeft || 0,
       y = vp?.offsetTop || 0;
-    const w = Math.min(width - 20, Math.max(box.width + 2, machine ? 330 : search ? 252 : 176));
-    const above = box.top - y - 17,
-      below = y + height - box.bottom - 17;
+    // A top-layer dialog escapes the pane's clipping and scroll container.
+    // Keep it inside the visible pane even as the grid splits or reflows.
+    let start = x + 10,
+      end = x + width - 10,
+      top = y + 10,
+      bottom = y + height - 10;
+    for (const area of [grid, pane]) {
+      const rect = area?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) continue;
+      start = Math.max(start, rect.left + 5);
+      end = Math.min(end, rect.right - 5);
+      top = Math.max(top, rect.top + 5);
+      bottom = Math.min(bottom, rect.bottom - 5);
+    }
+    if (pane && box.width && (end <= start || bottom <= top ||
+        box.right < start || box.left > end || box.bottom < top || box.top > bottom))
+      return close();
+    const ideal = Math.max(box.width + 2, machine ? 330 : search ? 252 : 176);
+    const w = Math.min(end - start, pane ? 520 : Infinity, ideal);
+    const above = box.top - top - 7,
+      below = bottom - box.bottom - 7;
     const up = below < Math.min(330, select.options.length * 38 + 18 + (search ? 48 : 0)) && above > below;
     const room = up ? above : below;
     const overlap = room < 165;
-    const left = box.left - 1 + w <= x + width - 10 ? box.left - 1 : box.right - w + 1;
+    const left = pane || box.left - 1 + w <= end ? box.left - 1 : box.right - w + 1;
     dialog.style.width = w + 'px';
-    dialog.style.left = Math.max(x + 10, Math.min(left, x + width - w - 10)) + 'px';
-    dialog.style.maxHeight = Math.min(430, overlap ? height - 20 : room) + 'px';
-    dialog.style.top = (overlap ? y + 10 : up ? box.top - dialog.offsetHeight - 7 : box.bottom + 7) + 'px';
+    dialog.style.left = Math.max(start, Math.min(left, end - w)) + 'px';
+    dialog.style.maxHeight = Math.min(430, overlap ? bottom - top : room) + 'px';
+    dialog.style.top = (overlap ? top : up ? box.top - dialog.offsetHeight - 7 : box.bottom + 7) + 'px';
     reveal();
   }
   function reveal() {
@@ -223,7 +252,7 @@ function openMenu(select, initial = '', key = '') {
       row.setAttribute('aria-selected', String(option.selected));
       row.dataset.index = option.index;
       row.title = name;
-      const parts = machine && name.match(/^(.*) · (LXC \d+|VM \d+|Host)$/);
+      const parts = machine && name.match(/^(.*?) · (LXC \d+|VM \d+|Host)( · [\w.-]+)?$/);
       const symbol = !parts
         ? 'Boxes'
         : parts[2] === 'Host'
@@ -232,7 +261,7 @@ function openMenu(select, initial = '', key = '') {
             ? 'Monitor'
             : 'Box';
       row.innerHTML = `${machine ? icon(symbol, 16) : ''}<span></span>${parts ? '<small></small>' : ''}${icon('Check', 16)}`;
-      row.querySelector('span').textContent = parts ? parts[1] : name;
+      row.querySelector('span').textContent = parts ? parts[1] + (parts[3] || '') : name;
       if (parts) row.querySelector('small').textContent = parts[2];
       (parent || list).append(row);
       if (option.disabled || g?.disabled) row.setAttribute('aria-disabled', 'true');
@@ -255,6 +284,7 @@ function openMenu(select, initial = '', key = '') {
     if (menu !== close) return;
     menu = null;
     observer.disconnect();
+    resize?.disconnect();
     hooks.abort();
     select.removeAttribute('aria-expanded');
     select.removeAttribute('aria-controls');
@@ -333,6 +363,7 @@ function openMenu(select, initial = '', key = '') {
     input.value = initial;
     input.oninput = render;
   }
+  const resize = pane && window.ResizeObserver ? new window.ResizeObserver(position) : null;
   menu = close;
   select.focus({ preventScroll: true });
   select.setAttribute('aria-expanded', 'true');
@@ -344,6 +375,7 @@ function openMenu(select, initial = '', key = '') {
   document.body.append(dialog);
   dialog.showModal();
   render();
+  if (menu !== close) return;
   if (!input && initial) typeAhead();
   if (key) jump(key);
   focus.focus({ preventScroll: true });
@@ -354,6 +386,15 @@ function openMenu(select, initial = '', key = '') {
     attributeFilter: ['disabled', 'selected', 'hidden', 'label'],
   });
   listen(owner, 'close', close);
+  if (pane) {
+    for (const element of [select, pane, grid]) {
+      if (!element) continue;
+      resize?.observe(element);
+      listen(element, 'scroll', position);
+    }
+    for (const animation of pane.getAnimations?.() || [])
+      animation.finished.then(() => { if (menu === close) position(); }, () => {});
+  }
   listen(window, 'resize', position);
   listen(window.visualViewport, 'resize', position);
   listen(window.visualViewport, 'scroll', position);

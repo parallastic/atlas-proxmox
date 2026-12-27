@@ -101,6 +101,8 @@ prereqs() {
   command -v curl >/dev/null || missing+=(curl)
   command -v xz >/dev/null || missing+=(xz-utils)
   command -v openssl >/dev/null || missing+=(openssl)
+  /usr/bin/python3 -ISB -c 'import http.client, ipaddress, tempfile' 2>/dev/null || missing+=(python3)
+  [[ -x /usr/lib/openssh/sftp-server ]] || missing+=(openssh-sftp-server)
   (( ${#missing[@]} )) || return 0
   status "Installing missing packages    ${missing[*]}"
   # First boot may still be obtaining DHCP and DNS.
@@ -199,7 +201,7 @@ if [[ -n ${cfg[PVE_CA_FILE]:-} ]]; then
     openssl x509 -in "$stage/ca" -checkend 0 -noout >/dev/null &&
     openssl x509 -in "$stage/ca" -noout -ext basicConstraints | grep -q 'CA:TRUE' || fail 'Provide one valid public Proxmox CA certificate.'
 fi
-install -d -m 0755 "$release" "$release/bin" "$release/public" "$release/src"
+install -d -m 0755 "$release" "$release/bin" "$release/public" "$release/src" "$release/scripts"
 download() { curl -q -fsS --proto '=https' --retry 3 --retry-all-errors --connect-timeout 12 --max-time 180 -o "$2" "https://nodejs.org/dist/$1"; }
 if [[ $(node -v 2>/dev/null || :) == v24.* ]] && npm --version >/dev/null 2>&1; then
   status 'Using the existing Node.js 24 installation.'
@@ -233,7 +235,8 @@ if [[ $mode != --update ]]; then
   ' "$bind" "$port" || fail 'The selected port is in use or the address is unavailable.'
 fi
 status 'Installing pinned Atlas dependencies…'
-for file in server.mjs src/*.mjs package.json package-lock.json LICENSE LICENSE-Lucide.txt public/*.{js,css,html,svg}; do
+for file in setup.sh scripts/setup-{proxmox,ui}.sh scripts/setup-host.py .env.example \
+  server.mjs src/*.mjs package.json package-lock.json LICENSE LICENSE-Lucide.txt public/*.{js,css,html,svg}; do
   regular "$file" || fail "Invalid runtime file $file."
   install -m 0644 -- "$file" "$release/$file"
 done
@@ -327,6 +330,14 @@ for attempt in {1..20}; do
       rotate_backup || echo 'Older release retained. Check /opt/atlas/releases for local changes.' >&2
     fi
     echo "Atlas is running at http://$bind:$port"
+    echo 'Optional file access and automatic sign-in'
+    if [[ ${ATLAS_INSTALL_CT:-} =~ ^[1-9][0-9]{2,8}$ ]]; then
+      echo 'In this Proxmox shell after setup finishes, run'
+      echo "  bash setup.sh --host-access $ATLAS_INSTALL_CT"
+    else
+      echo 'Inside this Atlas container, run'
+      echo '  bash /opt/atlas/current/setup.sh --host-access'
+    fi
     exit 0
   fi
   sleep 1

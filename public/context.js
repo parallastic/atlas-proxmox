@@ -179,6 +179,8 @@ function commands(target, helpers) {
       if (group) {
         heading = list.querySelector('[data-part=exSelection] strong')?.textContent;
         add('Download ZIP', 'Download', file('take'));
+        add('Compress selected…', 'Archive', file('compress'));
+        add('Extract…', 'FolderOpen', file('extract'));
         add('Cut selected', 'Scissors', file('cut'));
         add('Copy selected', 'Copy', file('duplicate'));
         add(
@@ -191,6 +193,9 @@ function commands(target, helpers) {
       } else {
         add(row.hasAttribute('data-folder') ? 'Open folder' : 'Open file', 'FolderOpen', control('open'));
         add('Download', 'Download', control('get'));
+        const archive = mode => control('open').dispatchEvent(new window.CustomEvent('atlas-archive', { bubbles: true, detail: mode }));
+        add('Compress…', 'Archive', control('open'), () => archive('compress'));
+        if (row.hasAttribute('data-extract')) add('Extract…', 'FolderOpen', control('open'), () => archive('extract'));
         add('Copy to…', 'Copy', control('copy'));
         add('Copy to another machine', 'Copy', control('transfer'));
         add('Rename or move…', 'FolderInput', control('move'));
@@ -224,6 +229,8 @@ function commands(target, helpers) {
     const button = (name) => tile.querySelector('[data-desk="' + name + '"]');
     const another = button('new-shell') || button('add-terminal');
     const clipboard = () => {
+      const edit = button('edit-command');
+      if (edit && !edit.hidden) add(edit.getAttribute('aria-expanded') === 'true' ? 'Discard command' : 'Edit command', 'SquareTerminal', edit);
       add('Copy', 'Copy', button('copy'));
       add(terminal ? 'Paste' : 'Paste…', 'ClipboardPaste', button('paste'));
       add('Find in terminal', 'Search', button('find'));
@@ -305,7 +312,6 @@ function commands(target, helpers) {
       const links = helpers.canReport?.()
         ? {
             overview: 'Overview',
-            guests: 'Containers & VMs',
             storage: 'Storage',
             startup: 'Startup',
             network: 'Network',
@@ -316,7 +322,6 @@ function commands(target, helpers) {
           }
         : {
             overview: 'Overview',
-            guests: 'Containers & VMs',
             storage: 'Storage',
             ...(helpers.canHost?.() ? { updates: 'Updates' } : {}),
             ...(helpers.canInspectContainers?.() ? { errors: 'Container errors' } : {}),

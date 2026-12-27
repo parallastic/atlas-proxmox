@@ -19,6 +19,8 @@ function view() {
       if (!elements.has(selector))
         elements.set(selector, {
           value: selector === 'input' ? '' : 'all',
+          setAttribute(key, value) { this[key] = value; },
+          removeAttribute(key) { delete this[key]; },
           classList: { toggle() {}, remove() {} },
         });
       return elements.get(selector);

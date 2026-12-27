@@ -133,7 +133,9 @@ export function createManagement({
         ' of ' +
         rows.length +
         ' visible accounts' +
-        (rows.some((u) => u.editable) ? '' : ' · Profiles read only');
+        (rows.some((u) => u.editable) ? '' : !enabled('profileEnabled')
+          ? ' · Profile editing is turned off in Atlas.'
+          : ' · Profiles are read only. Open a profile to see why.');
       list.querySelector('.mg-people').innerHTML =
         visible
           .map(
@@ -549,7 +551,11 @@ export function createManagement({
       on(overlay, 'password', () => leaveProfile(accountForm));
     };
     if (!enabled('profileEnabled') || !u.editable || (u.userid === 'root@pam' && user() !== 'root@pam')) {
-      modal(esc(u.userid), actions + meta([...identity, ...entries.map(([k, label]) => [label, u[k] || '—'])]));
+      const reason = !enabled('profileEnabled') ? 'Profile editing is turned off in Atlas.'
+        : u.userid === 'root@pam' && user() !== 'root@pam' ? 'Only root@pam can edit this profile.'
+        : 'Atlas could not confirm the Proxmox User.Modify permission on /access/groups.';
+      modal(esc(u.userid), actions + '<p class="mg-account-note">' + reason + '</p>' +
+        meta([...identity, ...entries.map(([k, label]) => [label, u[k] || '—'])]));
       bind();
       return;
     }

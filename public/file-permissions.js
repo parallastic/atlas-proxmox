@@ -70,8 +70,11 @@ export async function showFilePermissions(h, onChange, back) {
       .map((row, index) => {
         const name = names.get(identity(row)) || 'Container';
         const who = name + ' · ' + identity(row);
+        const reason = h.config().atlasServiceIds?.includes(row.vmid)
+          ? 'Protected because it runs Atlas'
+          : 'The Python reader cannot write';
         const control = row.locked
-          ? `<span class="fp-locked">${i('LockKeyhole', 15)}Read only<small>Host reader cannot write</small></span>`
+          ? `<span class="fp-locked">${i('LockKeyhole', 15)}Read only<small>${reason}</small></span>`
           : `<div class="select"><select aria-label="File access for ${esc(who)}" data-index="${index}">
            ${['default', 'read', 'write'].map((mode) => `<option value="${mode}"${mode === row.mode ? ' selected' : ''}>${policy(row, mode)}</option>`).join('')}
            </select>${i('ChevronDown', 15)}</div>`;

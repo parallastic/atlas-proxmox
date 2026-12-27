@@ -70,23 +70,27 @@ def run():
     if action!="list":
         fail(403)
     entries=[]
+    incomplete=False
     with os.scandir(folder) as listing:
         for index,item in enumerate(listing):
             if index>=4096:
                 fail(413)
             name=item.name
             if not component(name) or prefix+"/"+name in blocked:
+                incomplete=True
                 continue
             try:
                 info=item.stat(follow_symlinks=False)
             except OSError:
+                incomplete=True
                 continue
             if info.st_dev!=device or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                incomplete=True
                 continue
             entries.append({"name":name,"type":"dir" if stat.S_ISDIR(info.st_mode) else "file",
                             "size":info.st_size,"mtime":int(info.st_mtime),
                             "mode":info.st_mode,"uid":info.st_uid,"gid":info.st_gid})
-    return {"entries":entries}
+    return {"entries":entries,"incomplete":incomplete}
 
 try:
     print(json.dumps(run(),separators=(",",":")))
@@ -173,5 +177,7 @@ export async function readProtected(client, target, action, path, { check, Probl
       bad();
     return { name: row.name, type: row.type, size: row.size, mtime: row.mtime, ...fileAttributes(row) };
   });
-  return { cwd: path, entries };
+  // Older installed helpers silently filtered some entries. Browsing remains
+  // available but recursive archives require a confirmed complete listing.
+  return { cwd: path, entries, ...(reply.incomplete === false ? {} : { incomplete: true }) };
 }

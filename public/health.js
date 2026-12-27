@@ -1,3 +1,4 @@
+import { disabledAttrs, setDisabled } from './page-help.js';
 import { mountUpdates } from './updates-ui.js';
 import { reveal } from './motion.js';
 import { isOwner, canReadErrors, hasHostAccess, hostName, canUseSudo } from './access.js';
@@ -157,26 +158,28 @@ function startupView(root, h, data, reload, active) {
     node = h.currentNode();
   const items = data.machines.map((g) => {
     const boot = g.boot;
-    const fixed = !boot
-      ? 'Unavailable'
+    const [fixed, reason] = !boot
+      ? ['Unavailable', 'Atlas could not load startup settings for this machine. Refresh to retry.']
       : boot.ha
-        ? 'HA managed'
+        ? ['HA managed', 'Proxmox High Availability manages startup for this machine.']
         : !boot.parsed
-          ? 'Custom settings'
+          ? ['Custom settings', 'Edit this custom startup configuration in Proxmox.']
           : config().protectedIds?.includes(+g.vmid)
-            ? 'Protected'
+            ? ['Protected', 'Atlas protects this machine from startup changes.']
             : boot.locked
-              ? 'Locked'
-              : !h.canMachine(g.vmid, 'edit') || !boot.digest
-                ? 'Read only'
-                : '';
+              ? ['Locked', 'Proxmox has locked the machine. Refresh after the operation finishes.']
+              : !boot.digest
+                ? ['Read only', 'Proxmox did not supply the revision needed to save safely. Refresh to retry.']
+                : !h.canMachine(g.vmid, 'edit')
+                  ? ['Read only', h.machineRestriction(g.vmid, 'edit')]
+                  : [];
     const saved = {
       onboot: !!boot?.on,
       startupOrder: boot?.parsed?.startupOrder ?? null,
       startupDelay: boot?.parsed?.startupDelay ?? null,
       shutdownTimeout: boot?.parsed?.shutdownTimeout ?? null,
     };
-    return { g, fixed, saved, draft: { ...saved } };
+    return { g, fixed, reason, saved, draft: { ...saved } };
   });
   const keyOf = ({ g, draft }) =>
     !g.boot
@@ -311,7 +314,7 @@ function startupView(root, h, data, reload, active) {
       list.querySelector(`[data-vmid="${focus}"] [data-boot="${key}"]`)?.focus({ preventScroll: false });
   }
   function row(r) {
-    const { g, draft: d, fixed } = r;
+    const { g, draft: d, fixed, reason } = r;
     const control = (key, label, html, extra = '') =>
       `<button type="button" class="ib" data-boot="${key}" title="${label}" aria-label="${label} · ${esc(name(g))}" ${extra}>${html}</button>`;
     const field = (key) =>
@@ -323,8 +326,8 @@ function startupView(root, h, data, reload, active) {
       'draggable="true"',
     );
     const controls =
-      control('earlier', 'Earlier priority', i('ArrowUp', 14), d.startupOrder === 0 ? 'disabled' : '') +
-      control('later', 'Later priority', i('ArrowDown', 14), d.startupOrder == null ? 'disabled' : '');
+      control('earlier', 'Earlier priority', i('ArrowUp', 14), disabledAttrs(d.startupOrder === 0 && 'Priority 0 starts first.', esc)) +
+      control('later', 'Later priority', i('ArrowDown', 14), disabledAttrs(d.startupOrder == null && 'An empty priority already starts last.', esc));
     const toggle = control(
       'toggle',
       d.onboot ? 'Disable automatic startup' : 'Enable automatic startup',
@@ -333,7 +336,7 @@ function startupView(root, h, data, reload, active) {
     );
     return `<div class="hr-row${changed(r).length ? ' hr-dirty' : ''}" data-vmid="${g.vmid}">
       <div class="hr-identity">${fixed ? i('LockKeyhole', 15) : grip}${machineName(g, h)}${!fixed && d.onboot ? controls : ''}</div>
-      <span data-label="At boot">${fixed ? `<span class="hr-readonly">${g.boot ? (d.onboot ? 'Auto' : 'Manual') : '—'}<small>${fixed}</small></span>` : toggle}</span>
+      <span data-label="At boot">${fixed ? `<span class="hr-readonly" tabindex="0" data-limit aria-description="${esc(reason)}">${g.boot ? (d.onboot ? 'Auto' : 'Manual') : '—'}<small>${fixed}</small></span>` : toggle}</span>
       ${field('startupOrder')}${field('startupDelay')}${field('shutdownTimeout')}
       ${changed(r).length ? control('undo', 'Undo pending changes', i('RotateCw', 14) + 'Undo') : h.canMachine(g.vmid, 'edit') ? action('edit', i('SlidersHorizontal', 14) + 'Edit', 'data-id="' + g.vmid + '" aria-label="Edit ' + esc(name(g)) + '"') : '<span></span>'}
     </div>`;
@@ -1064,7 +1067,7 @@ function errorsView(root, h, data, scope, reload, docked = false) {
       (text || [severityFilter, source, ageFilter].some((field) => field.value !== 'all')
         ? action('clearLogFilters', 'Clear filters')
         : '');
-    $('[data-hr="copyAll"]').disabled = !filtered.length;
+    setDisabled($('[data-hr="copyAll"]'), !filtered.length && 'No matching log entries to copy.');
     list.innerHTML =
       filtered
         .map(
@@ -1192,7 +1195,7 @@ export function showSpace(g, h) {
     if (!active()) return;
     clearTimeout(wake);
     const parent = path.split('/').slice(0, -1).join('/') || '/';
-    const bar = `<div class="hr-path">${action('up', i('ArrowUp', 15), 'title="Parent folder" aria-label="Parent folder" ' + (path === '/' ? 'disabled' : ''))}<code>${esc(path)}</code>${action('copy', i('Copy', 15), 'title="Copy path" aria-label="Copy path"')}</div>`;
+    const bar = `<div class="hr-path">${action('up', i('ArrowUp', 15), 'title="Parent folder" aria-label="Parent folder" ' + (disabledAttrs(path === '/' && 'This is the root folder.', esc)))}<code>${esc(path)}</code>${action('copy', i('Copy', 15), 'title="Copy path" aria-label="Copy path"')}</div>`;
     const key = (root.key = Symbol());
     const current = () => active() && root.key === key;
     root.innerHTML = bar + '<div data-progress></div><div data-results></div>';

@@ -115,7 +115,7 @@ test(`LXC ${operation} stages the nested installer and complete runtime without 
   const modules = readdirSync(new URL('src/', root)).filter((name) => name.endsWith('.mjs'));
   const assets = readdirSync(new URL('public/', root)).filter((name) => /\.(?:js|css|html|svg)$/.test(name));
   for (const name of ['setup.sh', 'scripts/setup-ui.sh', 'scripts/setup-proxmox.sh', 'scripts/setup-native.sh',
-    'scripts/setup-connection.sh', 'scripts/setup-check.mjs', 'server.mjs', 'package.json', 'package-lock.json',
+    'scripts/setup-connection.sh', 'scripts/setup-check.mjs', 'scripts/setup-host.py', 'server.mjs', 'package.json', 'package-lock.json',
     ...assets.map((name) => 'public/' + name), ...modules.map((name) => 'src/' + name)]) assert.ok(files.has(name), name);
   for (const name of ['.env', 'targets.json', 'ca.pem', 'setup-native.sh', ...modules])
     assert.ok(!files.has(name), name);
@@ -235,4 +235,63 @@ test('installer prefers loopback, registers the service container and rejects ma
  assert.match(read('.env'),/^ATLAS_SERVICE_IDS=120$/m);
  assert.match(read('.env'),/^ATLAS_BIND_IP=127\.0\.0\.1$/m);
  assert.match(read('.env'),/^ATLAS_LOCAL_PROXY=0$/m);
+});
+
+test('PVE file setup reads the local public fingerprint and uses a trusted helper in the selected LXC', () => {
+  const root = new URL('../', import.meta.url);
+  const probe = (mode, id = '119') => spawnSync('/bin/bash', ['-c', `
+    set -euo pipefail
+    source ./scripts/setup-proxmox.sh
+    fail() { echo "$*" >&2; exit 1; }
+    ask() { answer=$MODE; }
+    atlas_title() { :; }
+    atlas_text() { :; }
+    hostname() { [[ "$1" == -s ]] && echo pve; }
+    ssh-keygen() {
+      [[ "$*" == '-E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub' ]] || exit 2
+      [[ "$MODE" != 2 ]] || exit 3
+      if [[ "$MODE" == badkey ]]; then echo '256 bad'; else echo '256 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA abc'; fi
+    }
+    pct() {
+      case "$1" in
+        list) printf 'VMID Status Lock Name\\n100 running media\\n119 running atlas\\n200 stopped $(false)\\n' ;;
+        status) [[ $2 == 119 ]] && echo 'status: running' ;;
+        exec)
+          [[ "$2 $3 $4 $5" == '119 --keep-env 0 --' ]] || exit 1
+          shift 5
+          case "$1" in
+            test) [[ $MODE != missing && ( $MODE != standalone || $3 == /opt/atlas/server.mjs ) ]] ;;
+            /bin/mkdir|/bin/rm|/bin/rmdir) [[ $MODE == standalone ]] && echo "$1" >&2 ;;
+            /bin/sh) [[ $MODE == standalone ]] && cmp - scripts/setup-host.py ;;
+
+            /usr/bin/python3)
+              if [[ "$3" == -c ]]; then return 0; fi
+              [[ "$2 $4" == '-ISB access' ]] || exit 1
+              if [[ "$MODE" == standalone ]]; then
+                [[ $3 == /root/.atlas-host-*/setup-host.py ]] || exit 1
+              else
+                [[ $3 == /opt/atlas/current/scripts/setup-host.py ]] || exit 1
+              fi
+              shift 4
+              printf '%s\\n' "$@" ;;
+            *) exit 1 ;;
+          esac ;;
+        *) exit 1 ;;
+      esac
+    }
+    [[ "$MODE" != badkey && "$MODE" != standalone ]] || ask() { answer=1; }
+    atlas_host_access "$ID"
+  `], { cwd: root, env: { PATH: '/usr/bin:/bin', MODE: mode, ID: id }, encoding: 'utf8', timeout: 5000 });
+  const local = probe('1');
+  assert.equal(local.status, 0, local.stderr);
+  assert.equal(local.stdout, '119\npve\nSHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n100 media\n119 atlas\n200 -\n');
+  assert.equal(probe('2').stdout, 'remote\n');
+  const standalone = probe('standalone');
+  assert.equal(standalone.status, 0, standalone.stderr);
+  assert.equal(standalone.stdout, local.stdout);
+  assert.equal(standalone.stderr, '/bin/mkdir\n/bin/rm\n/bin/rmdir\n');
+  for (const invalid of [probe('missing'), probe('badkey'), probe('1', '119;false'), probe('1', '118')]) {
+    assert.equal(invalid.status, 1);
+    assert.equal(invalid.stdout, '');
+  }
 });

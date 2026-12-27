@@ -1,8 +1,7 @@
 import { icon } from './icons.js';
 
 const help = {
-  overview: 'Compare node health, resource usage and recent tasks. Select a node to focus on its machines, or use All nodes for cluster totals.',
-  guests: 'Find containers and virtual machines. Sort by node or resource use, then open a machine for its console, settings and power controls.',
+  overview: 'Compare node health, usage and recent tasks. Filter containers and virtual machines by node, type or state. Open a machine for its console, files and power controls.',
   consoles: 'Open host shells, container terminals and VM displays. Drag a title bar to swap positions or pin a console alongside another page.',
   files: 'Browse files on a host, container or VM. Add a second explorer to transfer files between machines, even on different nodes.',
   services: 'Inspect services inside Linux containers, including their status, logs and listening ports when available. Host services are under Node services.',
@@ -23,34 +22,66 @@ export function pageHelp(page) {
   return `<button type="button" class="page-help" data-page-help="${page}" aria-label="About this page">${icon('Info', 17)}</button>`;
 }
 
-// Render above scroll containers and pinned panels. Only the visible heading
-// owns the tooltip, even when the terminal and explorer remain mounted.
+// Derive the native disabled state and its explanation from the same check.
+// Keep form fields natively disabled so they cannot submit restricted values.
+export function disabledAttrs(reason, esc) {
+  return reason ? `disabled aria-description="${esc(reason)}"` : '';
+}
+export function disabledProps(reason) {
+  return { disabled: !!reason, 'aria-description': reason || undefined };
+}
+export function setDisabled(el, reason) {
+  el.disabled = !!reason;
+  if (reason) el.setAttribute('aria-description', reason);
+  else el.removeAttribute('aria-description');
+}
+
+// Share one tooltip across headings, locked tools, and disabled form fields.
 export function installPageHelp() {
-  let anchor, tip, pinned, timer;
-  const button = el => el?.closest?.('[data-page-help]');
+  let anchor, tip, pinned, timer, previous, observer;
+  function button(el) {
+    const target = el?.closest?.('[data-page-help], [aria-description]:disabled, [aria-description][aria-disabled=true], [data-limit]');
+    // Power menus already print each restriction next to its command.
+    return target?.matches('[role=menuitem]') && target.querySelector('small') ? null : target;
+  }
+  const message = el => el.dataset.pageHelp ? help[el.dataset.pageHelp] : el.getAttribute('aria-description');
   function close() {
     clearTimeout(timer);
-    anchor?.removeAttribute('aria-describedby');
+    observer?.disconnect();
+    if (anchor && anchor.getAttribute('aria-describedby') === tip.id) {
+      if (previous) anchor.setAttribute('aria-describedby', previous);
+      else anchor.removeAttribute('aria-describedby');
+    }
     tip?.remove();
     tip = anchor = null;
     pinned = false;
   }
   function show(el) {
     clearTimeout(timer);
-    if (anchor === el) return;
+    if (anchor === el || !message(el)) return;
     close();
     anchor = el;
     tip = document.createElement('div');
     tip.id = 'atlas-page-help';
     tip.setAttribute('role', 'tooltip');
-    tip.textContent = help[el.dataset.pageHelp];
-    document.body.append(tip);
+    tip.textContent = message(el);
+    // A modal makes the rest of the document inert, including body tooltips.
+    (el.closest('dialog') || document.body).append(tip);
     const r = el.getBoundingClientRect();
     const left = Math.min(r.left - 8, window.innerWidth - tip.offsetWidth - 12);
     tip.style.left = Math.max(12, left) + 'px';
     tip.style.top = (r.bottom + tip.offsetHeight + 20 > window.innerHeight
       ? Math.max(8, r.top - tip.offsetHeight - 6) : r.bottom + 6) + 'px';
-    anchor.setAttribute('aria-describedby', tip.id);
+    previous = anchor.getAttribute('aria-describedby');
+    if (!previous) anchor.setAttribute('aria-describedby', tip.id);
+    observer ??= new MutationObserver(() => {
+      if (anchor && (!anchor.isConnected || button(anchor) !== anchor || tip.textContent !== message(anchor))) close();
+    });
+    // Watch removal of the anchor or its ancestors, without subscribing to
+    // unrelated terminal output and live metrics elsewhere in the workspace.
+    for (let parent = anchor.parentElement; parent; parent = parent.parentElement)
+      observer.observe(parent, { childList: true });
+    observer.observe(anchor, { attributes: true, attributeFilter: ['disabled', 'aria-disabled', 'aria-description'] });
     tip.onpointerenter = () => clearTimeout(timer);
     tip.onpointerleave = leave;
   }
@@ -60,6 +91,14 @@ export function installPageHelp() {
   document.addEventListener('pointerover', e => {
     const el = button(e.target);
     if (el && e.pointerType !== 'touch') show(el);
+  });
+  document.addEventListener('pointerdown', e => {
+    // Disabled native buttons do not fire click events on touch screens.
+    const el = button(e.target);
+    if (e.pointerType === 'touch' && el?.matches(':disabled')) {
+      show(el);
+      pinned = true;
+    } else if (pinned && el !== anchor) close();
   });
   document.addEventListener('pointerout', e => {
     if (anchor?.contains(e.target) && !anchor.contains(e.relatedTarget)) leave();
@@ -80,10 +119,12 @@ export function installPageHelp() {
   });
   document.addEventListener('keydown', e => {
     if (tip && e.key === 'Escape') {
+      e.preventDefault();
       e.stopPropagation();
       close();
     }
   }, true);
+  document.addEventListener('close', close, true);
   window.addEventListener('resize', close);
   window.addEventListener('scroll', close, true);
   return close;

@@ -1779,12 +1779,12 @@ nav {
   }
 }
 
-/* Keep the full inventory label readable at compact sidebar widths. */
-nav [data-page='guests'] {
+/* Machine count for the current Overview scope. */
+nav [data-page='overview'] {
   gap: 8px;
   padding-right: 9px;
 }
-nav [data-page='guests'] small {
+nav [data-page='overview'] small {
   font-size: 0.72rem;
 }
 
@@ -2635,6 +2635,33 @@ header .node-picker select {
   font-size: 0.76rem;
   color: var(--dim);
 }
+.machine-delete {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  border-top: 1px solid var(--rule);
+  padding-top: 14px;
+  margin-top: 14px;
+}
+.machine-delete small {
+  flex: 1 1 145px;
+  color: var(--dim);
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.machine-delete.failed small {
+  color: var(--red);
+}
+.machine-delete button {
+  font-size: 0.82rem;
+}
+.machine-delete button:disabled {
+  color: var(--dim);
+  border-color: var(--line);
+  background: transparent;
+}
 .machine-options {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
@@ -2771,6 +2798,24 @@ header .node-picker select {
   .machine-power .power button:first-child { grid-column: span 12; }
 }
 
+.access-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dim);
+  font-size: .8rem;
+}
+button.locked-tool[aria-disabled=true] {
+  cursor: help;
+  color: var(--dim);
+  background: transparent;
+  border-style: dashed;
+}
+[data-limit] {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
 .page-label {
   display: inline-flex;
   align-items: center;
@@ -2794,6 +2839,8 @@ header .node-picker select {
 #atlas-page-help {
   position: fixed;
   z-index: 3000;
+  white-space: normal;
+  overflow-wrap: anywhere;
   width: min(320px, calc(100vw - 24px));
   background: var(--soft);
   border: 1px solid var(--line);

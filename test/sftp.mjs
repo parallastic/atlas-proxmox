@@ -63,6 +63,7 @@ function serve(s, files, gate) {
   });
   s.on('LSTAT', (id, path) => {
     if (path === '/home/no-permission') return s.status(id, 3);
+    if (path === '/home/connection-lost') return s.status(id, 7, 'private error');
     gate.onStat?.(path);
     stat(id, path);
   });
@@ -326,6 +327,17 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
     assert.equal(list.entries[1].mode, 0o120777);
     assert.equal(list.entries[1].uid, 123);
     assert.equal(list.entries[1].owner, undefined);
+    assert.equal(list.incomplete, undefined);
+    const omitted = ['/home/.', '/home/..', '/home/private\nbad'];
+    try {
+      for (const name of omitted) files.set(name, { attrs: attrs() });
+      const partial = await call('list', { vmid: 101, path: '/home' });
+      assert.deepEqual(partial, { ...list, incomplete: true });
+      files.delete(omitted[2]);
+      assert.deepEqual(await call('list', { vmid: 101, path: '/home' }), list);
+    } finally {
+      for (const name of omitted) files.delete(name);
+    }
     assert.equal((await call('read', { vmid: 101, path })).data, Buffer.from('one').toString('base64'));
     await assert.rejects(call('read', { vmid: 101, path: '/home/other' }), { status: 400 });
     await assert.rejects(call('read', { vmid: 101, path: '/home/large' }), { status: 413 });
@@ -462,7 +474,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
           }),
         ));
       let cookie = '';
-      const post = async (endpointPath, body) => {
+      const post = async (endpointPath, body, status = 200) => {
         const binary = Buffer.isBuffer(body);
         const response = await fetch(endpoint + '/api/' + endpointPath, {
           method: 'POST',
@@ -471,12 +483,22 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         });
         if (response.headers.has('set-cookie')) cookie = response.headers.get('set-cookie').split(';')[0];
         const result = await response.json();
-        assert.equal(response.status, 200, JSON.stringify(result));
+        assert.equal(response.status, status, JSON.stringify(result));
         return result;
       };
       await post('login', { username: 'tester@pve', password: 'sample' });
       const pane = 'console-3',
         metadata = { pane, vmid: 101, path: '/home/http.bin' };
+      assert.deepEqual(await post('sftp/read', metadata, 409), {
+        code: 'SFTP_PANE_CLOSED', error: 'Reconnect to the machine.',
+      });
+      await post('sftp/connect', { ...creds, pane });
+      assert.deepEqual(await post('sftp/read', { ...metadata, path: '/home/no-permission' }, 403),
+        { error: 'SSH account lacks permission.' });
+      const failed = await post('sftp/read', { ...metadata, path: '/home/connection-lost' }, 502);
+      assert.equal(failed.code, 'SFTP_INTERRUPTED');
+      assert.doesNotMatch(failed.error, /private/);
+      assert.equal((await post('sftp/read', metadata, 409)).code, 'SFTP_PANE_CLOSED');
       await post('sftp/connect', { ...creds, pane });
       const data = Buffer.alloc(8 * 1024 ** 2 + 511, 0xa5);
       const { token, chunkSize } = await post('sftp/begin', { ...metadata, size: data.length });
@@ -934,6 +956,125 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
   const hostTarget = { vmid: 'node:pve' },
     lxcTarget = { vmid: 'lxc:101' },
     protectedTarget = { vmid: 'lxc:102' };
+  await t.test('Atlas readers must be separate, explicitly registered service LXCs', () => {
+    const env = { ...autoOptions.env, ATLAS_SERVICE_IDS: '102', SFTP_TARGETS_FILE: join(tmp, 'service.json') };
+    const node = { ...target, serviceReadOnly: [102] };
+    for (const invalid of [
+      { 'node:pve': { ...target, serviceReadOnly: null } },
+      { 'node:pve': { ...target, serviceReadOnly: [101] } },
+      { 'node:pve': { ...target, serviceReadOnly: ['102'] } },
+      { 'node:pve': { ...target, serviceReadOnly: [102, 102] } },
+      { 'node:pve': { ...node, containers: [102] } },
+      { 'node:pve': { ...node, pythonReadOnly: [102] } },
+      { 'node:pve': { ...node, writableProtected: [102] } },
+      { 'node:pve': node, 102: target },
+      { 'node:pve': node, 'node:other': { ...target, containers: [102] } },
+    ]) {
+      writeFileSync(env.SFTP_TARGETS_FILE, JSON.stringify(invalid));
+      assert.throws(() => createFiles({ ...autoOptions, env }), /Invalid SFTP_TARGETS_FILE/);
+    }
+  });
+  await t.test('Atlas file access ignores old write grants, stays locked and adds no host commands', async () => {
+    const env = {
+      ...autoOptions.env, ATLAS_SERVICE_IDS: '101,102', ENABLE_EXTRA_SHELLS: '1',
+      SFTP_TARGETS_FILE: join(tmp, 'self.json'), ATLAS_FILE_POLICY: join(tmp, 'self-policy.json'),
+    };
+    const make = (mapping) => {
+      writeFileSync(env.SFTP_TARGETS_FILE, JSON.stringify({ 'node:pve': { ...target, ...mapping } }));
+      return createFiles({ ...autoOptions, env });
+    };
+    const legacy = make({ containers: [101, 102] });
+    const grant = { node: 'pve', vmid: 102, mode: 'write', confirm: true };
+    const old = await legacy.access(root, {});
+    const saved = await legacy.access(root, { ...grant, revision: old.revision });
+    assert.ok(saved.rows.every((row) => row.writable));
+    const app = make({ serviceReadOnly: [101, 102] });
+    const user = { ...root };
+    const run = (action, body) => send(app, action, body, user);
+    try {
+      const { rows, revision } = await app.access(user, {});
+      assert.ok(rows.every((r) => r.locked && !r.writable && r.mode === 'default'));
+      await assert.rejects(app.access(user, { ...grant, revision }), { status: 403 });
+      assert.ok(await app.signIn(user, 'sample'));
+      assert.deepEqual((await run('targets')).hosts[0].readOnly, [101, 102]);
+      for (const vmid of [101, 102]) {
+        const body = { vmid: 'lxc:' + vmid };
+        await run('connect', body);
+        assert.equal(commands.at(-1), cmd.replace('101', String(vmid)) + ' -R');
+        assert.ok((await run('read', { ...body, path })).data);
+        const before = commands.length;
+        for (const action of ['begin', 'write', 'delete', 'move', 'mkdir', 'copy'])
+          await assert.rejects(run(action, { ...body, path }), { status: 403 });
+        await assert.rejects(app.extraShell(user, 'pve', vmid, true), { status: 403 });
+        await assert.rejects(app.packageUpdates(user, { node: 'pve', type: 'lxc', vmid }), { status: 403 });
+        assert.equal(await app.runningServices(user, 'pve', vmid), null);
+        assert.equal(commands.length, before);
+      }
+      guestAllowed = false;
+      await assert.rejects(run('read', { ...protectedTarget, path }), { status: 403 });
+    } finally {
+      guestAllowed = true;
+      user.expired = true;
+      app.prune();
+    }
+  });
+  await t.test('a manually connected host can open the Atlas reader without automatic sign-in', async () => {
+    const env = { ...opts.env, ATLAS_SERVICE_IDS: '101', SFTP_TARGETS_FILE: join(tmp, 'self-manual.json') };
+    writeFileSync(env.SFTP_TARGETS_FILE, JSON.stringify({ 'node:pve': { ...target, serviceReadOnly: [101] } }));
+    const app = createFiles({
+      ...hostOptions,
+      env,
+      async pve(url) {
+        if (url === '/cluster/resources?type=node') return [{ node: 'pve', type: 'node', status: 'online' }];
+        return hostOptions.pve(url);
+      },
+    });
+    const user = { ...root };
+    try {
+      assert.equal(app.sessionEnabled, false);
+      assert.equal((await app.hostSession(user, { node: 'pve', password: 'sample' })).connected, true);
+      const before = auth;
+      const [host] = (await send(app, 'targets', {}, user)).hosts;
+      assert.deepEqual(host, { node: 'pve', containers: [101], readOnly: [101], session: true });
+      await send(app, 'connect', lxcTarget, user);
+      assert.equal(commands.at(-1), cmd + ' -R');
+      assert.ok((await send(app, 'read', { ...lxcTarget, path }, user)).data);
+      assert.equal(auth, before);
+    } finally {
+      user.expired = true;
+      app.prune();
+    }
+  });
+  await t.test('Atlas service reads require both Atlas and host owner grants for named users', async () => {
+    const env = {
+      ...autoOptions.env, ATLAS_SERVICE_IDS: '101', ATLAS_OWNERS: 'tester@pam', ATLAS_SUDO_USERS: 'tester@pam',
+      SFTP_TARGETS_FILE: join(tmp, 'self-owner.json'),
+    };
+    writeFileSync(env.SFTP_TARGETS_FILE, JSON.stringify({ 'node:pve': { ...target, serviceReadOnly: [101] } }));
+    const app = createFiles({ ...autoOptions, env });
+    for (const [atlasOwner, owner] of [[false, true], [true, false], [true, true]]) {
+      const user = { username: 'tester@pam', hostAccess: true, sudoEnabled: true, atlasOwner };
+      gate.helper = { ok: true, owner, write: [101], readOnly: [], pythonReadOnly: [] };
+      try {
+        assert.ok(await app.signIn(user, 'sample'));
+        const [host] = (await send(app, 'targets', {}, user)).hosts;
+        if (!atlasOwner || !owner) {
+          assert.deepEqual(host.containers, []);
+          await assert.rejects(send(app, 'connect', lxcTarget, user), { status: 403 });
+        } else {
+          assert.deepEqual(host.readOnly, [101]);
+          await send(app, 'connect', lxcTarget, user);
+          assert.equal(commands.at(-1), '/usr/bin/sudo -n -- /usr/local/libexec/atlas-host files-ro 101');
+          assert.ok((await send(app, 'read', { ...lxcTarget, path }, user)).data);
+          await assert.rejects(send(app, 'write', { ...lxcTarget, path }, user), { status: 403 });
+        }
+      } finally {
+        user.expired = true;
+        app.prune();
+        delete gate.helper;
+      }
+    }
+  });
   await t.test(
     'independent shells use a checked PTY per live, writable LXC and refuse stale permissions',
     async () => {
@@ -1342,6 +1483,43 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       assert.ok((await open('read', { ...lxcTarget, path })).data);
       await assert.rejects(open('read', { ...hostTarget, path }), { status: 409 });
     } finally {
+      user.expired = true;
+      auto.prune();
+    }
+  });
+  await t.test('idle copy endpoints can be reopened without overwriting a different pane or retrying a write', async () => {
+    const auto = createFiles(autoOptions);
+    const user = { ...root };
+    const call = (op, body) => send(auto, op, body, user);
+    const source = { ...lxcTarget, pane: 'explorer-1' };
+    const destination = { ...hostTarget, pane: 'explorer-2' };
+    const direct = { ...creds, pane: 'explorer-3' };
+    const read = () => call('read', { ...source, path });
+    const target = '/home/idle-copy.txt';
+    const write = data => call('write', { ...destination, path: target, data, revision: null });
+    const closed = { status: 409, publicCode: 'SFTP_PANE_CLOSED' };
+    try {
+      await assert.rejects(call('connect', source), { status: 409, publicCode: 'SFTP_HOST_REQUIRED' });
+      assert.ok(await auto.signIn(user, 'sample'));
+      for (const info of [source, destination, direct]) await call('connect', info);
+      const before = auth;
+      const { data } = await read();
+      const future = Date.now() + 600001;
+      const clock = t.mock.method(Date, 'now', () => future);
+      try { auto.prune(); } finally { clock.mock.restore(); }
+      await assert.rejects(read(), closed);
+      await assert.rejects(write(data), closed);
+      await assert.rejects(call('read', { pane: direct.pane, vmid: 101, path }), closed);
+      assert.ok(!files.has(target));
+      await call('connect', { ...hostTarget, pane: source.pane });
+      await assert.rejects(read(), e => e.status === 409 && !e.publicCode);
+      for (const info of [source, destination]) await call('connect', info);
+      await write((await read()).data);
+      assert.equal(files.get(target).data.toString('base64'), data);
+      await assert.rejects(write(data), e => e.status === 409 && !e.publicCode);
+      assert.equal(auth, before);
+    } finally {
+      files.delete(target);
       user.expired = true;
       auto.prune();
     }
@@ -1818,6 +1996,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       assert.deepEqual(await send(auto, 'list', { ...protectedTarget, path: '/' }, user), {
         cwd: '/',
         entries: [],
+        incomplete: true, // A legacy reader cannot attest that the listing is complete.
       });
       await assert.rejects(send(auto, 'mkdir', { ...protectedTarget, path }, user), { status: 403 });
       assert.deepEqual(await send(auto, 'connect', hostTarget, user), { cwd: '/home' });
@@ -1849,7 +2028,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       const row = { name, type: 'file', size: 3, mtime: 12, mode: 0o100640, uid: 0, gid: 123 };
       const reply = {
         connect: { cwd: '/' },
-        list: { entries: [row] },
+        list: { entries: [row], incomplete: false },
         read: { data: Buffer.from('yes').toString('base64') },
       };
       const received = [];
@@ -1931,7 +2110,9 @@ test('Python reader uses only regular files in the same local mount and enforces
     return JSON.parse(result.stdout);
   };
   assert.deepEqual(run('connect', '/'), { cwd: '/' });
-  const listed = run('list', '/items').entries.find((e) => e.name === 'file');
+  const items = run('list', '/items');
+  assert.equal(items.incomplete, true, 'a symlink was skipped by the restricted reader');
+  const listed = items.entries.find((e) => e.name === 'file');
   const source = statSync(join(tmp, 'items', 'file'));
   for (const key of ['mode', 'uid', 'gid']) assert.equal(listed[key], source[key]);
   assert.deepEqual(

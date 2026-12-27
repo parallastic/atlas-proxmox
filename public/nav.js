@@ -1,9 +1,10 @@
+import { disabledProps } from './page-help.js';
 import {createElement as h, Fragment, createPortal, createRoot, flushSync, useState, useRef, useLayoutEffect} from './react.js';
 import {Icon} from './react-ui.js';
 import {consoleBranches} from './console-tree.js';
 
 const groups = {
-  Workspace: ['overview', 'guests', 'consoles', 'files', 'storage'],
+  Workspace: ['overview', 'consoles', 'files', 'storage'],
   Operations: ['startup', 'services', 'system', 'updates', 'health', 'errors', 'tasks'],
   Administration: ['cluster', 'network', 'firewall', 'users'],
 };
@@ -45,7 +46,7 @@ function Routes(props) {
       const [image,title] = pages[key];
       return action('page', page === key ? 'selected' : '', {
         key, 'data-page':key, 'aria-current':page === key ? 'page' : undefined,
-      }, icon(image), h('span', null, title), key === 'guests' && h('small', null, guestCount));
+      }, icon(image), h('span', null, title), key === 'overview' && h('small', {title: 'Containers and VMs in this view'}, guestCount));
     });
     return links.length ? h(Fragment, {key:label}, h('h3', null, label), links) : null;
   });
@@ -91,7 +92,7 @@ function ConsoleBranch({sessions, index, page, dock}) {
 }
 
 function Consoles({page, consoles}) {
-  const {expanded, disabled, tiles, dock} = consoles;
+  const {expanded, restriction, tiles, dock} = consoles;
   const branches = Array.from(consoleBranches(tiles), ([key, sessions], index) =>
     sessions.length === 1
       ? h(ConsoleRow, {key, tile:sessions[0], page, dock})
@@ -100,7 +101,7 @@ function Consoles({page, consoles}) {
     h('div', {className:'sidegroup'},
       action('toggleConsoles', 'sidegrouptitle', {id:'toggleConsoles', 'aria-controls':'openConsoles', 'aria-expanded':expanded},
         icon('ChevronDown',14), h('span', null, 'Open consoles'), h('small', {id:'consoleCount'}, tiles.length || '')),
-      action('addConsole', 'sideadd', {id:'addConsole', 'aria-label':'Add console', title:'Add console', disabled}, '+')),
+      action('addConsole', 'sideadd', {id:'addConsole', 'aria-label':'Add console', title:restriction || 'Add console', ...disabledProps(restriction)}, '+')),
     h('div', {id:'openConsoles', hidden:!expanded}, branches.length ? branches : h('p', null, 'No open consoles')));
 }
 

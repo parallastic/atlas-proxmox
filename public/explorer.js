@@ -1,3 +1,5 @@
+import { archiveType } from './packing.js';
+
 // Browser shortcuts contain only paths and visit counts. The opaque key keeps
 // account names out of storage. Never restore a connection, selection, clipboard
 // or current directory from these optional shortcuts.
@@ -327,12 +329,16 @@ export function makeExplorer({
   }
   function selection(v, entries) {
     const total = v.selected.size;
+    const single = total === 1 && entries[[...v.selected][0]];
     const limited = [...v.selected].some((k) => entries[k].type !== 'file');
     const basket = v.basket;
     return (
       (total
         ? `<strong>${total} selected</strong>
-      ${button('take', i('Download', 15) + (total > 1 ? 'Download ZIP' : 'Download'), 'ex-tool', limited ? 'disabled title="Select files only"' : '')}
+      ${button('take', i('Download', 15) + (limited || total > 1 ? 'Download ZIP' : 'Download'), 'ex-tool')}
+      ${button('compress', i('Archive', 15) + 'Compress…', 'ex-tool', 'title="Create a ZIP, TAR or TAR.GZ archive"')}
+      ${single?.type === 'file' && archiveType(single.name) ? button('extract', i('FolderOpen', 15) + 'Extract…', 'ex-tool',
+        readOnly() ? 'disabled title="Extraction creates a new folder. This connection is read-only."' : '') : ''}
       ${
         readOnly()
           ? ''
@@ -379,7 +385,7 @@ export function makeExplorer({
             image = symbol(f);
           const meta = dir ? 'Folder' : regular ? bytes(f.size) : 'Special';
           const selected = v.selected.has(k);
-          return `<div class="filerow ${selected ? 'picked' : ''}" ${key} draggable="${(movable && !readOnly()) || (multi && regular)}" ${dir ? attr(join(cwd, f.name)) : ''}>
+          return `<div class="filerow ${selected ? 'picked' : ''}" ${key} draggable="${(movable && !readOnly()) || (multi && regular)}" ${dir ? attr(join(cwd, f.name)) : ''} ${regular && !readOnly() && archiveType(f.name) ? 'data-extract' : ''}>
         <input type="checkbox" data-pick="${k}" aria-label="Select ${esc(f.name)}" ${selected ? 'checked' : ''} ${movable ? '' : 'disabled'}>
         ${button('open', i(image, tiles ? 40 : 19) + '<span>' + esc(f.name) + '</span><small>' + meta + '</small><time>' + (f.mtime ? new Date(f.mtime * 1000).toLocaleDateString() : '') + '</time>' + (details ? attributes(f) : ''), 'fileline ex-' + image, key + ' title="' + esc(f.name) + '"' + (movable ? '' : ' disabled'))}
         <div class="fileactions">${regular ? icon('get', 'Download', 'Download ' + f.name, key) + icon('transfer', 'FolderInput', 'Copy ' + f.name + ' to another machine', key) + (readOnly() ? '' : icon('copy', 'Copy', 'Copy ' + f.name, key)) : ''}

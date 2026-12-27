@@ -20,6 +20,7 @@ const events = new Map([
   ['/api/library/remove', 'storage.remove'],
   ['/api/provision/create', 'machine.create'],
   ['/api/machine/save', 'machine.settings'],
+  ['/api/machine/delete', 'machine.delete'],
   ['/api/manage/mount', 'machine.mount'],
   ['/api/manage/eject', 'machine.eject'],
   ['/api/manage/notes', 'machine.notes'],

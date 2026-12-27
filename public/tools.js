@@ -2,6 +2,7 @@ import { pageHelp } from './page-help.js';
 import { hasHostAccess, hostName, isOwner, canUseSudo } from './access.js';
 import { directoryState, makeExplorer } from './explorer.js';
 import { buildArchive } from './archive.js';
+import { archiveJob, archiveOptions, readArchiveStream } from './packing.js';
 import { buildDisc } from './disc.js';
 import { createManagement } from './management.js';
 import { ask } from './dialogs.js';
@@ -62,6 +63,13 @@ function createTools(helpers) {
   const MiB = 1024 ** 2;
   const vmLimit = MiB;
   const pythonReader = () => viaHost() && bridge(current)?.pythonReadOnly?.includes(+current.vmid);
+  function readReason() {
+    if (reopen) return 'Reconnect to continue.';
+    if (atlasLxc(current)) return 'This container runs Atlas. Changes could interrupt the service.';
+    if (pythonReader()) return 'The Python file reader can only browse and download files.';
+    if (protectedGuest(current)) return 'This container is protected against changes.';
+    return 'Your host connection allows browsing and downloads only.';
+  }
   const largeFiles = () => ssh() && !pythonReader();
   const needsStream = (file) => largeFiles() && (file?.size == null || file.size > MiB);
   const uploadLimit = () => config().uploadMaxBytes || 4 * 1024 ** 3;
@@ -119,6 +127,7 @@ function createTools(helpers) {
     current,
     backend,
     connectedAs,
+    terminalFolder,
     cwd,
     doc,
     listing,
@@ -223,6 +232,12 @@ function createTools(helpers) {
   const checkButton = () => button('refreshAccess', i('RefreshCw', 15) + 'Check connections');
   const blocked = g => config().consoleBlockedIds?.includes(+g.vmid);
   const protectedGuest = g => config().protectedIds?.includes(+g.vmid);
+  const atlasLxc = g => g?.type === 'lxc' && isOwner(helpers) && config().atlasServiceIds?.includes(+g.vmid);
+  const canSetUp = g => isOwner(helpers) && helpers.setupNode && !blocked(g) &&
+    (g.type === 'node' ? !mapped(g.node) : g.type === 'lxc' && !bridge(g) && (!protectedGuest(g) || atlasLxc(g)));
+  const setupButton = (g, label = 'Set up file access', style = 'primary') => canSetUp(g)
+    ? button('setupNode', i('KeyRound', 15) + label, style)
+    : '';
   const connectButton = g => mapped(g.node) && hasHostAccess(helpers) && helpers.connectNode
     ? button('connectNode', i('KeyRound', 15) + 'Connect to ' + esc(g.node), 'primary')
     : '';
@@ -238,7 +253,7 @@ function createTools(helpers) {
     const node = esc(g.node);
     const container = g.type === 'lxc';
     let title, details, action = '';
-    if (blocked(g) || (protectedGuest(g) && !bridge(g))) {
+    if (blocked(g) || (protectedGuest(g) && !bridge(g) && !atlasLxc(g))) {
       title = 'File access is restricted';
       details = '<p>This machine is protected. Ask the Atlas owner to review the permitted file access for this machine.</p>';
     } else if (!online(g.node) || (g.type !== 'node' && (g.template || g.status !== 'running'))) {
@@ -247,24 +262,32 @@ function createTools(helpers) {
     } else if (g.type === 'qemu') {
       title = isOwner(helpers) ? 'Set up VM browsing' : 'VM login required';
       details = isOwner(helpers) ? vmInstructions(g) : '<p>Browsing through the guest agent requires an Atlas owner. Ask the owner to configure direct SFTP for this VM and verify your VM.Console permission.</p>';
+    } else if (atlasLxc(g) && !bridge(g)) {
+      title = 'Set up read-only access to Atlas';
+      details = `<p>LXC ${esc(g.vmid)} runs Atlas. Only Atlas owners can browse its files. Enable read-only access for this container on <strong>${node}</strong> in setup, then sign back in after Atlas restarts.</p>`;
+      const manual = mapped(g.node) && !hosts.find(h => h.node === g.node)?.session;
+      if (manual) details += '<p>If access is already set up, connect to the host first to check your permissions.</p>';
+      action = (manual ? connectButton(g) : '') + setupButton(g, 'Set up file access', manual ? 'thin' : 'primary');
     } else if (!mapped(g.node)) {
       title = 'Set up host access on ' + node;
       details = '<p>' + (isOwner(helpers) ? 'Register' : 'Ask the Atlas owner to register') +
         ' the SSH identity of ' + node + (container ? ' and include LXC ' + esc(g.vmid) + ' in its file map' : '') +
         '. After Atlas restarts, sign back in and connect to this host.</p>';
-      if (isOwner(helpers) && helpers.setupNode)
-        action = button('setupNode', i('KeyRound', 15) + 'Set up host access', 'primary');
+      action = setupButton(g, 'Set up host access');
     } else if (!hasHostAccess(helpers) || (container && !canUseSudo(helpers))) {
       title = 'Host permissions required';
-      details = container
+      action = setupButton(g);
+      if (action) details = `<p>To browse LXC ${esc(g.vmid)} via ${node}, include it in setup and verify the sudo helper allows this account to access the container.</p>`;
+      else details = container
         ? '<p>Ask the Atlas owner for a direct container SFTP login or approved host access with sudo permission for this container.</p>'
         : '<p>Use an approved PAM account with Sys.Console permission on this host.</p>';
     } else {
       const connected = hosts.find(h => h.node === g.node)?.session;
       title = connected && container && !bridge(g) ? 'Check container access on ' + node : 'Connect to ' + node;
       details = `<p>Use your approved PAM account on ${node}. Proxmox requires Sys.Console on this host${container ? ' and VM.Console on this container' : ''}.</p>`;
-      if (container) details += `<p>If the host is connected, check that its file map includes LXC ${esc(g.vmid)}. Named accounts also need the corresponding sudo helper permission on ${node}.</p>`;
-      action = connectButton(g);
+      if (container) details += `<p>${connected ? 'Check' : 'After connecting, check'} that ${node} allows access to LXC ${esc(g.vmid)}. Named accounts also need permission through the sudo helper on ${node}.</p>`;
+      if (!connected) action = connectButton(g);
+      action += setupButton(g, 'Set up file access', connected ? 'primary' : 'thin');
     }
     return `<section class="card ex-access-guide"><small>${esc(guestName())} · ${node}</small><h2>${title}</h2>
       ${error ? '<p role="alert">' + esc(error) + '</p>' : ''}${details}
@@ -283,6 +306,7 @@ function createTools(helpers) {
         if (g.status !== 'running') return { g, score: 4, label: 'Stopped' };
         if (blocked(g)) return { g, score: 2, label: 'Restricted' };
         if (bridge(g)?.readOnly?.includes(+g.vmid)) return { g, score: 1, label: 'Read only' };
+        if (atlasLxc(g) && canSetUp(g)) return { g, score: 1, guide: true, label: 'Set up file access' };
         const locked = config().protectedIds?.includes(g.vmid);
         const direct = !locked && ids.includes(g.vmid);
         if (hostSession(g) || (!direct && bridge(g))) return { g, score: 0, label: 'Via host' };
@@ -341,32 +365,47 @@ function createTools(helpers) {
     }
   }
 
+  const connectionFailures = {
+    SFTP_PANE_CLOSED: 'File connection closed. Connections expire after 10 idle minutes.',
+    SFTP_HOST_REQUIRED: 'Host sign-in expired. Sign in to the node again.',
+    SFTP_INTERRUPTED: 'Connection interrupted. Check the folder before retrying. Changes may have reached the machine.',
+  };
+  async function fileRequest(url, body, retryRead = false) {
+    const gen = version;
+    try {
+      return await request(url, body);
+    } catch (error) {
+      if (gen !== version || !cwd || !Object.hasOwn(connectionFailures, error.code)) throw error;
+      // Only a missing channel BEFORE a safe read can be restored silently.
+      // Keep credentials, elevated access and writes out of this retry path.
+      if (error.code === 'SFTP_PANE_CLOSED' && retryRead && usingSession() && !connectedAs && !elevated()) {
+        try {
+          await request('/api/sftp/connect', { vmid: body.vmid });
+        } catch (failure) {
+          if (gen === version) promptReconnect(failure.code === 'SFTP_HOST_REQUIRED' ? failure.code : error.code);
+          throw failure;
+        }
+        if (gen !== version) throw error;
+        return fileRequest(url, body);
+      }
+      promptReconnect(error.code);
+      throw error;
+    }
+  }
   async function remote(a, extra = {}) {
-    if (reopen && a !== 'connect') throw Error('Reconnect to the host to continue.');
+    if (reopen && a !== 'connect') throw Error('Reconnect to continue.');
     if (readOnly() && !['connect', 'list', 'read', 'preview', 'download'].includes(a))
       throw Error('This container is read only.');
 
     if (backend === 'vm') return request('/api/vmfiles/' + a, { ...target(current), ...extra });
     if (agent()) return request('/api/manage/' + a, { ...target(current), ...extra });
     const vmid = viaHost() ? 'lxc:' + current.vmid : current.vmid;
-    const gen = version;
     // Every call identifies its scope so a second tab cannot accidentally use
     // another file pane's administrator channel.
     if (elevated() && !allowElevation(current))
       throw Error('Use an approved owner account and connect to this host first.');
-    const send = () => request('/api/sftp/' + a, { vmid, ...extra, ...(elevated() ? { elevated: true } : {}) });
-    if (!usingSession() || !['list', 'read', 'preview', 'download'].includes(a)) return send();
-    try {
-      return await send();
-    } catch (err) {
-      // Only a closed file channel may be reopened. Never replay changes.
-      if (err.message !== 'Reopen this folder.' || gen !== version) throw err;
-      if (elevated())
-        throw Error('Administrator access expired. Choose Host files or reconnect with Administrator files.');
-      await request('/api/sftp/connect', { vmid });
-      if (gen !== version) throw err;
-      return send();
-    }
+    return fileRequest('/api/sftp/' + a, { vmid, ...extra, ...(elevated() ? { elevated: true } : {}) },
+      ['list', 'read', 'preview', 'download'].includes(a));
   }
 
   // Dragged row paths are always resolved from this guest's listing. A file
@@ -406,7 +445,7 @@ function createTools(helpers) {
     }
     if (!accept)
       return toast(
-        readOnly() ? 'This container is read only.' : 'Open a folder or the file connection screen first.',
+        reopen ? 'Reconnect to upload files.' : readOnly() ? 'This container is read only.' : 'Open a folder or the file connection screen first.',
       );
     if (Array.from(data.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory))
       return toast('Choose individual files. Folders cannot be uploaded.');
@@ -422,6 +461,7 @@ function createTools(helpers) {
 
   function mount(el) {
     root = el;
+    root.addEventListener('atlas-archive', onArchive);
     window.addEventListener('beforeunload', guardUnload);
     window.addEventListener('dragover', dragFile);
     window.addEventListener('drop', dragFile);
@@ -465,6 +505,16 @@ function createTools(helpers) {
         menu.click();
         return;
       }
+      if (b?.dataset.f === 'reopen' && reopen === 'SFTP_HOST_REQUIRED') {
+        if (lock) return;
+        const g = current, gen = version, account = helpers.user?.();
+        if (!helpers.connectNode || !hasHostAccess(helpers) || !mapped(g.node))
+          return toast('Check host access for ' + g.node + ' before reconnecting.');
+        return helpers.connectNode(g.node, () => {
+          if (gen === version && account === helpers.user?.() && current === g && reopen && root?.contains(b))
+            run(() => reopenHost());
+        });
+      }
       if (b?.dataset.f === 'machine') {
         const g = running().find((row) => String(row.vmid) === b.dataset.id);
         if (g) pick(g);
@@ -487,11 +537,11 @@ function createTools(helpers) {
           if (!machine) return toast('This machine moved or stopped. Choose it again.');
           ids = null;
           backend = null;
-          return pick(machine);
+          return pick(machine, [], terminalFolder);
         };
         if (!find()) return toast('This machine moved or stopped. Choose it again.');
         if (b.dataset.f === 'setupNode') {
-          if (isOwner(helpers) && !mapped(g.node)) helpers.setupNode?.(g.node);
+          if (canSetUp(g)) helpers.setupNode(g.node, g.type === 'lxc' ? g.vmid : undefined);
         } else if (b.dataset.f === 'connectNode') {
           if (hasHostAccess(helpers) && mapped(g.node)) helpers.connectNode?.(g.node, retry);
         } else retry();
@@ -499,6 +549,7 @@ function createTools(helpers) {
       }
       if (b?.dataset.f === 'stop' && sending) {
         sending.stopped = true;
+        sending.controller?.abort();
         b.textContent = 'Stopping…';
         b.disabled = true;
       } else if (b) run(() => action(b.dataset.f, b.dataset));
@@ -565,11 +616,14 @@ function createTools(helpers) {
         f.elements.password.value = '';
         const gen = version;
         run(async () => {
-          if (reopen) return reopenHost(data);
+          if (reopen) {
+            if (connectedAs && data.username !== connectedAs) throw Error('Reconnect with the original account.');
+            return reopenHost(data);
+          }
           const { cwd: path } = await remote('connect', data);
           if (gen === version) {
             connectedAs = data.username;
-            await list(path);
+            await firstFolder(path);
           }
         });
       } else if (f.dataset.part === 'browse') run(() => (agent() ? openFile(data.path) : list(data.path)));
@@ -695,7 +749,7 @@ function createTools(helpers) {
     if (disconnect) clearTransfer();
     resetReopen();
     view = directoryState();
-    current = backend = connectedAs = cwd = doc = listing = dragging = pendingISO = lastISO = media = null;
+    current = backend = connectedAs = terminalFolder = cwd = doc = listing = dragging = pendingISO = lastISO = media = null;
     queue = [];
     ids = null;
     $('[data-part=methods]').replaceChildren();
@@ -717,6 +771,8 @@ function createTools(helpers) {
   }
 
   function destroy() {
+    root?.removeEventListener('atlas-archive', onArchive);
+    sending?.controller?.abort();
     window.removeEventListener('beforeunload', guardUnload);
     window.removeEventListener('dragover', dragFile);
     window.removeEventListener('drop', dragFile);
@@ -732,7 +788,7 @@ function createTools(helpers) {
     pendingAccess = null;
     lastRequest = null;
     inventoryStamp = '';
-    root = ids = current = backend = connectedAs = cwd = doc = listing = sending = dragging = null;
+    root = ids = current = backend = connectedAs = terminalFolder = cwd = doc = listing = sending = dragging = null;
     queue = [];
     pendingISO = lastISO = media = null;
     lock = false;
@@ -754,7 +810,7 @@ function createTools(helpers) {
     try {
       await fn();
     } catch (e) {
-      if (root && gen === version) $('[data-part=fileError]').textContent = e.message;
+      if (root && gen === version && !(reopen && e.code === reopen)) $('[data-part=fileError]').textContent = e.message;
     } finally {
       if (root && gen === version) {
         lock = false;
@@ -771,9 +827,27 @@ function createTools(helpers) {
       }
     }
   }
-  async function pick(g, incoming = []) {
+  // A terminal location is a one-shot hint for this machine, never shell input.
+  // Keep it through a manual login but discard it when switching targets.
+  async function firstFolder(home) {
+    const folder = terminalFolder, gen = version;
+    terminalFolder = null;
+    if (!folder || home === folder) return list(home);
+    try {
+      await list(folder);
+    } catch (error) {
+      if (gen !== version) return;
+      await list(home);
+      if (gen === version)
+        $('[data-part=fileError]').textContent = 'Could not open the terminal folder. ' + error.message;
+    }
+  }
+  async function pick(g, incoming = [], directory) {
     if (!root || !g) return;
     const selected = Array.from(incoming);
+    const hint = !selected.length && typeof directory === 'string' && directory.startsWith('/') &&
+      directory.length <= 4096 && !/[\\\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufffd]/u.test(directory) &&
+      (directory === '/' || directory.slice(1).split('/').every(plainName)) ? directory : null;
     const same = current?.vmid === g.vmid && current.node === g.node && current.type === g.type;
     if (lock) {
       $('[data-part=fileGuest]').value = current?.vmid || '';
@@ -790,6 +864,11 @@ function createTools(helpers) {
         return;
       }
       if (gen !== version) return;
+      if (same && hint && browsing() && cwd) {
+        if (queue.length || doc?.dirty) return toast('Finish the current edits or uploads before changing folders.');
+        return list(hint);
+      }
+      if (same && hint) terminalFolder = hint;
       if (!same || !backend) {
         if (!same && !(await prepareSwitch())) return;
         if (gen !== version) return;
@@ -798,6 +877,7 @@ function createTools(helpers) {
         resetReopen();
         if (!same) queue = [];
         current = g;
+        terminalFolder = hint;
         options();
         view = directoryState();
         pendingISO = lastISO = media = null;
@@ -919,7 +999,7 @@ function createTools(helpers) {
       $('[data-part=fileBody]').innerHTML = empty('Opening the VM file system…');
       showQueue();
       try {
-        await list('/');
+        await firstFolder('/');
       } catch (err) {
         if (gen === version)
           $('[data-part=fileBody]').innerHTML =
@@ -936,7 +1016,7 @@ function createTools(helpers) {
       showQueue();
       try {
         const { cwd: path } = await remote('connect');
-        if (gen === version) await list(path);
+        if (gen === version) await firstFolder(path);
       } catch (err) {
         if (gen !== version) return;
         const fallback = viaHost() && !readOnly() && ids.includes(current.vmid);
@@ -963,26 +1043,27 @@ function createTools(helpers) {
     const host = current.type === 'node';
     const account = hostName(helpers) || 'root';
     const identity =
-      viaHost() || host
+      reopen && connectedAs
+        ? 'value="' + esc(connectedAs) + '" readonly'
+        : viaHost() || host
         ? 'value="' + esc(account) + '"' + (viaHost() || account !== 'root' ? ' readonly' : '')
         : '';
-    const heading = reopen ? 'Reconnect via host' : host || viaHost() ? 'Host login' : loginLabel(current);
-    const instructions = reopen
-      ? 'File access changed. Reconnect to ' +
-        esc(current.node) +
-        ' to continue. Your drafts and queued files are still here.'
-      : viaHost()
+    const form = `<form ${part('guestLogin')} method="post">
+        <label>Username<input name="username" ${identity} required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <label>Password<input name="password" type="password" required autocomplete="off"></label>
+        <button class="primary">${reopen ? 'Reconnect' : viaHost() ? 'Connect via host' : 'Open files'}</button></form>`;
+    if (reopen) return form;
+    const heading = host || viaHost() ? 'Host login' : loginLabel(current);
+    const instructions = viaHost()
         ? 'Sign in as ' + esc(account) + ' on ' + esc(current.node) + ' to browse this container.'
         : host
           ? 'Use a host account. Changes here affect the Proxmox server itself.'
           : 'Use an account inside this ' + (current.type === 'lxc' ? 'container' : 'VM') + ' with file access.';
-    const hostActions = !reopen && (host || viaHost()) && connectButton(current);
+    const hostActions = (host || viaHost()) && connectButton(current);
     return `<section class="card filelogin"><h2>${heading}</h2><p><strong>${esc(guestName())}</strong><br>${instructions} The connection closes after 10 idle minutes.</p>
+        ${readOnly() ? `<p>Read only · ${readReason()}</p>` : ''}
         ${hostActions ? `<div class="ex-access-buttons">${hostActions}${checkButton()}</div><p>Or sign in for this file pane only.</p>` : ''}
-        <form ${part('guestLogin')} method="post">
-        <label>Username<input name="username" ${identity} required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
-        <label>Password<input name="password" type="password" required autocomplete="off"></label>
-        <button class="primary">${viaHost() ? 'Connect via host' : 'Open files'}</button></form></section>`;
+        ${form}</section>`;
   }
 
   // Several panels can share the same inventory response. Copy the changed
@@ -1032,15 +1113,20 @@ function createTools(helpers) {
     panel.replaceChildren();
     panel.hidden = true;
   }
-  function promptReconnect() {
-    reopen = true;
+  function promptReconnect(reason = reopen || 'permissions') {
+    if (reason === reopen) return;
+    reopen = reason;
     const panel = $('[data-part=fileReopen]');
-    if (panel.hidden)
-      panel.innerHTML = usingSession()
-        ? `<div class="card filelogin">File access changed. ${button('reopen', 'Retry host connection')}</div>`
-        : loginForm();
+    const copy = sending && sending === clipboard.job;
+    const label = copy ? (sending.writing ? 'Copy paused at destination' : 'Copy stopped at source') : 'Disconnected';
+    const message = connectionFailures[reason] || 'File permissions changed. Reconnect to apply them.';
+    const shared = usingSession() || reason === 'SFTP_HOST_REQUIRED';
+    panel.innerHTML = `<div role="alert"><strong>${label} · ${esc(guestName())}</strong><small>${message}</small></div>
+      ${shared ? button('reopen', i('RefreshCw', 14) + 'Reconnect', 'primary') : loginForm()}`;
     panel.hidden = false;
     renderAccess();
+    if (copy) toast(label + ' · ' + guestName() + '. Reconnect to continue.');
+    panel.scrollIntoView?.({ block: 'nearest' });
   }
   function renderAccess() {
     if ($('.filelist')) {
@@ -1068,6 +1154,9 @@ function createTools(helpers) {
   }
   async function reopenHost(data = {}) {
     const gen = version;
+    if (!online(current.node) || !running().some(g =>
+        g.vmid === current.vmid && g.node === current.node && g.type === current.type))
+      throw Error('This machine moved or stopped. Save a local copy of any edits.');
     try {
       // The server closed only this container's channel. Reopen it before
       // allowing any new saves, and never retry an interrupted write.
@@ -1077,18 +1166,24 @@ function createTools(helpers) {
       throw err;
     }
     if (gen !== version) return;
-    if (reopen) {
-      resetReopen();
-      renderAccess();
+    // A write might have arrived despite a lost response. Check for new
+    // conflicts against a fresh listing before offering Paste or Upload again.
+    const restoring = reopen;
+    if (restoring) resetReopen();
+    if ($('.filelist')) {
+      let info;
+      try {
+        info = await remote('list', { path: cwd });
+      } catch (error) {
+        if (gen === version && restoring && !reopen) promptReconnect(restoring);
+        throw error;
+      }
+      if (gen !== version) return;
+      const selected = new Set([...view.selected].map((k) => listing[k]?.name));
+      listing = info.entries;
+      view.selected = new Set(listing.flatMap((entry, index) => (selected.has(entry.name) ? [index] : [])));
     }
-    if (!$('.filelist')) return;
-    const info = await remote('list', { path: cwd });
-    if (gen !== version) return;
-    const selected = new Set([...view.selected].map((k) => listing[k]?.name));
-    listing = info.entries;
-    view.selected = new Set(listing.flatMap((entry, index) => (selected.has(entry.name) ? [index] : [])));
-    displayList(view.query);
-    showQueue();
+    renderAccess();
   }
 
   function canMount() {
@@ -1262,12 +1357,15 @@ function createTools(helpers) {
   }
   function folderHint() {
     $('.filelist').classList.toggle('ex-readonly', !!readOnly());
+    if (readOnly() && !reopen)
+      $('.ex-actions').insertAdjacentHTML('afterbegin',
+        `<small class="ex-read-reason" role="status">${i('LockKeyhole', 14)}<span><strong>Read only</strong> · ${readReason()}</span></small>`);
     if (windowsRoot()) {
       for (const b of root.querySelectorAll('.ex-actions :is([data-f=mkdir],[data-f=new])')) b.disabled = true;
     }
     if (!ssh()) $('.filelist [data-f="disconnect"]')?.remove();
     $('[data-part=fileDropHint]').textContent = reopen
-      ? 'Reconnect to the host to continue.'
+      ? 'Reconnect to continue.'
       : windowsRoot()
         ? 'Choose a drive, then open a folder · 1 MiB per file · Edit existing files up to 32 KiB'
         : readOnly()
@@ -1456,9 +1554,102 @@ function createTools(helpers) {
     if (issue) throw Error(summary + ' ' + issue.trim());
     toast(done === total ? 'Deleted ' + label + '.' : 'Stopped. ' + summary);
   }
+  function onArchive(event) {
+    const row = event.target.closest('.filerow');
+    const item = listing?.[row?.dataset.key];
+    if (!item || !row || !root.contains(row) || !['compress', 'extract'].includes(event.detail)) return;
+    run(() => processArchive([item], event.detail === 'extract'));
+  }
+
+  async function processArchive(items, extract, downloadZip = false) {
+    if (!browsing() || !$('.filelist') || windowsRoot()) throw Error('Open a folder on a machine or drive first.');
+    if (extract && readOnly()) throw Error(readReason());
+    const gen = version, folder = cwd, machine = current, account = helpers.user?.();
+    const source = items.length === 1 ? items[0].name : items.length + ' selected items';
+    const prompt = archiveOptions(items, extract, listing, readOnly());
+    const hint = extract ? 'Files will be extracted to a new folder. Existing items are kept.'
+      : readOnly() ? readReason() + ' Choose a format to download a copy.'
+      : 'Folders include their contents. The originals will stay here.';
+    if (!downloadZip && !(await ask(`${source} · ${connectionLabel()}\n\n${folder}\n\n${hint} Up to 1,024 items and 128 MiB unpacked.`,
+      { form: prompt.form, title: extract ? 'Extract archive' : 'Compress files', confirmLabel: extract ? 'Extract' : 'Compress' }))) return;
+    const options = downloadZip ? { download: true, format: 'zip', name: 'Atlas-files' } : prompt.values();
+    const job = { stopped: false, controller: new AbortController() };
+    function check() {
+      if (job.stopped) throw Error('Cancelled.');
+      if (version !== gen || account !== helpers.user?.() || machine !== current || folder !== cwd || pendingAccess)
+        throw Error('Connection or permissions changed. Reopen the folder.');
+      if (!options.download && readOnly()) throw Error(readReason());
+    }
+    check();
+    sending = job;
+    const bar = $('[data-part=exSelection]');
+    bar.innerHTML = '<strong role="status"></strong>' + button('stop', 'Cancel', 'thin');
+    const progress = text => { bar.querySelector('strong').textContent = text; };
+    let changed = false;
+    const full = name => {
+      const path = join(folder, name);
+      if (backend === 'vm' ? path.length > (/^\/[A-Za-z]:\//.test(path) ? 248 : 1024)
+        : new TextEncoder().encode(path).length > 4096)
+        throw Error('A destination path is too long. Choose a shorter folder name.');
+      return path;
+    };
+    try {
+      await archiveJob(items, options, {
+        listing, check, progress, limit: maxFile(), validate: full, download,
+        async list(name) {
+          const path = full(name);
+          const result = await remote('list', { path });
+          if (result.incomplete) throw Error('A folder contains unsupported names. No archive was created.');
+          if (result.cwd !== path) throw Error('A folder moved or redirects elsewhere. Refresh before compressing.');
+          return result.entries;
+        },
+        async read(name, size) {
+          const path = full(name);
+          if (!largeFiles() && size > maxFile()) throw Error('This connection can read files up to ' + sizeLabel() + '.');
+          if (largeFiles() && size > 8 * MiB) {
+            const { token } = await remote('download', { path });
+            check();
+            return readArchiveStream(token, size, check, job.controller.signal);
+          }
+          return new Blob([decode((await remote('read', { path })).data)]);
+        },
+        async mkdir(name) {
+          check();
+          changed = true;
+          await remote('mkdir', { path: full(name) });
+        },
+        async write(name, blob) {
+          check();
+          const path = full(name);
+          changed = true;
+          if (largeFiles() && blob.size > MiB) {
+            if (!await uploadLarge(path, blob, job, sent => {
+              check();
+              progress(`Saving ${name} · ${bytes(sent)} of ${bytes(blob.size)}`);
+            })) throw Error('Upload cancelled.');
+          } else {
+            const data = encode(new Uint8Array(await blob.arrayBuffer()));
+            check();
+            await remote('write', { path, data, revision: null });
+          }
+        },
+      });
+      if (version === gen) toast(options.download ? 'Archive download started.' :
+        extract ? 'Extracted to ' + options.name + '.' : 'Created ' + options.name + '.' + options.format);
+    } finally {
+      if (version === gen) {
+        sending = null;
+        refreshSelection();
+        if (changed && !pendingAccess) await list(folder).catch(() => toast('Refresh this folder to see changes.'));
+      }
+    }
+  }
+
   async function takeSelection() {
     const files = selection(),
       gen = version;
+    if (files.some(f => f.type === 'dir') || (files.length > 1 && files.some(f => f.size > 8 * MiB)))
+      return processArchive(files, false, true);
     if (files.length === 1 && files[0].type === 'file' && needsStream(files[0]))
       return streamDownload(join(cwd, files[0].name));
     regular(files);
@@ -1603,6 +1794,7 @@ function createTools(helpers) {
     });
   }
   function transferIssue(files) {
+    if (reopen) return 'Reconnect, check this folder, then choose Paste here.';
     if (readOnly()) return 'This destination is read only.';
     if (agent()) return 'By path only replaces existing files. Choose a writable folder to add copies.';
     if (disc())
@@ -1710,7 +1902,7 @@ function createTools(helpers) {
       if (gen === version) {
         sending = null;
         if (
-          files.length < total &&
+          !reopen && files.length < total &&
           current === destination &&
           path === cwd &&
           method === backend &&
@@ -1791,7 +1983,7 @@ function createTools(helpers) {
       if (gen === version) {
         sending = null;
         refreshSelection();
-        if (items.length !== total) await list(cwd);
+        if (!reopen && items.length !== total) await list(cwd);
       }
     }
   }
@@ -1986,7 +2178,7 @@ function createTools(helpers) {
       if (gen === version) {
         sending = null;
         showQueue();
-        if (!agent() && total > queue.length) await list(dest);
+        if (!reopen && !agent() && total > queue.length) await list(dest);
       }
     }
   }
@@ -2018,7 +2210,7 @@ function createTools(helpers) {
       while (sent < file.size) {
         if (gen !== version || job.stopped) return false;
         const part = file.slice(sent, sent + chunkSize, 'application/octet-stream');
-        const { received } = await request('/api/file-chunk/' + token + '/' + sent, part);
+        const { received } = await fileRequest('/api/file-chunk/' + token + '/' + sent, part);
         if (received !== sent + part.size) throw Error('Unexpected upload position. Please retry.');
         if (gen !== version) return false;
         sent = received;
@@ -2130,7 +2322,7 @@ function createTools(helpers) {
           ${button('download', i('ArrowDownToLine', 16) + '<span>Download</span>', 'thin', 'aria-label="Download file" title="Download file"')}
           ${locked ? '' : saveButton()}
         </div>
-        <div class="ed-info"><span role="status" class="ed-state">Read only</span>
+        <div class="ed-info"><span role="status" class="ed-state">${source === null ? 'Read only · ' + (readOnly() ? readReason() : 'Binary or unsupported text encoding') : ''}</span>
           <span>${esc(guestName())} · ${via}</span>
           ${page ? '<span>Search covers this section only. Download saves the whole file.</span>' : ''}
           ${largeVM ? '<span>Existing VM files can be edited up to 32 KiB.</span>' : ''}
@@ -2284,9 +2476,9 @@ function createTools(helpers) {
       file.dirty = value !== file.original;
       if (save) save.disabled = file.saving || (!file.dirty && file.revision !== null);
       status.textContent = file.locked
-        ? file.dirty
-          ? 'Read only · Download your draft or restore write access'
-          : 'Read only'
+        ? 'Read only · ' + (file.dirty
+            ? 'Download your draft or restore write access'
+            : readOnly() ? readReason() : file.page ? 'Large file preview' : 'VM file exceeds 32 KiB')
         : file.saving
           ? 'Saving…'
           : file.dirty
@@ -2335,6 +2527,7 @@ function createTools(helpers) {
         'remove',
         'reopen',
         'take',
+        'compress',
         'get',
         'download',
         'pageStart',
@@ -2408,6 +2601,9 @@ function createTools(helpers) {
       case 'trash':
       case 'deleteSelected':
         return deleteFiles(selection());
+      case 'compress':
+      case 'extract':
+        return processArchive(selection(), a === 'extract');
       case 'take':
         return takeSelection();
       case 'release':
@@ -2545,7 +2741,8 @@ function createTools(helpers) {
           toast('File saved');
         } finally {
           if (gen === version && doc === file && area.isConnected) {
-            area.readOnly = file.saving = false;
+            file.saving = false;
+            area.readOnly = file.locked;
             file.refresh();
           }
         }
@@ -2575,6 +2772,7 @@ function createTools(helpers) {
     explorerTargets,
     dragSource,
     acceptsDrop,
+    needsReconnect: () => !!reopen,
     dropFiles,
     isBusy: () => lock,
     hasQueue: () => !!queue.length,

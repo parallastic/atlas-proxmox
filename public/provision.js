@@ -1,3 +1,4 @@
+import { disabledAttrs, setDisabled } from './page-help.js';
 import { captureSize } from './motion.js';
 import { ipv4, wizardAddresses } from './addresses.js';
 import { ask } from './dialogs.js';
@@ -118,8 +119,12 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   const diskLimit = () => Math.min(131072, Math.floor(((store()?.avail || 0) - diskExtra()) / GiB));
   const ready = () => catalog?.storage.length && catalog.media.length;
   const note = (icon, text) => `<div class="pv-note">${i(icon, 16)}<span>${esc(text)}</span></div>`;
-  const action = (key, label, cls = 'thin', disabled = false) =>
-    `<button type="button" class="${cls}" data-pv="${key}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+  const nextRestriction = () => ready() ? '' : loadError || (!catalog
+    ? 'Wait for the node’s installation options to load.'
+    : !catalog.storage.length ? 'This node has no writable disk storage for this machine.'
+    : vm() ? 'Upload an installer ISO to this node first.' : 'Upload an LXC template to this node first.');
+  const action = (key, label, cls = 'thin', reason = '') =>
+    `<button type="button" class="${cls}" data-pv="${key}" ${disabledAttrs(reason, esc)}>${label}</button>`;
   const field = (name, label, content) =>
     `<div class="pv-field"><label for="pv-${name}">${label}</label>${content}</div>`;
   const input = (name, label, attrs = '') =>
@@ -138,8 +143,8 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       ${options.map(([key, text, disabled]) => `<option value="${esc(key)}" ${key === value ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(text)}</option>`).join('')}
     </select>${i('ChevronDown', 14)}</div>`,
     );
-  const check = (name, label, disabled = false) =>
-    `<label class="pv-check"><input type="checkbox" name="${name}" ${v[name] ? 'checked' : ''} ${disabled ? 'disabled' : ''}>${label}</label>`;
+  const check = (name, label, reason = '') =>
+    `<label class="pv-check"><input type="checkbox" name="${name}" ${v[name] ? 'checked' : ''} ${disabledAttrs(reason, esc)}>${label}</label>`;
   const password = (name, label) =>
     field(
       name,
@@ -214,7 +219,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
         invalid.removeAttribute('aria-invalid');
         invalid.removeAttribute('aria-describedby');
       }
-      find('[data-pv="next"]').disabled = true;
+      setDisabled(find('[data-pv="next"]'), nextRestriction());
       find('.pv-catalog').innerHTML = sources();
     } else render();
     if (loadError) return;
@@ -240,7 +245,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
     }
     const resize = captureSize(overlay);
     find('.pv-catalog').innerHTML = sources();
-    find('[data-pv="next"]').disabled = !ready();
+    setDisabled(find('[data-pv="next"]'), nextRestriction());
     resize?.();
   }
 
@@ -261,7 +266,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       ${
         vm()
           ? `<div class="pv-row">${select('bios', 'Firmware', firmware)}
-        ${check('tpm', 'TPM 2.0', v.bios !== 'ovmf')}</div>
+        ${check('tpm', 'TPM 2.0', v.bios !== 'ovmf' && 'Choose OVMF (UEFI) firmware to enable TPM 2.0.')}</div>
         ${note(
           'HardDrive',
           (v.os === 'windows' ? 'SATA disk' : 'VirtIO SCSI disk') +
@@ -326,7 +331,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       </div><small>Use 8–128 characters for the container’s root account.</small>`
       }
       <div class="pv-boot">
-        ${check('start', 'Start after creation', !h.config().powerEnabled)}
+        ${check('start', 'Start after creation', !h.config().powerEnabled && 'Power controls are turned off in Atlas.')}
         ${check('onboot', 'Start at node boot')}
       </div>
       ${!h.config().powerEnabled ? note('Info', 'Power controls are disabled in Atlas.') : ''}
@@ -448,7 +453,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
           (
             title,
             index,
-          ) => `<button type="button" data-pv="step-${index}" ${index === step ? 'aria-current="step"' : ''} ${index >= step ? 'disabled' : ''}>
+          ) => `<button type="button" data-pv="step-${index}" ${index === step ? 'aria-current="step"' : ''} ${disabledAttrs(index === step ? 'You are on this step.' : index > step && 'Complete the earlier steps first.', esc)}>
         <span>${index < step ? i('Check', 14) : index + 1}</span>${title}</button>`,
         )
         .join('')}
@@ -461,7 +466,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
         ${
           last
             ? action('create', i('Plus', 16) + ' Create ' + kind(), 'primary')
-            : action('next', (step === 2 ? 'Review ' : 'Next ') + i('ArrowRight', 15), 'primary', !ready())
+            : action('next', (step === 2 ? 'Review ' : 'Next ') + i('ArrowRight', 15), 'primary', nextRestriction())
         }
       </div>`;
     if (step === 1) hintMemory();
@@ -577,7 +582,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
         kind() + ' created',
         vm()
           ? 'Use the console to finish installing the operating system.'
-          : 'The container is ready in Containers & VMs.',
+          : 'The container is ready on Overview.',
         close +
           action('details', 'View details', v.start && h.config().consoleEnabled ? 'thin' : 'primary') +
           (v.start && h.config().consoleEnabled

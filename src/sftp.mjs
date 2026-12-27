@@ -42,7 +42,7 @@ const revision = (path, s, data) =>
     .update(data)
     .digest('hex');
 
-function loadTargets(env) {
+function loadTargets(env, serviceIds) {
   const targets = new Map();
   if (!env.SFTP_TARGETS_FILE) return targets;
   const blocked = new Set((env.PROTECTED_IDS || '').split(',').map(Number));
@@ -56,7 +56,7 @@ function loadTargets(env) {
         !fields(
           item,
           node
-            ? ['host', 'port', 'hostKey', 'containers', 'pythonReadOnly', 'writableProtected']
+            ? ['host', 'port', 'hostKey', 'containers', 'pythonReadOnly', 'serviceReadOnly', 'writableProtected']
             : ['host', 'port', 'hostKey'],
         )
       )
@@ -75,9 +75,8 @@ function loadTargets(env) {
       )
         throw new Error();
       if (node) {
-        const containers = item.containers === undefined ? [] : item.containers;
-        const extra = item.pythonReadOnly === undefined ? [] : item.pythonReadOnly;
-        if (!Array.isArray(containers) || !Array.isArray(extra)) throw new Error();
+        const { containers = [], pythonReadOnly: extra = [], serviceReadOnly = [] } = item;
+        if (![containers, extra, serviceReadOnly].every(Array.isArray)) throw new Error();
         // A file-only exception applies exclusively to the explicit node
         // bridge. Direct SFTP and every other PROTECTED_IDS guard stay intact.
         const writes = item.writableProtected ?? [];
@@ -86,17 +85,20 @@ function loadTargets(env) {
           writes.some((cid) => !blocked.has(cid) || !containers.includes(cid) || extra.includes(cid))
         )
           throw new Error();
-        const target = { host, port, hostKey, node, containers: [...containers, ...extra] };
+        const target = { host, port, hostKey, node, containers: [...containers, ...extra, ...serviceReadOnly] };
         targets.set(id, target);
         for (const cid of target.containers) {
           if (!Number.isSafeInteger(cid) || !vmid(cid) || targets.has('lxc:' + cid)) throw new Error();
           const python = extra.includes(cid);
           if (python && (!blocked.has(cid) || Object.hasOwn(file, String(cid)))) throw new Error();
+          const service = serviceReadOnly.includes(cid);
+          if (service && (!serviceIds.includes(cid) || Object.hasOwn(file, String(cid)))) throw new Error();
           targets.set('lxc:' + cid, {
             ...target,
             container: cid,
             protected: blocked.has(cid),
-            readOnly: blocked.has(cid) && !writes.includes(cid),
+            readOnly: service || (blocked.has(cid) && !writes.includes(cid)),
+            serviceReadOnly: service,
             fileOverride: writes.includes(cid),
             python,
           });
@@ -252,7 +254,7 @@ export function createFiles({
     };
   }
 
-  const targets = loadTargets(env);
+  const targets = loadTargets(env, authority.serviceIds);
   const node = env.FILE_SESSION_NODE;
   const hostTarget = node && targets.get('node:' + node);
   if (
@@ -267,7 +269,13 @@ export function createFiles({
   const hostFor = (session, name) => hosts.get(session)?.get(name);
   const sharedTarget = (target, session) =>
     !!target.node && ((!!hostTarget && target.node === node) || !!hostFor(session, target.node));
-  const reconnect = 'Host file access ended. Sign out of Atlas and sign back in.';
+  const reconnect = 'Host file access ended. Reconnect to the node in Host access.';
+  // Codes are explicitly public. Never forward library or remote SSH errors.
+  const connectionError = (publicCode, message, status = 409) =>
+    Object.assign(new Problem(status, message), { publicCode });
+  const hostRequired = () => connectionError('SFTP_HOST_REQUIRED', reconnect);
+  const interrupted = (status = 409) => connectionError('SFTP_INTERRUPTED',
+    'The file session ended during the operation. Reconnect and check the folder before retrying.', status);
   // Fixed slots keep open channels bounded per login. Keep the legacy console
   // slot for older clients. Every slot shares the host transport and write locks.
   const channels = new Map([
@@ -466,6 +474,7 @@ export function createFiles({
     check(validPath(cwd), 400, 'Unsupported directory name.');
     const handle = await call('opendir', cwd);
     const entries = [];
+    let incomplete = false;
     try {
       while (true) {
         let page;
@@ -477,7 +486,11 @@ export function createFiles({
         } // SFTP EOF
         if (!page || !page.length) break;
         for (const { filename: name, attrs, longname } of page) {
-          if (name.includes('/') || !validPath('/' + name)) continue;
+          if (name === '.' || name === '..') continue;
+          if (!name || name.includes('/') || !validPath((cwd === '/' ? '/' : cwd + '/') + name)) {
+            incomplete = true;
+            continue;
+          }
           check(entries.length < 4096, 413, 'This directory exceeds the 4096-entry limit.');
           const type = attrs.isDirectory() ? 'dir' : attrs.isFile() ? 'file' : 'other';
           entries.push({
@@ -492,7 +505,7 @@ export function createFiles({
     } finally {
       await call('close', handle);
     }
-    return { cwd, entries };
+    return incomplete ? { cwd, entries, incomplete } : { cwd, entries };
   }
 
   async function snapshot(call, path, edit = false) {
@@ -624,6 +637,8 @@ export function createFiles({
 
   async function change(call, sftp, id, action, body) {
     const path = await entry(call, body.path);
+    if (action === 'mkdir' || (action === 'write' && body.revision === null))
+      check(path === body.path, 409, 'The destination changed. Reopen this folder.');
     const destination = body.destination && (await entry(call, body.destination));
     if (destination) {
       check(
@@ -1007,7 +1022,7 @@ export function createFiles({
       );
     if (target.node && !isRoot(session)) {
       const current = hostFor(session, target.node);
-      check(current, 409, 'Connect your own host account in Cluster first.');
+      if (!current) throw hostRequired();
       check(
         !Object.hasOwn(body, 'username') && !Object.hasOwn(body, 'password'),
         403,
@@ -1050,8 +1065,9 @@ export function createFiles({
     if (connecting) {
       if (shared) {
         check(fields(body, ['vmid', 'elevated']));
-        check(record, 409, reconnect);
+        if (!record) throw hostRequired();
       } else {
+        if (target.node && body.username === undefined && body.password === undefined) throw hostRequired();
         check(
           typeof body.username === 'string' &&
             /^[^\x00-\x20\x7f]{1,128}$/.test(body.username) &&
@@ -1083,11 +1099,13 @@ export function createFiles({
         link.client.once('close', release);
       }
     } else {
-      check(
-        link?.id === id && (link.sftp || link.reader),
-        409,
-        shared ? (record ? 'Reopen this folder.' : reconnect) : 'Reconnect to the machine.',
-      );
+      // Only signal a closed pane before any file operation has started.
+      // Never let a stale tab automatically replace a different active target.
+      if (!link) {
+        if (shared && !record) throw hostRequired();
+        throw connectionError('SFTP_PANE_CLOSED', shared ? 'Reopen this folder.' : 'Reconnect to the machine.');
+      }
+      check(link.id === id && (link.sftp || link.reader), 409, 'File pane changed. Reconnect to the machine.');
       check(validPath(body.path) && (action === 'list' || body.path !== '/'), 400, 'Use a valid absolute path.');
       if (action === 'delete') check(body.confirm === true, 400, 'Confirm file deletion.');
       if (action === 'move' || action === 'copy')
@@ -1100,9 +1118,13 @@ export function createFiles({
     link.busy = true;
     link.last = Date.now();
     const active = () => isActive(session) && links.get(session) === link;
+    const requireActive = () => {
+      check(isActive(session), 409, 'The SFTP session ended.');
+      if (links.get(session) !== link) throw interrupted();
+    };
     const call = (method, ...args) =>
       new Promise((resolve, reject) => {
-        check(active(), 409, 'The SFTP session ended.');
+        requireActive();
         if (io?.res) {
           timer.refresh();
           link.last = Date.now();
@@ -1113,8 +1135,10 @@ export function createFiles({
     async function operation() {
       // Claim the slot before waiting for login so closing/reusing an opening
       // console cannot resurrect its pending connection.
-      if (connecting && shared)
-        check((await record.ready) && active() && hostFor(session, record.node) === record, 409, reconnect);
+      if (connecting && shared) {
+        if (!(await record.ready) || hostFor(session, record.node) !== record) throw hostRequired();
+        requireActive();
+      }
       const guest = target.container || (!target.node && id);
       if (
         (target.node && !(await permitted(session, '/nodes/' + target.node, 'Sys.Console'))) ||
@@ -1137,7 +1161,7 @@ export function createFiles({
         }
       }
       if (connecting && !shared) {
-        check(active(), 409, 'The SFTP session ended.');
+        requireActive();
         const key = session.username + ':' + (target.node ? 'node:' + target.node : id);
         const limit = attempts.get(key) || { count: 0, until: Date.now() + 60000 };
         check(++limit.count <= 6, 429, 'Too many SFTP attempts. Wait a minute.');
@@ -1148,11 +1172,11 @@ export function createFiles({
         if (attempts.get(key) === limit) limit.count--;
       }
       if (connecting) {
-        check(active(), 409, 'The file session ended.');
+        requireActive();
         link.sftp = await openChannel(session, links, link, target);
       }
       if (target.python) {
-        check(active(), 409, 'The SFTP session ended.');
+        requireActive();
         const result = await readProtected(link.client, target, action, connecting ? '/' : body.path, {
           check,
           Problem,
@@ -1197,18 +1221,25 @@ export function createFiles({
         timer = setTimeout(
           () => {
             if (active()) close(session, links);
-            reject(new Problem(504, 'SFTP operation timed out. Reconnect and check the machine before retrying.'));
+            reject(connectionError('SFTP_INTERRUPTED',
+              'SFTP operation timed out. Reconnect and check the machine before retrying.', 504));
           },
           connecting ? 30000 : io?.req ? 90000 : 60000,
         );
         timer.unref();
       });
       const result = await Promise.race([operation(), timeout]);
-      check(active(), 409, 'The SFTP session ended.');
+      requireActive();
       return result;
     } catch (err) {
       if (connecting && active()) close(session, links);
       if (err instanceof Problem) throw err;
+      // SSH_FX_NO_CONNECTION / SSH_FX_CONNECTION_LOST may precede close.
+      if (!connecting && isActive(session) &&
+          (links.get(session) !== link || err.code === 6 || err.code === 7)) {
+        if (active()) close(session, links);
+        throw interrupted(502);
+      }
       if (err.code === 2) throw new Problem(404, 'File path not found.');
       if (err.code === 3) {
         // Paths stay in the local UI and out of the audit stream.
@@ -1267,8 +1298,8 @@ export function createFiles({
     }).catch(() => null);
   }
 
-  // Services and journal reads share the same authenticated, pinned host
-  // connection. Only the integer from the configured map enters a command.
+  // A serviceReadOnly entry authorizes only the SFTP reader. Keep it out of
+  // all other container commands, including login shells on protected IDs.
   async function containerAccess(session, requestedNode, id) {
     const node = requestedNode;
     if (!Number.isSafeInteger(id) || !authority.canTarget(session, id)) return null;
@@ -1279,6 +1310,7 @@ export function createFiles({
       !hostAllowed(session) ||
       !isActive(session) ||
       !target ||
+      target.serviceReadOnly ||
       target.node !== node ||
       target.container !== id ||
       !(await record.ready)

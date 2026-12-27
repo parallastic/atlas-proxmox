@@ -1,3 +1,4 @@
+import { disabledAttrs, setDisabled } from './page-help.js';
 import { ask } from './dialogs.js';
 
 const editors = new WeakMap();
@@ -124,8 +125,13 @@ export async function editMachine(g, helpers) {
     Number.isFinite(values[key]);
   const allowed = (key) =>
     editable.includes(key) && (!data.protected || ['name', 'description', 'tags'].includes(key) || limited(key));
+  const lockedField = key => disabledAttrs(!allowed(key) && (
+    data.protected ? 'Atlas protects this machine from changes to this setting.'
+      : ['memory', 'balloon'].includes(key) && editable.length ? 'Use Proxmox to edit this advanced memory configuration.'
+      : 'Atlas cannot edit this setting. Check the machine configuration in Proxmox.'
+  ), esc);
   const control = (key, attrs = '') => {
-    const locked = allowed(key) ? '' : 'disabled';
+    const locked = lockedField(key);
     const text = ['name', 'tags'].includes(key);
     const field =
       key === 'description'
@@ -165,7 +171,7 @@ export async function editMachine(g, helpers) {
       </section>
       <section>
         <div class="ms-heading">${i('Power', 17)}<h3>Startup</h3><small data-boot></small></div>
-        <label class="ms-boot"><input type="checkbox" name="onboot" ${allowed('onboot') ? '' : 'disabled'}>Start when the host boots ${allowed('onboot') ? '' : i('LockKeyhole', 12)}</label>
+        <label class="ms-boot"><input type="checkbox" name="onboot" ${lockedField('onboot')}>Start when the host boots ${allowed('onboot') ? '' : i('LockKeyhole', 12)}</label>
         ${
           data.startupAdvanced
             ? '<small>Proxmox manages this custom startup configuration.</small>'
@@ -261,7 +267,9 @@ export async function editMachine(g, helpers) {
       .filter(Boolean)
       .join(' · ');
     if (review) {
-      review.disabled = reset.disabled = state.busy || !edits.length;
+      const reason = state.busy ? 'Wait for the current request to finish.' : !edits.length && 'There are no pending changes.';
+      setDisabled(review, reason);
+      setDisabled(reset, reason);
       status.textContent = edits.length ? edits.length + (edits.length === 1 ? ' change' : ' changes') : '';
     }
   }
@@ -274,7 +282,8 @@ export async function editMachine(g, helpers) {
     }
   }
   function lock(value) {
-    state.busy = fieldset.disabled = back.disabled = value;
+    state.busy = fieldset.disabled = value;
+    setDisabled(back, value && 'Wait for the current request to finish.');
     update();
   }
   form.oninput = form.onchange = update;

@@ -60,7 +60,7 @@ atlas_existing_lxc() {
 atlas_send_lxc() (
   local id=$1 work token terminal=linux script=setup.sh arg=--native f
   local -a cmd=(pct exec "$id" --keep-env 0 --)
-  local -a files=(setup.sh scripts/setup-ui.sh scripts/setup-proxmox.sh scripts/setup-native.sh scripts/setup-connection.sh scripts/setup-check.mjs .env.example
+  local -a files=(setup.sh scripts/setup-ui.sh scripts/setup-proxmox.sh scripts/setup-native.sh scripts/setup-connection.sh scripts/setup-check.mjs scripts/setup-host.py .env.example
     Dockerfile compose.yaml package.json package-lock.json LICENSE LICENSE-Lucide.txt
     src/addresses.mjs src/audit.mjs src/login-limit.mjs src/authority.mjs src/console.mjs src/disk-growth.mjs
     src/file-access.mjs src/file-attributes.mjs src/health.mjs src/host-bridge.mjs
@@ -102,6 +102,57 @@ atlas_send_lxc() (
     /bin/bash "$work/$script" "$arg"
 )
 
+# Read the public key on the trusted host. Nothing from the container runs on PVE.
+atlas_host_access() (
+  local id=${1:-} list node key guests
+  atlas_title 'File access and sign-in'
+  list=$(pct list) || fail 'Could not list local containers.'
+  if [[ -z $id ]]; then
+    printf '%s\n' "$list"
+    ask 'Which container runs Atlas? Enter its ID or Q to cancel'
+    [[ ${answer,,} != q ]] || return 0
+    id=$answer
+  fi
+  [[ $id =~ ^[1-9][0-9]{2,8}$ ]] && [[ $(pct status "$id") == 'status: running' ]] ||
+    fail 'Choose the running Atlas LXC on this node.'
+  local -a cmd=(pct exec "$id" --keep-env 0 --)
+  local helper=/opt/atlas/current/scripts/setup-host.py
+  if "${cmd[@]}" test -f /opt/atlas/.atlas-native-v1; then
+    "${cmd[@]}" test -f "$helper" || fail 'Update the native Atlas installation to 4.9.3 or later first.'
+  else
+    # A standalone upgrade intentionally installs runtime files only. Stage just
+    # the reviewed helper from this checkout for the duration of the wizard.
+    "${cmd[@]}" test -f /opt/atlas/server.mjs || fail 'Choose the Atlas service container.'
+    [[ -f scripts/setup-host.py && ! -L scripts/setup-host.py ]] || fail 'Missing trusted file setup helper.'
+    local token work
+    token=$(< /proc/sys/kernel/random/uuid)
+    [[ $token =~ ^[a-f0-9-]{36}$ ]] || fail 'Could not allocate a temporary directory.'
+    work="/root/.atlas-host-$token"
+    helper="$work/setup-host.py"
+    "${cmd[@]}" /bin/mkdir -m 700 -- "$work"
+    trap '"${cmd[@]}" /bin/rm -f -- "$helper"; "${cmd[@]}" /bin/rmdir -- "$work"' EXIT
+    "${cmd[@]}" /bin/sh -ec 'umask 077; cat > "$1"' sh "$helper" < scripts/setup-host.py
+  fi
+  "${cmd[@]}" /usr/bin/python3 -ISB -c 'import http.client, ipaddress, tempfile' ||
+    fail "Install python3 in the Atlas LXC $id first."
+  node=$(hostname -s)
+  [[ $node =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] || fail 'Check the Proxmox node name.'
+  atlas_text "Atlas LXC $id  ·  $node"
+  ask "Set up [1] $node or [2] another node? [1]"
+  case ${answer,,} in
+    ''|1)
+      key=$(ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub | awk 'NR==1 {print $2}') ||
+        fail 'Could not read this node’s public Ed25519 host key.'
+      [[ $key =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || fail 'Check the public Ed25519 host key.'
+      guests=$(awk 'NR>1 && $1~/^[0-9]+$/ {print $1, ($NF~/^[a-zA-Z0-9_.-]+$/ ? $NF : "-")}' <<< "$list")
+      [[ ${#guests} -le 65536 ]] || fail 'Inventory too large. Use the setup helper inside Atlas.'
+      "${cmd[@]}" /usr/bin/python3 -ISB "$helper" access "$id" "$node" "$key" "$guests" ;;
+    2) "${cmd[@]}" /usr/bin/python3 -ISB "$helper" access remote ;;
+    q) return 0 ;;
+    *) fail 'Choose 1 for this host or 2 for another node.' ;;
+  esac
+)
+
 atlas_host_setup() {
   local atlas_ctid='' tool
   [[ $atlas_tty == yes ]] || fail 'Run setup from a terminal to choose and confirm an LXC.'
@@ -109,6 +160,7 @@ atlas_host_setup() {
   for tool in pct pvesh pveversion tar openssl; do
     command -v "$tool" >/dev/null || fail "Missing Proxmox tool $tool."
   done
+  if [[ $operation == access ]]; then atlas_host_access "$access_ct"; return; fi
   atlas_host_intro
   if [[ $operation == update ]]; then
     atlas_existing_lxc
@@ -119,6 +171,7 @@ atlas_host_setup() {
       atlas_option 2 'Create an LXC' 'New unprivileged Debian container'
       atlas_option 3 'How it works' 'See what runs inside the container'
       atlas_option U 'Update Atlas' 'Keep settings and replace the app'
+      atlas_option H 'File access' 'Connect a host or change automatic sign-in'
       atlas_option Q 'Quit' 'Leave this node unchanged'
       printf '\n'
       ask 'Choose [1]'
@@ -133,6 +186,7 @@ atlas_host_setup() {
           break ;;
         3) atlas_info ;;
         u) operation=update; atlas_existing_lxc; break ;;
+        h) atlas_host_access; return ;;
         q) exit 0 ;;
         *) atlas_text 'Select a listed option.' ;;
       esac
@@ -152,6 +206,7 @@ atlas_lxc_menu() {
     atlas_option 3 'Prepare only' 'Save a local configuration'
     atlas_option 4 'How it works' 'Connections, permissions and privacy'
     if [[ -f /opt/atlas/.atlas-native-v1 ]]; then atlas_option U 'Update Atlas' 'Keep settings and restart Atlas'; fi
+    if [[ -f /opt/atlas/.atlas-native-v1 ]]; then atlas_option H 'File access' 'Connect a host or change automatic sign-in'; fi
     atlas_option Q 'Quit' 'Leave this container unchanged'
     printf '\n'
     ask 'Choose [1]'
@@ -161,6 +216,7 @@ atlas_lxc_menu() {
       3) prepare=yes; return ;;
       4) atlas_info ;;
       u) if [[ -f /opt/atlas/.atlas-native-v1 ]]; then operation=update; return; fi ;;
+      h) if [[ -f /opt/atlas/.atlas-native-v1 ]]; then atlas_access_inside; fi ;;
       q) exit 0 ;;
       *) atlas_text 'Select a listed option.' ;;
     esac

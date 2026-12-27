@@ -1,3 +1,4 @@
+import { disabledProps } from './page-help.js';
 import { createElement as h, createRoot, flushSync, memo, useLayoutEffect, useMemo, useRef, useState } from './react.js';
 import { Icon } from './react-ui.js';
 import { reveal } from './motion.js';
@@ -414,7 +415,7 @@ function Packages({ model, report, title, filters, setFilters, check }) {
       h('span', { className: 'hr-pkg-options' },
         picker('packageFilter', 'Package filter', packageFilters[mode], filter, value => setFilters({ ...filters, filter: value }))),
       picker('updateSort', 'Sort packages', sorting, sort, value => setFilters({ ...filters, sort: value })),
-      action('copyPkgs', 'Copy filtered', copyFiltered, { disabled: !shown.length }, icon('Copy', 14))),
+      action('copyPkgs', 'Copy filtered', copyFiltered, disabledProps(!shown.length && 'There are no matching packages to copy.'), icon('Copy', 14))),
     h(PackageList, { key: 'packages', mode, all, report, shown, setFilters, active: model.active }),
   ];
 }
@@ -474,7 +475,7 @@ function Details({ model, selected, pending, report, filters, setFilters, check,
         action('inspect', 'Details', () => helpers.showGuest(g), { hidden: !g.vmid }),
         action('terminal', 'Console', () => g.vmid ? helpers.openMachine(g.vmid, 'console') : helpers.hostShell(node),
           { hidden: !terminal }, icon('SquareTerminal')),
-        access === 'ready' && action('checkOne', 'Check now', check, { disabled: pending != null }, icon('RefreshCw', 14)))),
+        access === 'ready' && action('checkOne', 'Check now', check, disabledProps(pending != null && 'Wait for the current package check to finish.'), icon('RefreshCw', 14)))),
     access !== 'ready' ? h(HostAccess, { model, access, verify, connect })
       : h('div', { className: 'hr-info' },
         h(ReportInfo, { model, report, title, checking: selected === pending, showCommands })),
@@ -565,12 +566,13 @@ function Updates({ model }) {
     h('div', { className: 'panelhead' },
       h('div', { className: 'controls' }, h('h2', null, 'Package updates'), h('span', { className: 'hr-host' }, node)),
       ready && h('div', { className: 'controls' },
-        action('stop', 'Stop after this machine', stop, { hidden: pending == null, disabled: !!progress.stopping }),
+        action('stop', 'Stop after this machine', stop, { hidden: pending == null, ...disabledProps(progress.stopping && 'Atlas will stop after this machine.') }),
         action('checkRemaining', 'Check remaining', () => run(remaining), {
           hidden: pending != null || !remaining.length || !reports.some(Boolean),
         }),
         action('checkAll', visible.length === machines.length ? 'Check all' : 'Check filtered',
-          () => run(visible), { className: 'primary', disabled: pending != null || !visible.length }, icon('RefreshCw')))),
+          () => run(visible), { className: 'primary', ...disabledProps(pending != null
+            ? 'A package check is already running.' : !visible.length && 'No machines match the current filters.') }, icon('RefreshCw')))),
     ready && h(Coverage, { reports, scope, narrow }),
     h('div', { className: 'hr-summary hr-check-status', role: 'status' },
       ready ? status : machines.length + (machines.length === 1 ? ' host' : ' machines') + ' on ' + node + ' · Package checks require host access.'),

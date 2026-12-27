@@ -1,3 +1,4 @@
+import { setDisabled } from './page-help.js';
 import { canUseSudo, isOwner } from './access.js';
 // One small request budget across fast page switches. Each mounted page only
 // retains its own snapshot and releases it when its section is replaced.
@@ -216,7 +217,7 @@ export async function showServices(el, helpers, focusId = null, showPorts = fals
     return `<section class="sv-ports" aria-label="Ports for ${esc(row.name)}">
       <div class="sv-port-head"><strong>Listening ports${pending || !ports.length ? '' : ' · ' + ports.length}</strong>
       ${!pending && ports.length ? `<button type="button" class="textbtn" data-sv="copy-ports">${i('Copy', 14)} Copy list</button>` : ''}
-      <button type="button" class="ib" data-sv="refresh-ports" title="Refresh ports" aria-label="Refresh ports" ${pending ? 'disabled' : ''}>${i('RefreshCw', 15)}</button></div>
+      <button type="button" class="ib" data-sv="refresh-ports" title="Refresh ports" aria-label="Refresh ports" ${pending ? 'disabled aria-description="Atlas is already checking listening ports."' : ''}>${i('RefreshCw', 15)}</button></div>
       ${
         message
           ? `<div class="sv-message" role="status">${esc(message)}</div>`
@@ -330,10 +331,11 @@ export async function showServices(el, helpers, focusId = null, showPorts = fals
     if (sort.value === 'name') visible.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
     if (sort.value === 'count') visible.sort((a, b) => b.matches.length - a.matches.length || a.id - b.id);
     if (sort.value === 'id') visible.sort((a, b) => a.id - b.id);
-    find('[data-sv=copy]').disabled = busy || !visible.some((row) => row.matches.length);
+    setDisabled(find('[data-sv=copy]'), busy ? 'Wait for the service check to finish.'
+      : !visible.some(row => row.matches.length) && 'There are no visible services to copy.');
     const allOpen = visible.length && visible.every((g) => g.open);
     toggle.textContent = allOpen ? 'Collapse all' : 'Expand all';
-    toggle.disabled = !visible.length;
+    setDisabled(toggle, !visible.length && 'No containers match the current filters.');
     const progress = hostIssue
       ? 'Service check unavailable'
       : busy
@@ -432,7 +434,8 @@ export async function showServices(el, helpers, focusId = null, showPorts = fals
   async function load(force = false) {
     if (busy || !valid()) return;
     checked = 0;
-    busy = refresh.disabled = true;
+    busy = true;
+    setDisabled(refresh, 'A service check is already running.');
     hostIssue = '';
     generation++;
     for (const row of list) {
@@ -494,7 +497,8 @@ export async function showServices(el, helpers, focusId = null, showPorts = fals
     }
     await Promise.all([worker(), worker(), worker(), addresses]);
     if (!valid()) return;
-    busy = refresh.disabled = false;
+    busy = false;
+    setDisabled(refresh, '');
     list.sort((a, b) => group(a.data) - group(b.data) || order(a.data) - order(b.data) || a.id - b.id);
     updated = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     render();

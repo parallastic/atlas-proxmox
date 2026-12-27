@@ -99,6 +99,7 @@ test('constrained Proxmox gateway', async (t) => {
   const calls = [];
   let powerState = { status: 'running' };
   let powerResult = 'UPID:test';
+  let deletionFixture;
   let rootMfa = false;
   let hostConsole = true;
   const upstream = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (req, res) => {
@@ -122,6 +123,7 @@ test('constrained Proxmox gateway', async (t) => {
     }
     const user = decodeURIComponent(req.headers.cookie || '').split(':')[1];
     if (!user || user === 'expired@pve') return send(null, 401);
+    if (deletionFixture) return deletionFixture(req, send);
     if (user === 'limited@pve') return send('private permission details', 403);
     if (req.url === '/api2/json/access/permissions?path=%2F' && user === 'maintainer@pam')
       return send({ '/': { 'Sys.Console': 1, 'Sys.Modify': 1, 'Permissions.Modify': 1, 'VM.Console': 1 } });
@@ -590,6 +592,106 @@ test('constrained Proxmox gateway', async (t) => {
   });
 
   const rootCredentials = { ...credentials, username: 'root@pam' };
+  await t.test('machine deletion is a separate, owner-only operation with both local switches', async () => {
+    const target = { node: 'lab', type: 'qemu', vmid: 210 };
+    for (const overrides of [{}, { ENABLE_MACHINE_SETTINGS: '1', ENABLE_POWER: '0' }]) {
+      const disabled = await launch(overrides);
+      const { cookie } = await disabled('login', { body: rootCredentials });
+      const start = calls.length;
+      assert.equal((await disabled('machine/delete-preview', { cookie, body: target })).status, 403);
+      assert.equal((await disabled('machine/delete', { cookie, body: target })).status, 403);
+      assert.equal(calls.length, start);
+    }
+    const app = await launch({ ENABLE_MACHINE_SETTINGS: '1', ATLAS_SERVICE_IDS: '211' });
+    const { cookie } = await app('login', { body: rootCredentials });
+    const other = await app('login', { body: credentials });
+    const before = calls.length;
+    assert.equal((await app('machine/delete-preview', { body: target })).status, 401);
+    assert.equal((await app('machine/delete-preview', { cookie: other.cookie, body: target })).status, 403);
+    assert.equal((await app('power', { cookie, body: { ...target, action: 'delete' } })).status, 400);
+    for (const patch of [{ vmid: 110 }, { vmid: 211 }, { vmid: '210' }, { node: '../lab' }, { type: 'node' }]) {
+      const body = { ...target, ...patch };
+      assert.ok((await app('machine/delete-preview', { cookie, body })).status >= 400);
+    }
+    assert.equal(calls.length, before);
+  });
+  await t.test('VM and LXC deletion recheck identity and state and send one empty, authenticated DELETE', async (t) => {
+    const app = await launch({ ENABLE_MACHINE_SETTINGS: '1' });
+    const { cookie } = await app('login', { body: rootCredentials });
+    const second = await app('login', { body: rootCredentials });
+    const journal = [];
+    t.mock.method(console, 'log', line => journal.push(JSON.parse(line)));
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    t.after(() => { deletionFixture = undefined; });
+    for (const type of ['qemu', 'lxc']) {
+      const vm = type === 'qemu', vmid = vm ? 210 : 212, node = 'lab';
+      const id = { node, type, vmid };
+      const guest = { ...id, name: 'sensitive-name', status: 'stopped' };
+      const digest = 'b'.repeat(40);
+      const live = { ...guest, uid: 'guest-identity', ha: { managed: 0 } };
+      const cfg = { digest, [vm ? 'name' : 'hostname']: guest.name, description: 'private' };
+      const base = '/api2/json/nodes/lab/' + type + '/' + vmid;
+      const upid = 'UPID:lab:ABC:A:9000:' + (vm ? 'qmdestroy' : 'vzdestroy') + ':' + vmid + ':root@pam:';
+      const start = calls.length;
+      let state = {};
+      deletionFixture = (req, send) => {
+        if (req.url === '/api2/json/access/permissions?path=%2Fvms%2F' + vmid)
+          return send({ ['/vms/' + vmid]: state.denied ? {} : { 'VM.Allocate': 0 } });
+        if (req.url === '/api2/json/cluster/resources?type=vm') return send([{ ...guest, ...state.guest }]);
+        if (req.url === base + '/config') return send({ ...cfg, ...state.cfg });
+        if (req.url === base + '/status/current') return send({ ...live, ...state.live });
+        if (req.url === base && req.method === 'DELETE') return send(upid);
+        if (req.url === '/api2/json/nodes/lab/tasks/' + encodeURIComponent(upid) + '/status')
+          return send({ status: 'stopped', exitstatus: 'OK', log: 'private' });
+        return send(null, 404);
+      };
+      const preview = async () => {
+        const reply = await app('machine/delete-preview', { cookie, body: id });
+        assert.equal(reply.status, 200);
+        assert.deepEqual(reply.data, { ...id, name: guest.name, digest, confirmation: 'DELETE ' + (vm ? 'VM ' : 'LXC ') + vmid });
+        return reply.data;
+      };
+      const remove = (body, owner = cookie) => app('machine/delete', { cookie: owner, body });
+      const body = await preview();
+      for (const patch of [{ confirmation: 'DELETE' }, { confirmation: body.confirmation + ' ' },
+        { name: 'other' }, { digest: 'a'.repeat(40) }, { node: 'other' }, { purge: 1 }, { force: 1 },
+        { skiplock: true }, { 'destroy-unreferenced-disks': 1 }])
+        assert.ok((await remove({ ...body, ...patch })).status >= 400);
+      assert.equal((await remove(body, second.cookie)).status, 409);
+      now += 300001;
+      assert.equal((await remove(body)).status, 409);
+      for (const stale of [
+        { denied: true }, { guest: { node: 'other' } }, { guest: { type: vm ? 'lxc' : 'qemu' } },
+        { guest: { template: 1 } }, { guest: { hastate: 'stopped' } }, { cfg: { lock: 'backup' } },
+        { cfg: { protection: '1' } }, { cfg: { digest: 'f'.repeat(40) } }, { live: { name: 'other' } },
+        { live: { uid: 'replacement' } }, { live: { status: 'running' } }, { live: { qmpstatus: 'paused' } },
+        { live: { ha: { managed: 1 } } }, { live: { ha: null } }, { live: { vmid: 215 } },
+      ]) {
+        const verified = await preview();
+        state = stale;
+        assert.equal((await remove(verified)).status, stale.denied ? 403 : 409);
+        state = {};
+      }
+      assert.equal(calls.slice(start).some(req => req.method !== 'GET'), false);
+      const verified = await preview();
+      const replies = await Promise.all([remove(verified), remove(verified)]);
+      assert.deepEqual(replies.map(r => r.status).sort(), [200, 409]);
+      assert.deepEqual(replies.find(r => r.status === 200).data, { upid });
+      const writes = calls.slice(start).filter(req => req.method !== 'GET');
+      assert.equal(writes.length, 1);
+      assert.equal(writes[0].path, base);
+      assert.equal(writes[0].method, 'DELETE');
+      assert.equal(writes[0].headers.csrfpreventiontoken, 'sample-csrf');
+      assert.equal(writes[0].headers.cookie, 'PVEAuthCookie=' + token('root@pam'));
+      assert.deepEqual(writes[0].body, {});
+      const status = (cookie) => app('machine/delete-status', { cookie, body: { node, upid } });
+      assert.equal((await status(second.cookie)).status, 403);
+      assert.deepEqual((await status(cookie)).data, { status: 'stopped', exitstatus: 'OK' });
+    }
+    assert.equal(journal.filter(r => r.event === 'machine.delete' && r.outcome === 'accepted').length, 2);
+    assert.doesNotMatch(JSON.stringify(journal), /sensitive-name|private|sample-csrf|guest-identity|DELETE VM/);
+  });
   await t.test(
     'metrics request returns only the permitted live CPU, RAM and machine identity fields',
     async () => {

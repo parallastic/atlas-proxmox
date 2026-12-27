@@ -915,6 +915,71 @@
 .ac-bar .ac-new-shell span {
   display: none;
 }
+.ac-bar .ac-edit span {
+  display: none;
+}
+@container pane (min-width: 900px) {
+  .ac-bar .ac-edit {
+    width: auto;
+    gap: 5px;
+    padding-inline: 8px;
+    font-size: 0.76rem;
+  }
+  .ac-bar .ac-edit span {
+    display: inline;
+  }
+}
+.ac-command {
+  flex: none;
+  padding: 8px 10px 7px;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+.ac-command > div {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ac-command input {
+  min-width: 0;
+  flex: 1;
+  height: 33px;
+  padding: 4px 9px;
+  font: 14px/1.4 'Atlas Mono', monospace;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  caret-color: var(--orange);
+  user-select: text;
+}
+.ac-command input:focus {
+  outline: none;
+  border-color: var(--orange);
+}
+.ac-command .primary {
+  padding: 0 11px;
+  height: 33px;
+  font-size: 0.8rem;
+}
+.ac-command small {
+  display: block;
+  margin-top: 5px;
+  color: var(--dim);
+  font-size: 0.73rem;
+  line-height: 1.4;
+}
+.ac-command:has([aria-invalid=true]) small {
+  color: var(--red);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ac-command {
+    animation: ac-command-in 170ms ease-out;
+  }
+  @keyframes ac-command-in {
+    from { transform: translateY(4px); opacity: 0; }
+  }
+}
 @container pane (min-width: 820px) {
   .ac-bar .ac-new-shell {
     width: auto;

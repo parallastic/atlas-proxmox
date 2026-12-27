@@ -162,10 +162,13 @@ export function createInfrastructure({ check, only, guestPath, pve, isActive, co
       const ports = net.links.map((r) => pick(r, links)),
         bridges = ports.filter((r) => bridgeTypes.has(r.type) && flag(r.active)).map((r) => r.iface);
       const rev = revision([ports.map((r) => [r.iface, r.type, flag(r.active)]), net.changes, cfg?.digest]);
-      const writable =
-        config.networkAdminEnabled &&
-        !protectedMachine &&
-        (!machine || (config.machineSettingsEnabled && !cfg.template && !cfg.lock));
+      const readOnlyReason = protectedMachine ? 'protected'
+        : cfg?.template ? 'template'
+        : cfg?.lock ? 'locked'
+        : !config.networkAdminEnabled ? 'disabled'
+        : machine && !config.machineSettingsEnabled ? 'settings'
+        : null;
+      const writable = readOnlyReason === null;
       if (!review)
         return {
           links: ports,
@@ -174,6 +177,7 @@ export function createInfrastructure({ check, only, guestPath, pve, isActive, co
           adapters: cfg ? nicList(cfg) : [],
           bridges,
           writable,
+          readOnlyReason,
           revision: rev,
         };
       check(writable, 403, 'Network changes are locked for this target.');

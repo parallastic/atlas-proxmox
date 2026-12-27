@@ -381,7 +381,9 @@ export async function showInfrastructure(el, view, h) {
         button('tasks', 'Task history') +
         button('errors', 'Error logs') +
         (h.canHostShell?.(node) ? button('shell', 'Host Shell') : '');
-      note = 'For management, cluster and access services, you can only view logs.';
+      note = h.config?.()?.serviceAdminEnabled === false
+        ? 'Service actions are turned off in Atlas. Logs are still available.'
+        : 'Start and restart appear only for supported services in an eligible state. Management, cluster and access services allow logs only.';
     } else if (network) {
       stats =
         stat('Active links', links.filter((r) => on(r.active)).length + ' / ' + links.length, node, 'good') +
@@ -437,7 +439,16 @@ export async function showInfrastructure(el, view, h) {
         note += '   ·   ' + ruleRestriction();
       }
     }
-    if (network && !writable) note += '   ·   Changes locked for this target.';
+    if (network && !writable) {
+      const reason = {
+        disabled: 'Network changes are turned off in Atlas.',
+        settings: 'Editing adapters also requires Machine settings to be enabled in Atlas.',
+        protected: 'Atlas protects this machine from network changes.',
+        template: 'Templates have read-only network settings.',
+        locked: 'Proxmox has locked this machine. Refresh after the operation finishes.',
+      }[data.readOnlyReason];
+      note = (reason || 'This target is read only. Refresh to check access.') + (changes ? ' ' + note : '');
+    }
     summary.innerHTML = `<div class="ix-stats">${stats}</div><div class="ix-nav ix-info"><small>${e(note)}</small>${tools(acts)}</div>${rest}`;
     after.innerHTML = '';
     if (network && m && links.length)

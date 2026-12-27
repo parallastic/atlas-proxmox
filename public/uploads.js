@@ -1,3 +1,4 @@
+import { disabledAttrs, setDisabled } from './page-help.js';
 import { ask } from './dialogs.js';
 
 // Keep transfer and filter state separate from the app's periodic page renders.
@@ -249,6 +250,15 @@ export function createUploads({
       Number(row.ctime) > 0
     );
   }
+  const deleteWait = () => removal ? 'Wait for the current deletion to finish.'
+    : transfer ? 'Finish or cancel the current upload first.'
+    : loading ? 'Wait for the storage list to load.' : '';
+  function deleteRestriction(row) {
+    if (!['iso', 'vztmpl'].includes(row.content)) return 'Atlas only deletes ISO images and LXC templates here.';
+    if (Number(row.protected) || row.vmid != null) return 'Atlas cannot delete protected files or machine volumes here.';
+    if (!config().mediaDeleteEnabled) return 'Deleting media requires an Atlas owner and the Delete media setting.';
+    return removable(row) ? deleteWait() : 'Atlas cannot verify the volume ID, file size or creation time for safe deletion.';
+  }
   function deleteButton(row) {
     if (!removable(row)) return '';
     const pending = removal && here(removal) && removal.volid === row.volid;
@@ -259,7 +269,7 @@ export function createUploads({
       'aria-label="Delete ' +
         esc(fileName(row)) +
         '" title="Delete file" ' +
-        (removal || transfer || loading ? 'disabled' : ''),
+        disabledAttrs(deleteWait(), esc),
     );
   }
   function paintRows() {
@@ -300,6 +310,7 @@ export function createUploads({
       ['Volume ID', row.volid],
       ['Content', fileKind(row)],
       ['Format', row.format],
+      ['Deletion', deleteRestriction(row) || undefined],
       ['VM or LXC ID', row.vmid],
       ['Size', bytes(row.size)],
       ['Created', date(row.ctime, true)],
@@ -425,7 +436,7 @@ export function createUploads({
       content +
       `<div class="up-note ${noteError ? 'bad' : ''}" role="${noteError ? 'alert' : 'status'}">${esc(removal ? 'Deleting ' + removal.volid + ' on ' + removal.node + '…' : note)}</div>`;
     for (const button of section.querySelectorAll('.up-remove'))
-      button.disabled = !!(transfer || removal || loading);
+      setDisabled(button, deleteWait());
     if (t && !['ready'].includes(t.stage)) progress(t);
   }
   function progress(t) {

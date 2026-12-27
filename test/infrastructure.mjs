@@ -235,6 +235,29 @@ test('adapter edits preserve all other VM and LXC options and submit the digest'
   }
 });
 
+test('network summaries explain the same gates used for adapter changes', async () => {
+  const f = fixture();
+  const cfg = f.data[ctPath + '/config'];
+  const check = async (reason, target = ct) => {
+    const result = await f.call({ ...target, view: 'network' });
+    assert.equal(result.readOnlyReason, reason);
+    assert.equal(result.writable, reason === null);
+  };
+  await check(null);
+  f.config.machineSettingsEnabled = false;
+  await check('settings');
+  await check(null, host);
+  f.config.networkAdminEnabled = false;
+  await check('disabled', host);
+  cfg.lock = 'backup';
+  await check('locked');
+  cfg.template = 1;
+  await check('template');
+  f.config.protectedIds = [ct.vmid];
+  await check('protected');
+  assert.equal(f.writes.length, 0);
+});
+
 test('reject locked, protected, unchanged or stale adapters and invalid network options', async () => {
   const f = fixture();
   for (const overrides of [

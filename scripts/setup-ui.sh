@@ -158,7 +158,7 @@ atlas_menu() {
 # Options map only to the listed keys. Read their defaults as data.
 atlas_keys=(ENABLE_CONSOLE ENABLE_NODE_SHELL ENABLE_POWER ENABLE_SNAPSHOT ENABLE_BACKUP ENABLE_MACHINE_SETTINGS ENABLE_UPLOAD PERSIST_WORKSPACE ENABLE_USER_ADMIN ENABLE_NETWORK_ADMIN ENABLE_FIREWALL_ADMIN ENABLE_SERVICE_ADMIN ENABLE_EXTRA_SHELLS ENABLE_MACHINE_CREATE ENABLE_MEDIA_DELETE ENABLE_NODE_RESTART ENABLE_VM_EXPLORER)
 atlas_labels=('Consoles' 'Host Shell' 'Power controls' 'Snapshots' 'Backups' 'Machine settings' 'Uploads' 'Remember layout' 'User accounts' 'Network changes' 'Firewall changes' 'Service actions' 'Extra LXC shells' 'Create VMs and LXCs' 'Delete media' 'Node reboot' 'Browse VM')
-atlas_hints=('Stream a VM or container' 'Use a node terminal' 'VM and LXC actions within Proxmox permissions' 'Take a snapshot before changes' 'Send a backup to PVE storage' 'Edit CPU, RAM and startup' 'Send images to PVE storage' 'Save paths and pins in this browser' 'Add users and set PVE passwords' 'Edit adapters and stage bridges' 'Owners can add rules and edit policy' 'Start or restart approved services' 'Owner root sessions on mapped LXCs' 'Owners can provision new machines' 'Owners can delete ISOs and LXC templates' 'Owners only. Interrupts all guests on the node' 'Owner file access via QEMU guest agent')
+atlas_hints=('Stream a VM or container' 'Use a node terminal' 'Start, stop or restart VMs and LXCs' 'Take a snapshot before changes' 'Send a backup to PVE storage' 'Edit CPU, RAM and startup' 'Send images to PVE storage' 'Save paths and pins in this browser' 'Add users and set PVE passwords' 'Edit adapters and stage bridges' 'Owners can add rules and edit policy' 'Start or restart approved services' 'Owner root sessions on mapped LXCs' 'Owners can provision new machines' 'Owners can delete ISOs and LXC templates' 'Owners only. Interrupts every guest.' 'Owner file access via QEMU guest agent')
 atlas_flags=()
 declare -A atlas_index=()
 atlas_defaults() {
@@ -170,11 +170,58 @@ atlas_defaults() {
     atlas_flags+=("$value")
   done
 }
+# Stage a complete line so a typo or declined permission leaves the draft intact.
+atlas_toggle_features() {
+  local mode=$1 line=$2 number idx
+  local console=${atlas_index[ENABLE_CONSOLE]} vm=${atlas_index[ENABLE_VM_EXPLORER]}
+  local -a picks next=("${atlas_flags[@]}")
+  if [[ ! $line =~ ^[0-9,[:blank:]]+$ || $line =~ (^|,)[[:blank:]]*(,|$) ]]; then
+    atlas_text 'Separate numbers with spaces or commas. No changes made.'
+    return 1
+  fi
+  read -r -a picks <<< "${line//,/ }"
+  for number in "${picks[@]}"; do
+    if [[ ! $number =~ ^[1-9][0-9]?$ ]] || (( number > ${#atlas_keys[@]} )); then
+      atlas_text "Use numbers from 1 to ${#atlas_keys[@]}. No changes made."
+      return 1
+    fi
+    idx=$((number-1))
+    if [[ ${next[idx]} != "${atlas_flags[idx]}" ]]; then
+      atlas_text "Number $number was listed twice. No changes made."
+      return 1
+    fi
+    if [[ $mode == install && ${atlas_keys[idx]} == ENABLE_NODE_RESTART ]]; then
+      atlas_text 'Node reboot stays off during installation. No changes made.'
+      return 1
+    fi
+    next[idx]=$((1-next[idx]))
+  done
+  if [[ $mode == install && ${next[console]} == 0 ]]; then
+    for idx in "${atlas_index[ENABLE_NODE_SHELL]}" "${atlas_index[ENABLE_EXTRA_SHELLS]}"; do
+      if [[ ${next[idx]} == 1 && ${atlas_flags[idx]} == 0 ]]; then
+        atlas_text 'Enable Consoles to use shells. No changes made.'
+        return 1
+      fi
+      next[idx]=0
+    done
+  fi
+  if [[ ${next[vm]} == 1 && ${atlas_flags[vm]} == 0 ]]; then
+    atlas_title 'Privileged VM file access'
+    atlas_text 'Owners can read, change and permanently delete guest files.'
+    atlas_text 'Operations run with the QEMU guest agent’s privileges, often root or SYSTEM.'
+    atlas_note 'Enable the agent in Proxmox and run it inside each eligible VM.'
+    atlas_note 'Linux needs /usr/bin/python3. Windows needs powershell.exe.'
+    ask 'Enable Browse VM with these privileges? [y/N]'
+    case ${answer,,} in y|yes) ;; *) atlas_text 'Selection cancelled. No changes made.'; return 1 ;; esac
+  fi
+  atlas_flags=("${next[@]}")
+}
 atlas_features() {
-  local i state idx hint mode=${1:-install}
+  local i state hint mode=${1:-install}
   while true; do
     atlas_title 'Choose features'
-    atlas_note 'Select a number to toggle. Proxmox permissions still apply.'
+    atlas_note 'Toggle one or more, e.g. 3 6 14 or 3,6,14. Proxmox permissions apply.'
+    atlas_note 'Power + Machine settings allow owners to delete stopped guests.'
     if [[ $mode == existing ]]; then
       atlas_note 'Only selected flags change. Q cancels. SSH and sudo stay unchanged.'
       atlas_note 'Node reboot affects the whole host and its guests. It requires Power.'
@@ -185,47 +232,23 @@ atlas_features() {
     for i in "${!atlas_keys[@]}"; do
       state="${atlas_muted}OFF${atlas_reset}"
       if [[ ${atlas_flags[i]} == 1 ]]; then state="${atlas_green}ON ${atlas_reset}"; fi
-      printf '%s%s[%d]%s  %s  %-17s' "$atlas_indent" "$atlas_orange" "$((i+1))" "$atlas_reset" "$state" "${atlas_labels[i]}"
+      printf '%s%s%-6s%s%s  %-21s' "$atlas_indent" "$atlas_orange" "[$((i+1))]" "$atlas_reset" "$state" "${atlas_labels[i]}"
       if (( atlas_cols < 72 )); then printf '\n%s     ' "$atlas_indent"; fi
       hint=${atlas_hints[i]}
       if [[ $mode == install && ${atlas_keys[i]} == ENABLE_NODE_RESTART ]]; then
-        hint='Locked during install. Review separately after setup.'
+        hint='Locked until setup is complete.'
       fi
       printf '%s%s%s\n' "$atlas_muted" "$hint" "$atlas_reset"
     done
     printf '\n'
-    ask "Toggle 1-${#atlas_keys[@]} or press Enter to review"
-    case "$answer" in
-      '') return ;;
-      q|Q) atlas_text 'Cancelled. No settings saved.'; exit 0 ;;
-      [1-9]|1[0-7])
-        idx=$((answer-1))
-        if (( idx >= ${#atlas_keys[@]} )); then continue; fi
-        if [[ $mode == install && ${atlas_keys[idx]} == ENABLE_NODE_RESTART ]]; then
-          atlas_note 'Node reboot stays off during installation.'
-          continue
-        fi
-        if [[ ${atlas_keys[idx]} == ENABLE_VM_EXPLORER && ${atlas_flags[idx]} == 0 ]]; then
-          atlas_title 'Privileged VM file access'
-          atlas_text 'Owners can read, change and permanently delete guest files.'
-          atlas_text 'Operations run with the QEMU guest agent’s privileges, often root or SYSTEM.'
-          atlas_note 'Enable the agent in Proxmox and run it inside each eligible VM.'
-          atlas_note 'Linux needs /usr/bin/python3. Windows needs powershell.exe.'
-          ask 'Enable Browse VM with these privileges? [y/N]'
-          case ${answer,,} in y|yes) ;; *) continue ;; esac
-        fi
-        if [[ $mode == existing ]]; then
-          atlas_flags[idx]=$((1-atlas_flags[idx]))
-          continue
-        fi
-        if (( (idx == 1 || idx == 12) && atlas_flags[0] == 0 )); then
-          atlas_text 'Enable Consoles before turning on shells.'
-          continue
-        fi
-        atlas_flags[idx]=$((1-atlas_flags[idx]))
-        if (( atlas_flags[0] == 0 )); then atlas_flags[1]=0; atlas_flags[12]=0; fi ;;
-      *) atlas_text 'Use one number at a time.' ;;
-    esac
+    while true; do
+      ask "Toggle 1-${#atlas_keys[@]} or press Enter to review"
+      case "$answer" in
+        '') return ;;
+        q|Q) atlas_text 'Cancelled. No settings saved.'; exit 0 ;;
+        *) if atlas_toggle_features "$mode" "$answer"; then break; fi ;;
+      esac
+    done
   done
 }
 # Native edits run in a child shell. Only changed flags go back on fd 3.
@@ -258,7 +281,7 @@ atlas_control() {
   fi
 }
 atlas_review() {
-  local i selected pick
+  local i selected pick key
   local power=${atlas_index[ENABLE_POWER]} firewall=${atlas_index[ENABLE_FIREWALL_ADMIN]}
   while true; do
     selected=''
@@ -274,9 +297,10 @@ atlas_review() {
     atlas_text "Enabled           ${selected:-None of the optional features}"
     atlas_note 'Host SSH, sudo and node restart stay off.'
     atlas_title 'Optional controls'
+    atlas_option M 'Manage machines' 'Enable power, settings and VM/LXC creation'
+    atlas_note 'Power + Machine settings allow owners to delete stopped guests.'
     atlas_control 'VM and LXC power' P "$power" 'Start, stop and restart unavailable'
     atlas_control 'Firewall editing' F "$firewall" 'Owners can view rules only'
-    atlas_note 'Press P or F to toggle. Review your choices before saving.'
     atlas_note 'Power follows Proxmox permissions. Only owners can edit rules.'
     if [[ ${atlas_flags[firewall]} == 1 ]]; then
       atlas_note 'Applying firewall changes can block access. Keep a recovery console.'
@@ -303,6 +327,10 @@ atlas_review() {
       2) if [[ $runtime != native ]]; then prepare=yes; return; fi ;;
       3) edit=yes; return ;;
       4) atlas_features ;;
+      m|M)
+        for key in ENABLE_POWER ENABLE_MACHINE_SETTINGS ENABLE_MACHINE_CREATE; do
+          atlas_flags[${atlas_index[$key]}]=1
+        done ;;
       p|P) atlas_flags[power]=$((1-atlas_flags[power])) ;;
       f|F) atlas_flags[firewall]=$((1-atlas_flags[firewall])) ;;
       q|Q) atlas_text 'Cancelled. No settings saved.'; exit 0 ;;

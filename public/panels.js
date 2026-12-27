@@ -321,16 +321,22 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     const p = available(g);
     if (p) reveal(p, 'errors', restore);
   }
-  async function files(g, incoming, { restore = false } = {}) {
+  async function files(g, incoming, { restore = false, directory } = {}) {
     if (document.fullscreenElement) await document.exitFullscreen();
     if (!h.user() || !g) return;
     const p = available(g);
     if (!p || !reveal(p, 'files', restore)) return;
     if (p.changing || p.tools.isBusy()) {
       if (incoming?.length) toast('Wait for the file operation to finish before dropping files.');
+      else if (directory) toast('Wait for the current file operation before opening the terminal folder.');
       return;
     }
-    if (!incoming?.length && p.tools.getTarget()) return;
+    if (restore || incoming?.length) directory = undefined;
+    if (!incoming?.length && !directory && p.tools.getTarget()) return;
+    if (directory && (p.tools.hasQueue() || p.tools.unsaved())) {
+      toast('Finish or clear your current file changes before opening the terminal folder.');
+      return;
+    }
     const choice = targets.get(p.id);
     const saved =
       choice?.type === 'node'
@@ -345,10 +351,10 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
                 row.type === choice.type &&
                 row.status === 'running',
             );
-    const dest = incoming?.length ? g : saved || g;
+    const dest = incoming?.length || directory ? g : saved || g;
     p.changing = true;
     try {
-      await p.tools.pick(dest, incoming);
+      await p.tools.pick(dest, incoming, directory);
       if (get(p.id) !== p) return;
       const actual = p.tools.getTarget();
       if (actual && !incoming?.length) targets.set(p.id, actual);

@@ -43,6 +43,40 @@
   color: var(--red);
   font-size: 0.9rem;
 }
+[data-part='fileReopen']:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: var(--tint);
+  border-inline-start: 3px solid var(--orange);
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+  max-height: 11rem;
+  overflow: auto;
+}
+[data-part='fileReopen'] > div {
+  flex: 1 1 14rem;
+}
+[data-part='fileReopen'] small {
+  display: block;
+  color: var(--dim);
+  margin-top: 3px;
+  font-size: 0.8rem;
+}
+[data-part='fileReopen'] form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+[data-part='fileReopen'] label {
+  flex: 1 1 8rem;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
 :is(#files, .file-root) input:not([type='file']),
 :is(#files, .file-root) textarea {
   border: 1px solid var(--line);
@@ -566,6 +600,21 @@
 }
 .ex-spacer {
   flex: 1;
+}
+.ex-read-reason {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+.ex-read-reason svg {
+  flex: none;
+  color: var(--orange);
+}
+.ex-read-reason strong {
+  color: var(--fg);
+  font-weight: 550;
 }
 .ex-body {
   display: grid;
@@ -1639,3 +1688,31 @@
   margin-top: 14px;
 }
 .ex-access-guide button, .ex-access-buttons button { font-size: .82rem; padding: 7px 10px; }
+
+.ex-pack {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.ex-pack label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+.ex-pack :is(input, select) {
+  min-width: 0;
+  width: 100%;
+}
+.ex-pack > :is(label:first-child, small) {
+  grid-column: 1 / -1;
+}
+.ex-pack small {
+  color: var(--dim);
+  overflow-wrap: anywhere;
+}
+.ex-pack:has(:invalid) small {
+  color: var(--red);
+}
+@media (max-width: 540px) {
+  .ex-pack { grid-template-columns: minmax(0, 1fr); }
+}

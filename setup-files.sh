@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
-if [[ -t 0 && ! -L scripts && -f scripts/setup-ui.sh && ! -L scripts/setup-ui.sh ]]; then
+if [[ $# == 0 && -t 0 && ! -L scripts && -f scripts/setup-ui.sh && ! -L scripts/setup-ui.sh ]]; then
   source ./scripts/setup-ui.sh
   atlas_banner 'Host file access'
 fi

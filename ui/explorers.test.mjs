@@ -36,7 +36,7 @@ const row = (pane, name) => all('.filerow', pane).find(r => $('.fileline', r).ti
 const errors = [];
 window.addEventListener('error', e => errors.push(e.error || e.message));
 
-function fixture(multi) {
+function fixture(multi, readMode) {
   const base = { cpu: .1, maxcpu: 4, mem: 2 ** 30, maxmem: 2 ** 32, disk: 2 ** 32, maxdisk: 2 ** 36, uptime: 600 };
   const nodes = (multi ? ['north', 'south'] : ['north']).map(node =>
     ({ ...base, node, type: 'node', status: 'online' }));
@@ -50,6 +50,7 @@ function fixture(multi) {
   ];
   const hosts = nodes.map(({ node }) => ({
     node, session: true, readOnly: [103],
+    ...(readMode === 'python' ? { pythonReadOnly: [103] } : {}),
     containers: guests.filter(g => g.node === node && g.type === 'lxc' && g.vmid !== 107 && g.status === 'running' && !g.template)
       .map(g => g.vmid),
   }));
@@ -64,7 +65,9 @@ function fixture(multi) {
     if (route === '/api/session') return Response.json({ error: 'Signed out' }, { status: 401 });
     if (route === '/api/login') return { username: 'root@pam' };
     if (route === '/api/config') return {
-      atlas: true, sftpEnabled: true, vmExplorerEnabled: true, protectedIds: [], hostAccess: true,
+      atlas: true, sftpEnabled: true, vmExplorerEnabled: true, hostAccess: true,
+      protectedIds: readMode ? [103] : [], atlasServiceIds: readMode === 'atlas' ? [103] : [],
+      filePermissionsEnabled: true,
       consoleEnabled: true, persistWorkspace: false, configuredNodes: nodes.map(n => n.node),
     };
     if (route === '/api/logout') { channels.clear(); return {}; }
@@ -75,6 +78,9 @@ function fixture(multi) {
     if (route === '/api/addresses') return { rows: [], gateways: [], checkedAt: Date.now() };
     calls.push({ route, pane, ...body });
     if (route === '/api/sftp/targets') return { ids: [107], hosts };
+    if (route === '/api/file-access') return {
+      rows: [102, 103].map(vmid => ({ vmid, locked: true, writable: false, node: other })),
+    };
     if (route === '/api/sftp/close') {
       await server.beforeClose?.(pane);
       channels.delete(pane);
@@ -100,7 +106,7 @@ function fixture(multi) {
       const entries = body.path === '/' ? [{ name: 'docs', type: 'dir' }] : [];
       for (const [file, text] of storage) {
         if ((file.slice(0, file.lastIndexOf('/')) || '/') === body.path)
-          entries.push({ name: file.split('/').at(-1), type: 'file', size: text.length });
+          entries.push({ name: file.split('/').at(-1), type: text === null ? 'dir' : 'file', size: text?.length ?? 0 });
       }
       return { cwd: body.path, entries };
     }
@@ -112,11 +118,18 @@ function fixture(multi) {
       storage.delete(body.path);
       return {};
     }
+    if (route.endsWith('/mkdir')) {
+      assert.notEqual(body.vmid, 'lxc:103');
+      assert.ok(!storage.has(body.path));
+      storage.set(body.path, null);
+      return { ok: true };
+    }
     if (route.endsWith('/write')) {
       assert.notEqual(body.vmid, 'lxc:103', 'Read-only destination');
       assert.equal(body.revision, null, 'Copy must be create-only');
       assert.ok(!storage.has(body.path), 'Unexpected overwrite');
-      storage.set(body.path, Buffer.from(body.data, 'base64').toString());
+      const bytes = Buffer.from(body.data, 'base64');
+      storage.set(body.path, /\.(zip|tar|tgz|tar\.gz)$/.test(body.path) ? bytes : bytes.toString());
       return {};
     }
     assert.fail('Unexpected API call ' + route);
@@ -157,8 +170,8 @@ function key(el, key, altKey = false) {
   el.dispatchEvent(event);
   assert.ok(event.defaultPrevented, 'Unhandled key ' + key);
 }
-async function signIn(multi = false) {
-  server = fixture(multi);
+async function signIn(multi = false, readMode) {
+  server = fixture(multi, readMode);
   const form = $('#sign');
   form.elements.username.value = 'root@pam';
   form.elements.password.value = 'mock';
@@ -215,6 +228,99 @@ afterEach(async () => {
   assert.deepEqual(errors, []);
 });
 after(() => window.close());
+
+test('machine menu follows its own explorer across splits, scrolling, reordering and closing', async t => {
+  const first = await signIn(true);
+  const second = await add('mirror south');
+  const last = await add('archive');
+  const grid = $('.xf-grid');
+  const rect = (left, top, width, height) => () => new window.DOMRect(left, top, width, height);
+  grid.getBoundingClientRect = rect(10, 80, 1000, 670);
+  let resize;
+  const original = window.ResizeObserver;
+  window.ResizeObserver = class {
+    constructor(fn) { resize = fn; }
+    observe() {}
+    disconnect() { resize = null; }
+  };
+  t.after(() => { window.ResizeObserver = original; });
+  const anchor = (pane, x, y, width, triggerWidth = width - 90) => {
+    pane.getBoundingClientRect = rect(x, y, width, 325);
+    $('[data-part=fileGuest]', pane).getBoundingClientRect = rect(x + 45, y + 8, triggerWidth, 30);
+  };
+  // A stale trigger measurement from the unsplit grid must never spill across a second explorer.
+  anchor(first, 10, 80, 492, 910);
+  anchor(second, 518, 80, 492);
+  anchor(last, 10, 417, 1000);
+  const menu = () => $('.atlas-menu[open]');
+  function check(pane) {
+    const bounds = pane.getBoundingClientRect();
+    const style = menu().style;
+    assert.ok(parseFloat(style.left) >= bounds.left);
+    assert.ok(parseFloat(style.left) + parseFloat(style.width) <= bounds.right);
+    assert.ok(parseFloat(style.top) >= bounds.top);
+    assert.ok(parseFloat(style.top) + parseFloat(style.maxHeight) <= bounds.bottom);
+  }
+  await click('[data-part=fileGuest]', first);
+  check(first);
+  anchor(first, 10, 80, 303);
+  resize();
+  check(first);
+  anchor(first, 10, 100, 303);
+  grid.dispatchEvent(new Event('scroll'));
+  check(first);
+  const search = $('.atlas-menu input');
+  assert.equal(document.activeElement, search);
+  input(search, 'web');
+  assert.equal($('#atlas-options [role=option] small').textContent, 'LXC 101');
+  key(search, 'Escape');
+  assert.equal(document.activeElement, $('[data-part=fileGuest]', first));
+  assert.equal(resize, null);
+  await click('[data-part=fileGuest]', second);
+  check(second);
+  input($('.atlas-menu input'), 'archive');
+  key($('.atlas-menu input'), 'Enter');
+  await settle();
+  assert.equal(target(second), '103');
+  assert.equal(target(first), '101');
+  await click('[data-part=fileGuest]', last);
+  check(last);
+  assert.ok(parseFloat(menu().style.width) <= 520);
+  key($('.atlas-menu input'), 'Escape');
+  await click('[data-xf-close]', second);
+  key($('.xf-number', last), 'ArrowLeft', true);
+  anchor(last, 10, 80, 492);
+  await click('[data-part=fileGuest]', last);
+  check(last);
+  await click('[data-xf-close]', last);
+  assert.equal(menu(), null);
+  assert.equal(resize, null);
+});
+
+test('preferences explains the Atlas and Python locks without granting a write switch', async () => {
+  await signIn(true, 'atlas');
+  await click('aside [data-action=settings]');
+  await click('[data-action=filePermissions]');
+  assert.match($('.fp-row[data-vmid="103"] .fp-locked').textContent, /runs Atlas/);
+  assert.match($('.fp-row[data-vmid="102"] .fp-locked').textContent, /Python reader/);
+  assert.equal($('.fp-row select'), null);
+  await click('#overlay [data-action=close]');
+});
+
+for (const [mode, reason] of [
+  ['atlas', /runs Atlas/], ['protected', /protected/], ['python', /Python file reader/],
+  [undefined, /host connection/],
+]) test('read-only folder and editor explain the restriction for ' + (mode || 'host access'), async () => {
+  const first = await signIn(true, mode);
+  const locked = await add('archive');
+  assert.equal($('.ex-read-reason', first), null);
+  assert.match($('.ex-read-reason', locked).textContent, reason);
+  assert.equal($('[data-f=upload]', locked), null);
+  await click('.fileline[title="103.txt"]', locked);
+  assert.ok($('[data-part=editor]', locked).readOnly);
+  assert.match($('.ed-state', locked).textContent, reason);
+  assert.equal($('[data-part=save]', locked), null);
+});
 
 test('single host: duplicate connections keep independent folders and history through reordering and docking', async () => {
   const first = await signIn();
@@ -355,6 +461,132 @@ async function drop(source, destination) {
   return data.dropEffect;
 }
 
+function loseConnection(pane, action, code, status = 409) {
+  const respond = server.respond;
+  server.respond = async (route, body) => {
+    if (route !== '/api/sftp/' + action || (body.pane || 'main') !== pane) return respond(route, body);
+    server.respond = respond;
+    server.calls.push({ route, pane, ...body });
+    if (code) server.channels.delete(pane);
+    return Response.json({ code, error: code ? 'Reopen this folder.' : 'The destination changed.' }, { status });
+  };
+}
+
+test('idle copy destination keeps its folder, search and clipboard until an explicit, confirmed paste', async () => {
+  const first = await signIn(true);
+  const other = await add('mirror');
+  await click('[data-f=open][title=docs]', other);
+  input($('[data-part=fileQuery]', other), 'notes');
+  await click('[data-pick]', other);
+  loseConnection('explorer-1', 'write', 'SFTP_PANE_CLOSED');
+  await drop(row(first, '101.txt'), $('.filelist', other));
+  await click('.atlas-ask[open] .primary');
+  const writes = () => server.calls.filter(c => c.route.endsWith('/write'));
+  const panel = $('[data-part=fileReopen]', other);
+  assert.equal(writes().length, 1);
+  assert.match(panel.textContent, /destination.*mirror.*10 idle minutes.*Reconnect/s);
+  assert.equal($('[data-f=reopen]', first), null);
+  assert.equal($('[data-f=paste]', other), null);
+  assert.match($('.ex-transfer', other).textContent, /Reconnect/);
+  assert.equal(await drop(row(first, '101.txt'), $('.filelist', other)), 'none');
+  assert.match($('#notice').textContent, /Reconnect the destination/);
+  await click('[data-f=reopen]', other);
+  assert.equal(writes().length, 1);
+  assert.equal(path(other), '/docs');
+  assert.equal($('[data-part=fileQuery]', other).value, 'notes');
+  assert.ok($('[data-pick]', other).checked);
+  assert.ok(panel.hidden);
+  await click('.ex-transfer [data-f=paste]', other);
+  assert.equal(writes().length, 1);
+  await click('.atlas-ask[open] .primary');
+  assert.equal(writes().length, 2);
+  assert.equal(server.files.get('lxc:102').get('/docs/101.txt'), 'From lxc:101');
+});
+
+test('a non-JSON gateway timeout after a committed copy checks the destination and never duplicates the write', async () => {
+  const first = await signIn(true);
+  const other = await add('mirror');
+  const respond = server.respond;
+  server.respond = async (route, body) => {
+    const result = await respond(route, body);
+    if (route !== '/api/sftp/write') return result;
+    server.respond = respond;
+    return new Response(null, { status: 504 });
+  };
+  await drop(row(first, '101.txt'), $('.filelist', other));
+  await click('.atlas-ask[open] .primary');
+  assert.match($('[data-part=fileReopen]', other).textContent, /destination.*interrupted.*Check the folder/);
+  assert.ok(server.files.get('lxc:102').has('/101.txt'));
+  assert.equal(row(other, '101.txt'), undefined);
+  await click('[data-f=reopen]', other);
+  assert.ok(row(other, '101.txt'));
+  assert.match($('.ex-transfer', other).textContent, /already exists/);
+  assert.equal($('.ex-transfer [data-f=paste]', other), null);
+  assert.equal(server.calls.filter(c => c.route.endsWith('/write')).length, 1);
+});
+
+test('direct login reconnect preserves the draft, clears the password and never repeats an uncertain save', async () => {
+  await signIn(true);
+  const other = await pickPane('direct');
+  const form = $('[data-part=guestLogin]', other);
+  form.elements.username.value = 'reader';
+  form.elements.password.value = 'mock';
+  await click('button.primary', form);
+  await click('.fileline[title="direct.txt"]', other);
+  const editor = $('[data-part=editor]', other);
+  input(editor, 'unsaved draft');
+  loseConnection('explorer-1', 'write', 'SFTP_INTERRUPTED', 504);
+  await click('[data-part=save]', other);
+  await click('.atlas-ask[open] .primary');
+  assert.ok(editor.readOnly);
+  assert.match($('[data-part=fileReopen]', other).textContent, /interrupted.*Check the folder/);
+  const again = $('[data-part=guestLogin]', other);
+  assert.equal(again.elements.username.value, 'reader');
+  assert.equal(again.elements.password.value, '');
+  again.elements.password.value = 'new password';
+  await click('button.primary', again);
+  assert.equal(again.elements.password.value, '');
+  assert.equal(editor, $('[data-part=editor]', other));
+  assert.equal(editor.value, 'unsaved draft');
+  assert.equal(editor.readOnly, false);
+  assert.match($('.ed-state', other).textContent, /Unsaved changes/);
+  assert.equal(server.calls.filter(c => c.route.endsWith('/write')).length, 1);
+});
+
+test('an expired source host sign-in asks for the correct node, then restores just that pane', async () => {
+  const first = await signIn(true);
+  const other = await add('mirror');
+  const respond = server.respond;
+  server.respond = async (route, body) => {
+    if (route !== '/api/host-session') return respond(route, body);
+    assert.equal(body.node, 'north');
+    return { connected: body.password === 'mock' };
+  };
+  loseConnection('main', 'read', 'SFTP_HOST_REQUIRED');
+  await drop(row(first, '101.txt'), $('.filelist', other));
+  assert.match($('[data-part=fileReopen]', first).textContent, /source.*Host sign-in expired/);
+  assert.ok($('[data-part=fileReopen]', other).hidden);
+  await click('[data-f=reopen]', first);
+  const hostForm = $('#overlay .op-host form');
+  $('input', hostForm).value = 'mock';
+  await click('.primary', hostForm);
+  assert.equal($('[data-part=fileReopen]', first).hidden, true);
+  assert.ok(row(first, '101.txt'));
+  assert.equal(server.calls.filter(c => c.route.endsWith('/write')).length, 0);
+});
+
+test('only a closed shared channel on a safe read reopens automatically, ordinary conflicts stay visible', async () => {
+  const first = await signIn();
+  loseConnection('main', 'list', 'SFTP_PANE_CLOSED');
+  await click('[data-f=open][title=docs]', first);
+  assert.equal(path(first), '/docs');
+  loseConnection('main', 'list');
+  await click('[data-f=reload]', first);
+  assert.match($('[data-part=fileError]', first).textContent, /destination changed/);
+  assert.equal($('[data-part=fileReopen]', first).hidden, true);
+  assert.equal(server.calls.filter(c => c.route.endsWith('/connect')).length, 2);
+});
+
 test('cross-host drag confirms a copy, preserves originals, and refuses duplicates or read-only destinations', async () => {
   const first = await signIn(true);
   const other = await add('mirror');
@@ -426,4 +658,62 @@ test('two direct login forms preserve their own credentials and session after th
   checkGrid(1);
   assert.deepEqual([...server.channels], [['explorer-1', 107]]);
   assert.ok(row(second, 'direct.txt'));
+});
+
+async function archiveMenu(pane, name) {
+  const item = row(pane, name);
+  assert.ok(item, 'Expected ' + name);
+  for (const b of all('button', item)) b.getClientRects = () => [new window.DOMRect(50, 50, 25, 25)];
+  $('.fileline', item).dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+  await settle();
+  return all('.atlas-context[open] [role=menuitem]');
+}
+
+async function archiveDone(pane) {
+  for (let n = 0; n < 200 && pane.matches('.filebusy'); n++) await new Promise(r => setTimeout(r, 5));
+  assert.equal($('[data-part=fileError]', pane).textContent, '');
+  assert.equal(pane.matches('.filebusy'), false);
+}
+
+test('right-click a folder to compress it and extract beside the original in the correct pane', async () => {
+  const first = await signIn(true);
+  const second = await add('mirror south');
+  const menu = await archiveMenu(second, 'docs');
+  menu.find(b => b.textContent.includes('Compress')).click();
+  await settle();
+  const dialog = $('.atlas-ask[open]');
+  assert.equal($('input[name=filename]', dialog).value, 'docs');
+  const format = $('select[name=format]', dialog);
+  format.value = 'tar.gz';
+  format.dispatchEvent(new Event('change', { bubbles: true }));
+  await click('.primary', dialog);
+  await archiveDone(second);
+  assert.ok(row(second, 'docs.tar.gz'));
+  assert.ok(!row(first, 'docs.tar.gz'));
+  const files = server.files.get('lxc:102');
+  const extract = (await archiveMenu(second, 'docs.tar.gz')).find(b => b.textContent.includes('Extract'));
+  extract.click();
+  await settle();
+  const unpack = $('.atlas-ask[open]');
+  assert.equal($('input[name=filename]', unpack).value, 'docs-2');
+  await click('.primary', unpack);
+  await archiveDone(second);
+  assert.equal(files.get('/docs-2/docs/notes.txt'), 'Notes');
+  assert.equal(files.get('/docs/notes.txt'), 'Notes');
+});
+
+test('archive selection offers formats, respects cancellation and never enables writes for a protected Atlas reader', async () => {
+  const pane = await signIn(true, 'atlas');
+  await click('[data-pick]', row(pane, 'docs'));
+  await click('[data-f=compress]', pane);
+  assert.equal(all('.ex-pack select[name=format] option').length, 3);
+  await click('.atlas-ask[open] .thin');
+  const readOnly = await add('archive');
+  await click('[data-pick]', row(readOnly, 'docs'));
+  await click('[data-f=compress]', readOnly);
+  assert.ok($('.ex-pack'));
+  assert.equal($('.ex-pack select[name=where]'), null);
+  assert.match($('.atlas-ask[open]').textContent, /runs Atlas/);
+  await click('.atlas-ask[open] .thin');
+  assert.ok(!server.calls.some(c => /\/(write|mkdir|begin)$/.test(c.route)));
 });

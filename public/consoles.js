@@ -1,4 +1,4 @@
-import { pageHelp } from './page-help.js';
+import { pageHelp, disabledAttrs, setDisabled } from './page-help.js';
 import { capturePanes } from './motion.js';
 import { canReadErrors } from './access.js';
 import {
@@ -183,7 +183,7 @@ export function createWorkspace({
           document.fullscreenElement ||
           document.querySelector('dialog[open]') ||
           // Shells, editors and VM desktops own Escape while they have focus.
-          e.target.closest('.ac-output,.ac-find,.ac-companion')
+          e.target.closest('.ac-output,.ac-find,.ac-companion,.ac-command')
         )
           return;
         e.preventDefault();
@@ -331,11 +331,15 @@ export function createWorkspace({
       rows
         .map((g) => {
           const exists = !!primaryFor(g.vmid);
-          const reason = locked(g) ? 'Protected' : exists && !canDuplicate(g) ? 'Open' : '';
-          return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" ${reason ? 'disabled' : ''}>
+          const reason = locked(g) ? 'Atlas restricts console access to this machine.'
+            : !exists || canDuplicate(g) ? ''
+            : g.type === 'qemu' ? 'This VM display is already open. Select its existing console.'
+            : !config().independentShellEnabled ? 'An extra LXC shell is unavailable for this sign-in. Select the existing console.'
+            : 'Extra LXC shells require host access configured for ' + g.node + '.';
+          return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" ${disabledAttrs(reason, esc)}>
         <span class="type ${g.type}">${i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 16)}</span>
         <span>${esc(name(g))}<small>${esc(label(g))}${exists && !reason ? ' · ' + ptyLabel(g) : ''}</small></span>
-        ${reason ? `<small>${reason}</small>` : exists ? '<small class="ac-again">+ New shell</small>' : i('ChevronRight', 16)}</button>`;
+        ${reason ? `<small>${locked(g) ? 'Restricted' : 'Open'}</small>` : exists ? '<small class="ac-again">+ New shell</small>' : i('ChevronRight', 16)}</button>`;
         })
         .join('') || (htmlHosts ? '' : '<div class="empty">No online hosts or running machines match</div>');
     // Updating a modal on each poll would interrupt keyboard navigation.
@@ -486,7 +490,9 @@ export function createWorkspace({
       t.grip.hidden = count < 2 || !!visibleTile;
       t.grip.setAttribute('aria-label', 'Swap ' + titleFor(t) + ' using arrow keys');
       const another = t.el.querySelector('.ac-new-shell');
-      another.disabled = !!t.parked || used >= limit || !enabled();
+      setDisabled(another, t.parked ? 'This console’s machine is unavailable.'
+        : !enabled() ? 'Consoles are turned off in Atlas.'
+        : used >= limit && 'All 12 console slots are in use. Close one to open another.');
       const hint = used >= limit ? 'All 12 slots are in use' : newTerminalLabel(t.g);
       if (another.title !== hint) {
         another.title = hint;
@@ -779,6 +785,7 @@ export function createWorkspace({
         <h2></h2><span class="ac-usage"><span>CPU <b>—</b></span><span>RAM <b>—</b></span></span>
       </div>
 <div class="ac-quick">
+       ${button('edit-command', i('SquareTerminal', 15) + '<span>Edit command</span>', 'Edit command', 'ib ac-edit')}
        ${button('find', i('Search', 14), 'Find in terminal', 'ac-mini')}
        ${button('copy', i('Copy', 14) + ' Copy', 'Copy selection or remote clipboard', 'ac-mini')}
        ${button('paste', i('ArrowDownToLine', 14) + ' Paste', 'Paste text', 'ac-mini')}
@@ -866,8 +873,11 @@ export function createWorkspace({
     indicator.textContent = status;
     indicator.title = status;
     consoleChanged();
-    for (const key of ['copy', 'paste']) tileButton(t, key).disabled = !live;
+    for (const key of ['copy', 'paste']) setDisabled(tileButton(t, key), !live && 'Clipboard actions require a connected console.');
     tileButton(t, 'find').hidden = !t.term || !live;
+    const edit = tileButton(t, 'edit-command');
+    edit.hidden = !t.editor || !live;
+    edit.setAttribute('aria-expanded', String(!!t.editor?.input));
     identify(t);
     t.el.classList.toggle('ac-native', t.native);
     t.message.hidden = !msg;
@@ -989,6 +999,12 @@ export function createWorkspace({
     }
   }
 
+  function consoleDirectory(id) {
+    const t = tiles.get(String(id));
+    if (t?.native && t.el.dataset.state === 'Connected' && t.stream?.readyState === WebSocket.OPEN)
+      return t.locationHint?.read();
+  }
+
   async function click(e) {
     const b = e.target.closest('[data-desk]');
     if (!b || b.disabled) return;
@@ -1100,13 +1116,19 @@ export function createWorkspace({
         break;
       case 'files':
         if (document.fullscreenElement) await document.exitFullscreen();
-        if (t.el.isConnected) await openFiles(panelTarget(t));
+        if (t.el.isConnected) {
+          const directory = consoleDirectory(t.id);
+          await openFiles(panelTarget(t), undefined, directory ? { directory } : undefined);
+        }
         break;
       case 'errors':
         if (!t || !errorsAllowed(t.g)) return;
         if (document.fullscreenElement) await document.exitFullscreen();
         if (!t.el.isConnected) return;
         await openErrors?.(panelTarget(t));
+        break;
+      case 'edit-command':
+        t?.editor?.toggle();
         break;
       case 'copy':
         await actions.copy(t);
@@ -1171,6 +1193,7 @@ export function createWorkspace({
     mount,
     refresh,
     add,
+    consoleDirectory,
     dockView,
     primaryId(vmid) {
       const t = primaryFor(vmid);

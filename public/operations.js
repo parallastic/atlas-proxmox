@@ -148,26 +148,28 @@ export async function showMetric(key, h) {
 // part of a command copied to an administrator's shell.
 const publicSummary = String.raw`printf '%s %s %s\n' "$(hostname -s)" "$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" "$(pct list | awk 'NR>1 {print $1}' | paste -sd, -)"`;
 
-export function showNodeSetup(node, h) {
+export function showNodeSetup(node, h, vmid) {
   if (!isOwner(h)) return;
   const host = h.nodes().find(n => n.node === node);
-  const { configuredNodes = [], sftpEnabled } = h.config();
-  if (!host || configuredNodes.includes(node)) return;
+  const { configuredNodes = [], sftpEnabled, atlasServiceIds = [], standaloneLxc } = h.config();
+  if (!host) return;
   const { i, esc, overlay } = h;
   const name = esc(node);
+  const mapped = configuredNodes.includes(node);
   const additional = configuredNodes.length > 0;
+  const target = vmid && h.guests().find(g => g.type === 'lxc' && g.node === node && g.vmid === vmid);
   const method = (key, label) =>
     `<button type="button" data-install="${key}" aria-pressed="${key === 'native'}">${label}</button>`;
   const command = (key, label, code) =>
     `<div class="op-command"><code tabindex="0">${esc(code)}</code>
       <button type="button" class="thin" data-copy-setup="${key}" aria-label="Copy ${label}">${i('Copy', 14)}Copy</button></div>`;
   h.modal(
-    'Set up host access · ' + name,
+    (mapped ? 'Manage file access · ' : 'Set up host access · ') + name,
     `<section class="op-setup">
-      <p>Atlas can see <strong>${name}</strong> in Proxmox. A trusted SSH connection enables package checks and file access. The fingerprint identifies the Proxmox host. You don’t need an SSH key on your PC.</p>
+      <p>${mapped ? `Add containers or change sign-in for <strong>${name}</strong>.` : `Connect Atlas to <strong>${name}</strong> for files, services and package checks.`} You don’t need an SSH key on your PC.</p>
       ${host.status !== 'online' ? '<p class="op-caution">Bring this node online before setting up access.</p>' : ''}
       ${sftpEnabled && !additional ? '<p class="op-caution">Atlas already has a file map. Preserve its entries and follow the manual file map instructions in docs/configuration.md.</p>' : ''}
-      <div class="op-install"><strong>${additional ? 'Additional node' : 'First host mapping'}</strong>
+      <div class="op-install"><strong>How Atlas runs</strong>
         <div role="group" aria-label="Atlas installation">${method('native','Native LXC')}${method('compose','Docker Compose')}</div>
       </div>
       <ol></ol>
@@ -175,42 +177,80 @@ export function showNodeSetup(node, h) {
     </section>`,
     'op-dialog op-setup-dialog',
   );
+  overlay.scrollTop = 0;
   const panel = overlay.querySelector('.op-setup');
   const steps = panel.querySelector('ol');
   const status = panel.querySelector('[role=status]');
-  function instructions(mode) {
-    const native = mode === 'native';
-    const firstCompose = !native && !additional;
-    const destination = firstCompose ? 'the primary API host' : name;
-    const script = (additional ? 'bash setup-node.sh' : 'bash setup-files.sh') + (native ? ' --native' : '');
-    const where = native
-      ? 'As root inside the Atlas LXC, open the current, trusted Atlas repository.'
-      : 'On the Docker host, open the Atlas project directory containing compose.yaml and .env.';
-    const address = firstCompose
-      ? `Compose sets up automatic sign-in on the primary host in <code>PVE_URL</code> first. If ${name} is a different node, finish setup on the primary first, then add ${name}.`
-      : `Enter the LAN IP or DNS name of <strong>${name}</strong> without a URL or port.` +
-        (additional ? '' : ` You can map ${name} first even if it differs from <code>PVE_URL</code>. In that case, replace the suggested address and use manual sign-in.`);
-    const finish = firstCompose
-      ? 'For another node, return to its setup guide and run <code>bash setup-node.sh</code> in the same project.'
-      : `Select ${name} in <strong>Updates</strong> to check packages or in <strong>File explorer</strong> to browse files.` +
-        (additional ? '' : ' For each additional node, run <code>bash setup-node.sh --native</code> inside the Atlas LXC.');
-    status.textContent = '';
-    steps.innerHTML = `<li><h3>Start the helper on the Atlas machine</h3>
-        <p>${where} ${address}</p>
-        ${command('helper', 'Atlas setup command', script)}
+  const summary = command('summary', 'read-only host summary command', publicSummary);
+  const restart = 'Saving restarts Atlas, disconnects consoles and signs everyone out.';
+  const connect = destination => `Sign back in with your PAM account and open <strong>Cluster → ${destination} → Host access</strong>. If prompted, enter that host’s password for this session.`;
+  function nativeSteps() {
+    const scope = target && atlasServiceIds.includes(+vmid)
+      ? `Choose read-only access to <strong>Atlas LXC ${esc(vmid)}</strong>. Only Atlas owners can browse it.`
+      : (target ? `Include <strong>LXC ${esc(vmid)}</strong> in the container list.` : 'Allow only the containers you need.') +
+        ' Files may be edited or deleted. Optional access to the Atlas LXC is read-only and limited to owners.';
+    return `<li><h3>Open the Proxmox shell on the node running Atlas</h3>
+        <p>As root, run this in your trusted, updated Atlas project folder.</p>
+        ${command('helper', 'Atlas setup command', 'bash setup.sh --host-access')}
+        <p>Select the Atlas container. Choose <strong>1</strong> for this node or <strong>2</strong> for another. Setup finds the local SSH fingerprint and containers automatically.</p>
+        <details>
+          <summary>${standaloneLxc ? 'Standalone install · Run inside the Atlas LXC' : 'No project folder? Run inside the Atlas LXC'}</summary>
+          <p>${standaloneLxc
+            ? 'This standalone updater installs only the dashboard. As root, use an updated, trusted Atlas source folder inside the container.'
+            : 'After updating Atlas, run this instead as root in the Atlas container.'}</p>
+          ${command('installed', 'Atlas LXC setup command', standaloneLxc
+            ? 'bash setup.sh --host-access' : 'bash /opt/atlas/current/setup.sh --host-access')}
+          ${mapped ? '<p>Select the existing node to change sign-in or enable Atlas file access without a new node summary. Choose <strong>N</strong> to find more containers.</p>' : ''}
+        </details>
+        <details data-summary-help>
+          <summary>Asked for a node summary?</summary>
+          <p>To add another node or find containers from inside Atlas, run this read-only command as root in the trusted Proxmox shell on <strong>${name}</strong>.</p>
+          ${summary}
+          <p>Paste only the output line into setup. It contains the node name, public SSH fingerprint and container IDs. Never paste passwords, tickets or private keys.</p>
+        </details>
+      </li>
+      <li><h3>Choose containers and sign-in for ${name}</h3>
+        <p>${scope}</p>
+        <p><strong>Connect at sign-in</strong> reuses your password only for the primary API host with a pinned SSH fingerprint. Other nodes use manual sign-in. Atlas never saves passwords.</p>
+        <p>Verify the address, fingerprint and containers. <strong>${restart}</strong></p>
+      </li>
+      <li><h3>Connect in Atlas</h3>
+        <p>${connect(name)}</p>
+        <p>${name} must allow password SSH from Atlas on port 22.</p>
+      </li>`;
+  }
+  function composeSteps() {
+    if (mapped) return `<li><h3>Review the existing connection for ${name}</h3>
+        <p>Keep the existing file map. Follow the host access instructions in <code>docs/configuration.md</code> in your Compose project to change sign-in. Automatic sign-in is limited to the pinned primary API host.</p>
+      </li>
+      <li><h3>Connect in Atlas</h3><p>${connect(name)}</p></li>`;
+    const destination = additional ? name : 'the primary API host';
+    const address = additional
+      ? `Enter the LAN IP or DNS name of <strong>${name}</strong> without a URL or port.`
+      : `Compose sets up automatic sign-in on the primary host in <code>PVE_URL</code> first. If ${name} is a different node, finish setup on the primary first, then add ${name}.`;
+    const finish = additional
+      ? `Select ${name} in <strong>Updates</strong> to check packages or in <strong>File explorer</strong> to browse files.`
+      : 'For another node, return to its setup guide and run <code>bash setup-node.sh</code> in the same project.';
+    return `<li><h3>Start the helper on the Atlas machine</h3>
+        <p>On the Docker host, open the Atlas project directory containing compose.yaml and .env. ${address}</p>
+        ${command('helper', 'Atlas setup command', additional ? 'bash setup-node.sh' : 'bash setup-files.sh')}
       </li>
       <li><h3>Verify ${destination} in its own Proxmox shell</h3>
         <p>Use a trusted console on ${destination}. Run this read-only command as root.</p>
-        ${command('summary', 'read-only host summary command', publicSummary)}
+        ${summary}
         <p>Check the node name and public SSH fingerprint. Paste only the output line at <strong>Node summary</strong> in the Atlas helper. Keep only the LXC IDs you want to include, or omit them all for host checks alone. Never paste a password, ticket or private key.</p>
       </li>
       <li><h3>Review and restart Atlas</h3>
         <p>The host must already allow password SSH from Atlas on port 22. Check the address, fingerprint and permitted containers. Stop if anything differs. File access can allow edits and deletions.</p>
-        <p>Save open work before confirming. The helper restarts Atlas, disconnects consoles and signs everyone out.</p>
+        <p>Save open work before confirming. ${restart}</p>
       </li>
       <li><h3>Connect in Cluster</h3>
-        <p>Sign back in with an eligible PAM account. Open <strong>Cluster → ${destination} → Host access</strong>. If prompted, use that host’s password for this session. ${finish}</p>
+        <p>${connect(destination)} ${finish}</p>
       </li>`;
+  }
+  function instructions(mode) {
+    status.textContent = '';
+    steps.innerHTML = mode === 'native' ? nativeSteps() : composeSteps();
   }
   panel.onclick = async event => {
     const button = event.target.closest('button');
@@ -256,7 +296,6 @@ export async function showOperations(el, view, h) {
       const online = n.status === 'online';
       const links =
         nav('Overview', 'overview', n.node) +
-        nav('Machines', 'guests', n.node) +
         (online ? nav('Storage', 'storage', n.node) : '') +
         (online && owner
           ? nav('Network', 'network', n.node) +
@@ -362,10 +401,16 @@ export async function connectHost(node, h, ready) {
   const { overlay, esc } = h;
   const account = h.user(),
     name = hostName(h);
-  h.modal('Host access · ' + esc(node), '<div class="op-host"><p>Checking this session…</p></div>');
+  const manage = isOwner(h)
+    ? '<button type="button" class="thin" data-manage-files>Manage file access</button>'
+    : '';
+  h.modal('Host access · ' + esc(node), '<div class="op-host"><p>Checking this session…</p></div>' + manage);
   const el = overlay.querySelector('.op-host');
   const post = (password) => h.request('/api/host-session', { node, password });
   const active = () => modalActive(h, el) && h.user() === account;
+  if (manage) overlay.querySelector('[data-manage-files]').onclick = () => {
+    if (active()) showNodeSetup(node, h);
+  };
   function connected() {
     if (!active()) return;
     if (ready) {

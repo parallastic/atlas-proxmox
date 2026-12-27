@@ -1,6 +1,6 @@
 import { createLimit } from './src/login-limit.mjs';
 import { createAudit } from './src/audit.mjs';
-import { controlPower } from './src/power.mjs';
+import { controlPower, createMachineDeletion } from './src/power.mjs';
 import { createAddresses } from './src/addresses.mjs';
 import { createInfrastructure } from './src/infrastructure.mjs';
 import { createIdle, hasOwnerRights } from './src/idle.mjs';
@@ -100,6 +100,8 @@ const assets = new Map([
     'console-tools.js',
     'disc.js',
     'archive.js',
+    'packing.js',
+    'tar.js',
     'explorer.js',
     'uploads.js',
     'tools.js',
@@ -338,6 +340,7 @@ export function createAtlas(env = process.env) {
   const addresses = createAddresses(options);
   const vmFiles = createVmFiles(options);
   const machineSettings = createMachineSettings(options);
+  const deleteMachine = createMachineDeletion(options);
   const provision = createProvision(options);
   const media = createMediaLibrary(options);
   const storage = createStorage({ ...options, files });
@@ -459,6 +462,10 @@ export function createAtlas(env = process.env) {
         independentShellEnabled: config.independentShellEnabled && isOwner(viewer),
         hostAccess: canUseHost(viewer),
         atlasOwner: isOwner(viewer),
+        ...(isOwner(viewer) ? {
+          atlasServiceIds: authority.serviceIds,
+          standaloneLxc: import.meta.url === 'file:///opt/atlas/server.mjs',
+        } : {}),
         mediaDeleteEnabled: config.mediaDeleteEnabled && isOwner(viewer),
         machineCreateEnabled: config.machineCreateEnabled && isOwner(viewer),
         sudoEnabled: viewer.sudoEnabled === true,
@@ -615,6 +622,8 @@ export function createAtlas(env = process.env) {
         return await media(session, path, await jsonBody(req));
       if (method === 'POST' && path.startsWith('/api/provision/'))
         return await provision(session, path, await jsonBody(req, 8192));
+      if (method === 'POST' && path.startsWith('/api/machine/delete'))
+        return await deleteMachine(session, path, await jsonBody(req));
       if (method === 'POST' && path.startsWith('/api/machine/'))
         return await machineSettings(session, path, await jsonBody(req, 65536));
       if (method === 'POST' && path === '/api/updates')
@@ -768,7 +777,7 @@ export function createAtlas(env = process.env) {
     } catch (err) {
       audit.finish(req, err instanceof Problem ? err.status : err.code === 'ENOENT' ? 404 : 500);
       if (res.headersSent || res.destroyed) return res.destroy();
-      if (err instanceof Problem) send(err.status, { error: err.message });
+      if (err instanceof Problem) send(err.status, { error: err.message, code: err.publicCode });
       else if (err.code === 'ENOENT') send(404, { error: 'Not found.' });
       else send(500, { error: 'Internal server error.' });
     }

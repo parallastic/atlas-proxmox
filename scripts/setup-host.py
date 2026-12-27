@@ -23,13 +23,13 @@ MAP = BASE / 'certs/targets.json'
 SETTING = './certs/targets.json'
 LABEL = r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
 VMID = r'[1-9][0-9]{2,8}'
+SFTP = Path("/usr/lib/openssh/sftp-server")
 SUMMARY = r"""
-Run this read-only command on the trusted Proxmox host.
+On the Proxmox node you want to connect, run this read-only command.
 
 printf '%s %s %s\n' "$(hostname -s)" "$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" "$(pct list | awk 'NR>1 {print $1}' | paste -sd, -)"
 
-Paste only the node name, public fingerprint and optional comma-separated LXC IDs.
-Remove the Atlas LXC and any unwanted IDs. For host checks only, omit all IDs.
+Copy the one output line back here. You can choose containers in the next step.
 Never paste passwords, tickets or private keys.
 """
 
@@ -57,7 +57,28 @@ def systemctl(*args):
                           stdout=subprocess.PIPE, timeout=60)
 
 
+def standalone_snapshot():
+    # Older systemd installs switch the entire /opt/atlas directory during upgrades.
+    # Never follow a custom unit, map path, service directory or environment file.
+    trusted(BASE, True, 0o755)
+    unit = trusted(UNIT)
+    require(not os.path.lexists(BASE / 'current') and not os.path.lexists(BASE / '.atlas-native-v1')
+            and systemctl('show', '-p', 'FragmentPath', '--value').stdout.strip() == bytes(UNIT)
+            and systemctl('show', '-p', 'WorkingDirectory', '--value').stdout.strip() == bytes(BASE)
+            and systemctl('show', '-p', 'EnvironmentFiles', '--value').stdout.strip()
+            == bytes(ENV) + b' (ignore_errors=no)', 'Use the manual target map for custom services.')
+    package = json.loads(trusted(BASE / 'package.json'))
+    require(package.get('name') == 'atlas' and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', package.get('version', ''))
+            and tuple(map(int, package['version'].split('.'))) >= (4, 9, 3) and trusted(BASE / 'server.mjs'),
+            'Update the standalone Atlas service to 4.9.3 or later first.')
+    env = trusted(ENV, mode=0o600)
+    before = trusted(MAP, mode=0o644) if os.path.lexists(MAP) else None
+    return env, before, (BASE.stat().st_ino, package['version'], unit)
+
+
 def snapshot():
+    if MAP.parent == BASE:
+        return standalone_snapshot()
     for directory in (BASE, BASE / 'releases', MAP.parent):
         trusted(directory, True, 0o755)
     unit = trusted(UNIT)
@@ -99,6 +120,10 @@ def settings(raw):
     require(url.scheme == 'https' and url.hostname and not url.username and url.path in ('', '/')
             and (url.port is None or url.port > 0), 'Check PVE_URL in /etc/atlas.env.')
     cfg['api'] = address(url.hostname)
+    if MAP.parent == BASE:
+        require(cfg.get('HOST') == '127.0.0.1' and cfg.get('PORT') == '8787',
+                'Standalone setup requires the standard loopback address and port 8787.')
+        cfg['ATLAS_BIND_IP'], cfg['ATLAS_PORT'] = cfg['HOST'], cfg['PORT']
     bind = ipaddress.IPv4Address(cfg.get('ATLAS_BIND_IP', ''))
     require(bind.is_private and not bind.is_unspecified and 1024 <= int(cfg.get('ATLAS_PORT', '0')) <= 65535,
             'Check the Atlas bind address and port.')
@@ -134,7 +159,7 @@ def validate(data, cfg):
         require(node or re.fullmatch(VMID, name), 'Unexpected target name.')
         fields = {'host', 'port', 'hostKey'}
         if node:
-            fields.update(('containers', 'pythonReadOnly', 'writableProtected'))
+            fields.update(('containers', 'pythonReadOnly', 'writableProtected', 'serviceReadOnly'))
         require(isinstance(entry, dict) and entry.keys() <= fields, 'Unexpected target settings.')
         address(entry.get('host'))
         fingerprint(entry.get('hostKey'))
@@ -142,12 +167,15 @@ def validate(data, cfg):
         require(type(port) is int and 1 <= port <= 65535, 'Invalid SSH port.')
         if node:
             normal, readonly, writes = (entry.get(k, []) for k in ('containers', 'pythonReadOnly', 'writableProtected'))
-            for group in (normal, readonly, writes):
+            service = entry.get('serviceReadOnly', [])
+            for group in (normal, readonly, writes, service):
                 require(isinstance(group, list) and all(type(i) is int and re.fullmatch(VMID, str(i)) for i in group),
                         'Invalid target list.')
             require(set(writes) <= blocked.intersection(normal) and set(readonly) <= blocked
                     and all(str(i) not in data for i in readonly), 'Check protected target assignments.')
-            for i in normal + readonly:
+            require(set(service) <= set(ids(cfg.get('ATLAS_SERVICE_IDS', '')))
+                    and all(str(i) not in data for i in service), 'Invalid Atlas container assignment.')
+            for i in normal + readonly + service:
                 require(i not in used, f'LXC {i} is already mapped. Review its current node.')
                 used.add(i)
     auto = cfg.get('FILE_SESSION_NODE')
@@ -157,53 +185,212 @@ def validate(data, cfg):
     return used | {int(k) for k in data if k.isdigit()}
 
 
-def plan(primary, raw, before):
+def ask(prompt, choices=None):
+    while True:
+        answer = input(prompt + ' > ').strip()
+        if answer.lower() == 'q':
+            raise SystemExit('Cancelled. No changes made.')
+        if choices is None or answer.lower() in choices:
+            return answer.lower() if choices else answer
+        print('Choose a listed option or Q to cancel.')
+
+
+def setting(raw, key, value):
+    lines = [line for line in raw.splitlines() if not line.startswith((key + '=').encode())]
+    if value:
+        lines.append(f'{key}={value}'.encode())
+    return b'\n'.join(lines) + b'\n'
+
+
+def inventory(local):
+    """The host passes data as arguments, never as shell commands."""
+    ctid, node, key, listing = local
+    require(re.fullmatch(VMID, ctid) and re.fullmatch(LABEL, node), 'Check the Atlas ID and Proxmox node name.')
+    fingerprint(key)
+    guests = {}
+    for line in listing.splitlines():
+        parts = line.split()
+        require(len(parts) == 2 and re.fullmatch(VMID, parts[0]) and re.fullmatch(r'[a-zA-Z0-9_.-]+', parts[1])
+                and int(parts[0]) not in guests, 'Unexpected local container list.')
+        guests[int(parts[0])] = parts[1][:64]
+    require(int(ctid) in guests, 'The Atlas container must be on this node.')
+    return int(ctid), node, key, guests
+
+
+def pick_guests(available):
+    while True:
+        answer = ask('Enter all, space-separated IDs, or Enter for no new containers').lower()
+        if answer == 'all':
+            return list(available)
+        if answer in ('', 'none'):
+            return []
+        fields = answer.replace(',', ' ').split()
+        if fields and all(re.fullmatch(VMID, k) and int(k) in available for k in fields):
+            return list(dict.fromkeys(map(int, fields)))
+        print('Choose only IDs shown above. Use Q to cancel.')
+
+
+def known_node(data):
+    nodes = [name[5:] for name in data if name.startswith('node:')]
+    for i, node in enumerate(nodes, 1):
+        print(f'  {i}  {node}  ·  sign-in and Atlas files')
+    print('  N  Add a node or find more containers')
+    choice = ask('Choose a node [1]', ['', 'n', *map(str, range(1, len(nodes)+1))])
+    return None if choice == 'n' else nodes[int(choice or 1)-1]
+
+
+def plan(primary, raw, before, source=()):
     cfg = settings(raw)
+    wizard = primary == 'access'
+    if wizard:
+        primary = before is None
     if primary:
         require(before is None and not cfg.get('SFTP_TARGETS_FILE') and not cfg.get('FILE_SESSION_NODE'),
-                'A host map is already configured. For another host run bash setup-node.sh --native.')
+                'Already configured. Use bash setup.sh --host-access to manage access.')
         data = {}
     else:
         require(before and cfg.get('SFTP_TARGETS_FILE') == SETTING,
-                'Run bash setup-files.sh --native first. Configure custom maps manually.')
+                'Use bash setup.sh --host-access for the first node. Configure custom maps manually.')
         data = json.loads(before, object_pairs_hook=unique)
         require(isinstance(data, dict) and any(k.startswith('node:') for k in data), 'Missing primary host.')
     used = validate(data, cfg)
-    print('Host access for package checks, services and files over SSH on port 22.')
-    print('Use an existing eligible PAM account with password SSH from Atlas. No SSH or user settings change.')
-    print(SUMMARY)
-    default = cfg['api'] if primary else ''
-    prompt = f' [{default}]' if default else ''
-    host = address(input(f'Node LAN address or DNS name{prompt} > ').strip() or default)
-    summary = input('Node summary > ').split()
-    require(len(summary) in (2, 3) and re.fullmatch(LABEL, summary[0]), 'Expected node, fingerprint and optional IDs.')
-    node, key = summary[:2]
-    fingerprint(key)
-    requested = ids(summary[2] if len(summary) == 3 else '')
-    service = set(ids(cfg.get('ATLAS_SERVICE_IDS', '')))
-    selected = [i for i in requested if i not in service]
-    if service.intersection(requested):
-        print('Excluded Atlas service containers from the new mapping.')
-    require(not used.intersection(selected), 'One or more IDs already have a target. Review the map first.')
+    service = ids(cfg.get('ATLAS_SERVICE_IDS', ''))
+    print('\nFile access  ·  Q cancels without saving')
+    print('Use an existing Linux PAM account. Setup never asks for a password or private key.')
+    saved = known_node(data) if wizard and data and not source else None
+    local_id = None
+    if saved:
+        node = saved
+        entry = data['node:' + node]
+        key = entry['hostKey']
+        guests = {}
+    elif len(source) == 4:
+        local_id, node, key, guests = inventory(source)
+        if local_id not in service:
+            # A standalone upgrade can already have a regular mapping for itself.
+            old = data.get('node:' + node, {})
+            require(local_id not in used or (local_id in old.get('containers', []) and str(local_id) not in data),
+                    'This Atlas ID has another mapping. Review its current node before enabling owner protection.')
+            service.append(local_id)
+            raw = setting(raw, 'ATLAS_SERVICE_IDS', ','.join(map(str, service)))
+            print(f'Atlas LXC {local_id} will be marked as owner-only for direct controls.')
+    else:
+        # The compatibility launchers keep their old address-first order.
+        if not wizard:
+            default = cfg['api'] if primary else ''
+            host = address(ask('Node LAN address or DNS name' + (f' [{default}]' if default else '')) or default)
+        print(SUMMARY)
+        summary = ask('Paste the output line').split()
+        require(len(summary) in (2, 3) and re.fullmatch(LABEL, summary[0]), 'Expected node, fingerprint and optional IDs.')
+        node, key = summary[:2]
+        fingerprint(key)
+        guests = dict.fromkeys(ids(summary[2] if len(summary) == 3 else ''), '')
     name = 'node:' + node
-    for existing, entry in data.items():
-        require(existing.lower() != name.lower() and address(entry['host']) != host and entry['hostKey'] != key,
-                'Node name, address or fingerprint already configured.')
-    data[name] = dict(host=host, hostKey=key, port=22, containers=selected)
-    print(f'{node} at {host} on port 22 · {key}')
-    print('Included LXCs', ', '.join(map(str, selected)) or 'none')
-    print('Host access may allow shell commands, file edits and permanent deletion. Existing protections still apply.')
-    print('Manual connection in Cluster → Host access is enough for package checks.')
+    existing = data.get(name)
+    if existing:
+        require(wizard and key == existing['hostKey'],
+                'This node is already configured. Verify any changed fingerprint on the host. The saved key was kept.')
+        host = existing['host']
+    else:
+        if wizard:
+            default = cfg['api'] if cfg['api'].split('.')[0].lower() == node.lower() else ''
+            if not default:
+                print(f'Use the LAN address of {node}. The Proxmox API address is {cfg["api"]}.')
+            host = default or address(ask(f'LAN IP or DNS name of {node}'))
+        for other, entry in data.items():
+            require(other.lower() != name.lower() and address(entry['host']) != host and entry['hostKey'] != key,
+                    'That node name, address or fingerprint is already in use. Review the existing mapping.')
+        if not wizard:
+            require(not used.intersection(guests), 'A listed LXC is already assigned. Review the map first.')
+        data[name] = dict(host=host, hostKey=key, port=22, containers=[])
+    entry = data[name]
+    print(f'\n{node}  ·  {host}  ·  SSH port {entry.get("port", 22)}')
+    print('Public host fingerprint', key)
+    if not service and guests and source != ('remote',):
+        answer = ask('Which ID runs Atlas on this node? Enter for a different node')
+        if answer:
+            require(re.fullmatch(VMID, answer) and int(answer) in guests and int(answer) not in used,
+                    'Choose an unmapped Atlas ID on this node.')
+            local_id = int(answer)
+            service.append(local_id)
+            raw = setting(raw, 'ATLAS_SERVICE_IDS', answer)
+            print(f'Atlas LXC {local_id} will be marked as owner-only for direct controls.')
+    available = {n: label for n, label in guests.items() if n not in used and n not in service}
+    if local_id in entry.get('containers', []):
+        print(f'Atlas LXC {local_id} is already mapped. Its files can contain secrets.')
+        if os.access(SFTP, os.X_OK) and ask('Restrict this mapping to owner-only read access? [y/N]',
+                                           ('y', 'n', '')) == 'y':
+            entry['containers'].remove(local_id)
+            if local_id in entry.get('writableProtected', []):
+                entry['writableProtected'].remove(local_id)
+            entry.setdefault('serviceReadOnly', []).append(local_id)
+        else:
+            print('Keeping the current file mapping. Owner protection still applies.')
+    elif existing:
+        print('Existing mappings and file permissions will be kept.')
+    if available:
+        print('Available containers')
+        for n, label in available.items():
+            print(f'  {n}  {label}'.rstrip())
+    if used.intersection(guests) - set(entry.get('containers', []) + entry.get('pythonReadOnly', []) +
+                                      entry.get('serviceReadOnly', [])):
+        print('Skipped IDs mapped elsewhere. Review the previous mapping if you moved a container.')
+    # Never infer a self target on another node, or include it in "all".
+    self_ids = [n for n in service if n not in used and (n == local_id or
+                (not local_id and source != ('remote',) and (n in guests or (saved and len(service) == 1))))]
+    if self_ids and not os.access(SFTP, os.X_OK):
+        print('Atlas files are unavailable because this LXC lacks the OpenSSH SFTP helper.')
+        print('Inside the Atlas LXC run apt-get install openssh-sftp-server, then repeat setup.')
+        self_ids = []
+    automatic = cfg.get('FILE_SESSION_NODE') == node
+    eligible = host.lower() == cfg['api'] and (not cfg.get('FILE_SESSION_NODE') or automatic)
+    if eligible:
+        print('Connect at sign-in uses the verified Atlas password once for SSH to this node.')
+        print('It requires the same PAM password on this host. Atlas saves no password.')
+    else:
+        print('Connect manually in Atlas. Only the pinned Proxmox API host can reuse your login.')
+    quick = False
+    if wizard and available and eligible:
+        print('\n  A  All listed containers and connect at sign-in')
+        print('  C  Choose containers and sign-in separately')
+        quick = ask('Setup [C]', ('a', 'c', '')) == 'a'
+    chosen = list(available) if quick else pick_guests(available) if available else []
+    if chosen:
+        entry.setdefault('containers', []).extend(chosen)
+    if saved:
+        for n in entry.get('serviceReadOnly', [])[:]:
+            if ask(f'Remove owner read-only access for Atlas LXC {n} on {node}? [y/N]', ('y', 'n', '')) == 'y':
+                entry['serviceReadOnly'].remove(n)
+                if not entry['serviceReadOnly']:
+                    del entry['serviceReadOnly']
+    for n in self_ids:
+        print(f'Atlas LXC {n} is separate. Its files may contain secrets. Writes could break this dashboard.')
+        if saved:
+            print(f'Confirm LXC {n} runs on {node} in Proxmox before adding it.')
+            answer = ask(f'Type {n} to let owners view it read-only on {node}, or Enter to skip', (str(n), ''))
+        else:
+            answer = ask(f'Allow owners to view LXC {n} read-only on {node}? [y/N]', ('y', 'n', ''))
+        if answer in ('y', str(n)):
+            entry.setdefault('serviceReadOnly', []).append(n)
+    if eligible:
+        choice = '2' if quick else ask(
+            '1  Connect manually    2  Connect at sign-in  [' + ('2' if automatic else '1') + ']',
+            ('1', '2', ''))
+        if choice and (choice == '2') != automatic:
+            automatic = choice == '2'
+            raw = setting(raw, 'FILE_SESSION_NODE', node if automatic else '')
     if primary:
-        lines = [line for line in raw.splitlines() if not line.startswith((b'SFTP_TARGETS_FILE=', b'FILE_SESSION_NODE='))]
-        lines.append(f'SFTP_TARGETS_FILE={SETTING}'.encode())
-        if host == default and input('Also reuse eligible Atlas login passwords for SSH to this API host? [y/N] ').strip().lower() == 'y':
-            lines.append(f'FILE_SESSION_NODE={node}'.encode())
-        raw = b'\n'.join(lines) + b'\n'
+        raw = setting(raw, 'SFTP_TARGETS_FILE', SETTING)
     cfg = settings(raw)
     validate(data, cfg)
-    print('Connection', 'automatic' if cfg.get('FILE_SESSION_NODE') == node else 'manual')
-    return raw, (json.dumps(data, indent=2) + '\n').encode(), cfg
+    print(f'\nReview  ·  {node} via {host}')
+    print('  Sign-in       ', 'Connect at sign-in' if automatic else 'Manual in Cluster → Host access')
+    print('  Containers    ', ', '.join(map(str, entry.get('containers', []))) or 'none')
+    if entry.get('serviceReadOnly'):
+        print('  Atlas read-only', ', '.join(map(str, entry['serviceReadOnly'])), '· owners only')
+    print('Host access can allow shell commands and permanent file changes. Existing protections apply.')
+    new_map = before if before and data == json.loads(before) else (json.dumps(data, indent=2) + '\n').encode()
+    return raw, new_map, cfg, node
 
 
 def save(path, content, mode):
@@ -303,7 +490,7 @@ def feature_plan(raw):
     return raw, new
 
 
-def configure(primary):
+def configure(primary, source=()):
     original = snapshot()
     raw, before, target = original
     if primary is None:
@@ -313,7 +500,11 @@ def configure(primary):
             return
         new_map = before
     else:
-        new_env, new_map, cfg = plan(primary, raw, before)
+        new_env, new_map, cfg, node = plan(primary, raw, before, source)
+        if (new_env, new_map) == (raw, before):
+            print('Already configured. No restart needed.')
+            next_steps(cfg, node)
+            return
     print('Restarting Atlas disconnects consoles and signs users out. Save open work.')
     if input('Save changes and restart only Atlas? [y/N] ').strip().lower() != 'y':
         print('No changes made.')
@@ -321,7 +512,7 @@ def configure(primary):
     require(healthy(cfg), 'Atlas must be healthy before setup. No changes made.')
     require(snapshot() == original, 'Configuration changed. Run setup again.')
     prefix = '.feature-backup-' if primary is None else '.host-backup-'
-    backup = Path(tempfile.mkdtemp(prefix=prefix, dir=BASE))
+    backup = Path(tempfile.mkdtemp(prefix=prefix, dir=BASE.parent if MAP.parent == BASE else BASE))
     save(backup / 'atlas.env', raw, 0o600)
     if before is not None and new_map != before:
         save(backup / 'targets.json', before, 0o600)
@@ -350,11 +541,23 @@ def configure(primary):
     if primary is None:
         print('Atlas is ready. Sign back in to see your updated controls.')
         return
-    print('Sign back in. Open Cluster → Host access for this node, connect and retry Updates.')
+    print('Atlas is ready. Sign back in.')
+    next_steps(cfg, node)
+
+
+def next_steps(cfg, node):
+    if cfg.get('FILE_SESSION_NODE') == node:
+        print(f'Atlas will try {node} automatically at sign-in. If SSH fails, use Cluster → {node} → Host access.')
+    else:
+        print(f'Open Cluster → {node} → Host access. Connect once for this Atlas session.')
+    print('In File explorer, choose the container and Via host.')
 
 
 def main():
-    require(len(sys.argv) == 2 and sys.argv[1] in ('primary', 'extra', 'features'), 'Run an Atlas setup shell script.')
+    global MAP, SETTING
+    require((len(sys.argv) == 2 and sys.argv[1] in ('primary', 'extra', 'features', 'access'))
+            or (sys.argv[1:3] == ['access', 'remote'] and len(sys.argv) == 3)
+            or (len(sys.argv) == 6 and sys.argv[1] == 'access'), 'Run an Atlas setup shell script.')
     require(os.geteuid() == 0 and Path('/run/systemd/system').is_dir()
             and not Path('/etc/pve').exists() and not Path('/usr/sbin/pveversion').exists(),
             'Run as root inside the installer-managed Atlas LXC.')
@@ -365,10 +568,17 @@ def main():
             (lxc.is_file() and lxc.read_bytes().strip() in (b'lxc', b'lxc-libvirt')),
             'This helper requires an LXC. Use the manual target map for custom installations.')
     os.umask(0o077)
-    fd = os.open(BASE.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    if sys.argv[1] == 'access' and not os.path.lexists(BASE / '.atlas-native-v1'):
+        MAP = BASE / 'targets.json'
+        SETTING = str(MAP)
+        # Share the updater's lock so a target change cannot race a release switch.
+        fd = os.open('/run/atlas-upgrade.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    else:
+        fd = os.open(BASE.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        configure(None if sys.argv[1] == 'features' else sys.argv[1] == 'primary')
+        configure({'features': None, 'primary': True, 'extra': False, 'access': 'access'}[sys.argv[1]],
+                  tuple(sys.argv[2:]))
     finally:
         os.close(fd)
 

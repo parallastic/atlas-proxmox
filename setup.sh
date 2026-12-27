@@ -20,6 +20,7 @@ operation=install
 runtime=docker
 prepare=no
 guided=no
+access_ct=''
 case "$*" in
   '') ;;
   --detect) printf '%s\n' "$placement"; exit 0 ;;
@@ -28,28 +29,43 @@ case "$*" in
   --native) runtime=native ;;
   --update-lxc) operation=update ;;
   --features) operation=features ;;
-  -h|--help) echo 'Usage: bash setup.sh [--prepare | --preview | --detect | --native | --update-lxc | --features]'
+  --host-access|--host-access\ *)
+    [[ $# == 1 || ( $# == 2 && $2 =~ ^[1-9][0-9]{2,8}$ ) ]] || fail 'Use --host-access with an optional Atlas container ID.'
+    operation=access; access_ct=${2:-} ;;
+  -h|--help) echo 'Usage: bash setup.sh [--prepare | --preview | --detect | --native | --update-lxc | --features | --host-access [CTID]]'
     echo '  --detect        Print proxmox, lxc or linux and exit.'
     echo '  --preview       Show the installation introduction without making changes.'
     echo '  --prepare       Write local settings without installing a service.'
     echo '  --native        Use the systemd installer inside a supported LXC.'
     echo '  --features      Review feature switches inside a wizard-managed Atlas LXC.'
+    echo '  --host-access   Set up files and sign-in from the Proxmox host or Atlas LXC.'
     echo '  --update-lxc    Update a native wizard install from this checkout.'
     exit 0 ;;
   *) fail 'Use bash setup.sh --help for options.' ;;
 esac
 [[ -f scripts/setup-ui.sh && ! -L scripts/setup-ui.sh ]] || fail 'Use a complete Atlas installation.'
 source ./scripts/setup-ui.sh
+atlas_access_inside() {
+  [[ $placement == lxc && $EUID == 0 && -z $access_ct ]] ||
+    fail 'Use the Proxmox root shell with the Atlas LXC ID, or omit the ID inside the Atlas LXC.'
+  [[ $atlas_tty == yes ]] || fail 'Open a terminal to set up file access.'
+  /usr/bin/python3 -ISB -c 'import http.client, ipaddress, tempfile' 2>/dev/null ||
+    fail 'Install the python3 package inside the Atlas LXC first.'
+  [[ -f scripts/setup-host.py && ! -L scripts/setup-host.py ]] || fail 'Missing file access helper. Update Atlas first.'
+  exec /usr/bin/python3 -ISB ./scripts/setup-host.py access
+}
+if [[ $operation == access && $placement != proxmox ]]; then atlas_access_inside; fi
 if [[ $operation == features ]]; then
   [[ $placement == lxc && $EUID == 0 ]] || fail 'Run bash setup.sh --features as root inside the Atlas LXC.'
   [[ $atlas_tty == yes ]] || fail 'Open a terminal to review the feature switches.'
-  [[ -x /usr/bin/python3 ]] || fail 'Install Python 3 in the Atlas LXC first.'
+  /usr/bin/python3 -ISB -c 'import http.client, ipaddress, tempfile' 2>/dev/null ||
+    fail 'Install the python3 package inside the Atlas LXC first.'
   [[ -f scripts/setup-host.py && ! -L scripts/setup-host.py && -f .env.example && ! -L .env.example ]] ||
     fail 'Use a complete trusted Atlas checkout.'
   atlas_banner 'Proxmox VE  /  Feature settings'
   exec /usr/bin/python3 -ISB ./scripts/setup-host.py features
 fi
-atlas_banner 'Proxmox VE  /  Installer'
+if [[ $operation != access ]]; then atlas_banner 'Proxmox VE  /  Installer'; fi
 if [[ $operation == preview ]]; then
   case $placement in
     proxmox) atlas_host_intro; atlas_text 'Choose an existing LXC by ID or create a new unprivileged LXC.' ;;
@@ -64,8 +80,11 @@ if [[ $placement == proxmox && $prepare == no ]]; then
   exit 0
 fi
 if [[ $placement == lxc && $prepare == no ]]; then
-  [[ -f scripts/setup-native.sh && ! -L scripts/setup-native.sh ]] || fail 'Missing or unsafe native installer.'
   [[ $atlas_tty == yes ]] || fail 'Open a terminal for LXC setup, or use --prepare for local settings only.'
+  if [[ ! -f scripts/setup-native.sh && -f /opt/atlas/.atlas-native-v1 && $# == 0 ]]; then
+    atlas_access_inside
+  fi
+  [[ -f scripts/setup-native.sh && ! -L scripts/setup-native.sh ]] || fail 'Missing or unsafe native installer.'
   if [[ $operation == install && $runtime == docker ]]; then atlas_lxc_menu; fi
   if [[ $operation == update ]]; then
     atlas_text 'Update this native Atlas installation and restart Atlas.'

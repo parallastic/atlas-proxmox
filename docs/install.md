@@ -64,7 +64,7 @@ The installer asks before installing missing system tools. It uses Node.js 24 an
 1. **Choose where Atlas listens.** The default port is `8787`. Native installs accept ports 1024 through 65535. Use `127.0.0.1` if the proxy shares Atlas’s host network. A separate container, including a Newt container, normally has its own loopback interface. For a remote proxy, bind to a private IPv4 address, restrict the port to that proxy and protect the connection with an encrypted tunnel.
 2. **Enter the Atlas and Proxmox addresses.** The Atlas sign-in hostname is the new site you’ll open in a browser. The API host is **one Proxmox cluster member** reachable from Atlas. Atlas discovers the other nodes through that member. Keep the optional original Proxmox web link blank unless your browser uses a different URL. See the examples below.
 3. **Verify Proxmox.** If you started setup on the Proxmox host, press Enter to use the supplied public cluster CA. If Proxmox uses a publicly trusted certificate, choose `system`. Otherwise copy the public CA as described below. Guided installs check the HTTPS hostname, issuer, port and API response before saving. They send no credentials and follow no redirects. Native installs also check with the Node runtime before starting the service. **Prepare only** and piped Compose input keep the offline configuration flow.
-4. **Review features and start Atlas.** On **Review before saving**, press **P** to allow VM and LXC power actions or **F** to allow firewall changes. Both default to off. Press the same key again to switch an option off. Choose **4** for the full feature list. To use [Browse VM](configuration.md#optional-vm-agent-access), select **17** and review the guest privileges. **Create VMs and LXCs**, **Uploads** and **Delete media** are separate options. The installer prints the local HTTP target. Create a separate HTTPS route for Atlas and protect the entire hostname, including both WebSocket paths. In Pangolin, create a protected resource, select your site, enter the printed target and restrict access to your administrators. You don’t need a Pangolin API key.
+4. **Review features and start Atlas.** On **Review before saving**, press **P** to allow VM and LXC power actions or **F** to allow firewall changes. Both default to off. Press the same key again to switch an option off. **M** enables power, settings and VM/LXC creation together. Power and settings together also allow owners to delete eligible stopped machines after typed confirmation. Choose **4** for the full feature list. To use [Browse VM](configuration.md#optional-vm-agent-access), select **17** and review the guest privileges. **Create VMs and LXCs**, **Uploads** and **Delete media** are separate options. The installer prints the local HTTP target. Create a separate HTTPS route for Atlas and protect the entire hostname, including both WebSocket paths. In Pangolin, create a protected resource, select your site, enter the printed target and restrict access to your administrators. You don’t need a Pangolin API key.
 5. **Test from your browser.** Use the new HTTPS address. Sign in with `username@realm`, your Proxmox password and a code if prompted. Compare the inventory with Proxmox and open a console. The local health check confirms Atlas responded. Test the proxy’s access policy separately.
 
 For manual configuration, see [Connect to Proxmox](configuration.md#connect-to-proxmox) and [Proxy and sessions](configuration.md#proxy-and-sessions).
@@ -101,17 +101,18 @@ Enter `/root/pve-root-ca.pem` at the CA prompt inside that LXC. Alternatively, u
 
 A fresh installation enables consoles and Host Shell, subject to Proxmox permissions. Updating Atlas keeps your existing settings. Even the owner needs the relevant feature enabled on the server.
 
-For a wizard-managed installation, open a root shell **inside the Atlas LXC**. From a [trusted source checkout](#native-service-paths) with Python 3, run the feature menu.
+For a wizard-managed installation, open a root shell **inside the Atlas LXC**. With Atlas 4.9.3 or later and Python 3, run the installed feature menu.
 
 ```sh
-bash setup.sh --features
+bash /opt/atlas/current/setup.sh --features
 ```
 
-Select one number at a time to toggle a switch. The menu starts with your current settings. Press **Enter** to review changes or **Q** to cancel. Save open files and finish transfers first. Confirming restarts only Atlas, disconnects consoles and signs users out. Setup backs up `/etc/atlas.env` in a private directory under `/opt/atlas` and rolls back if the service health check fails.
+Toggle one switch or several together, for example `3 6 14` or `3,6,14`. The menu starts with your current settings. Press **Enter** to review changes or **Q** to cancel. Save open files and finish transfers first. Confirming restarts only Atlas, disconnects consoles and signs users out. Setup backs up `/etc/atlas.env` in a private directory under `/opt/atlas` and rolls back if the service health check fails.
 
 | Choice | Setting | What enabling it allows |
 | --- | --- | --- |
 | 3 · Power controls | `ENABLE_POWER=1` | Users with Proxmox power permissions can start, gracefully shut down and reboot VMs and containers. Forced actions require an Atlas owner. |
+| 6 · Machine settings | `ENABLE_MACHINE_SETTINGS=1` | Owners can change hardware settings. Combined with power controls, this also allows permanent deletion of eligible stopped guests. |
 | 11 · Firewall changes | `ENABLE_FIREWALL_ADMIN=1` | Atlas owners with the necessary Proxmox permissions can use **Firewall → Add rule** and edit policies. Keep a recovery console available. |
 | 14 · Create VMs and LXCs | `ENABLE_MACHINE_CREATE=1` | Owners can provision machines. Starting them from Atlas requires power controls. |
 | 16 · Node reboot | `ENABLE_NODE_RESTART=1` | With power controls enabled, Atlas owners with Proxmox permission can restart an entire node after typed confirmation. This can interrupt every guest. Leave it off for guest-only controls. |
@@ -136,9 +137,21 @@ For Compose, edit the same switches in the project’s `.env` and run `docker co
 | Status and recent logs | `systemctl status atlas` and `journalctl -u atlas -n 50` |
 | Apply settings | `systemctl restart atlas` |
 
-**Package checks, host services and files** use an optional [host connection](configuration.md#additional-nodes-in-the-same-cluster). Run `bash setup-files.sh --native` as root inside the Atlas LXC from a trusted source checkout. For another node, run `bash setup-node.sh --native`. The helpers need Python 3. The running app in `/opt/atlas/current` contains only runtime files.
+**Package checks, host services and files** use an optional [host connection](configuration.md#additional-nodes-in-the-same-cluster). After updating, open **Preferences → File access → Setup guide**. As root in the updated Atlas checkout on the Proxmox host running the Atlas container, run the following. You can append the Atlas CTID, for example `bash setup.sh --host-access 111`.
 
-If the installer ran on the Proxmox host, get a separate source copy in the LXC. Use Git and an OpenSSH client with signature support. Replace `vX.Y.Z` with the trusted release tag that includes these helpers. When the [release checker](updates.md#optional-release-notifications) has already installed its trusted signer file, verify the tag before checking it out.
+```sh
+bash setup.sh --host-access
+```
+
+On wizard-managed installations you can use the installed helper **inside the Atlas LXC** instead. Older [standalone installations](configuration.md#additional-nodes-in-the-same-cluster) use the project command above.
+
+```sh
+bash /opt/atlas/current/setup.sh --host-access
+```
+
+On existing nodes you can change sign-in or enable owner-only read access to the Atlas container. Choose **N** to add a host or find more containers using a public host summary. Before saving, finish transfers and save your edits. Restarting Atlas closes consoles and signs everyone out.
+
+For older installations or to review the helper source, you can also prepare a trusted checkout. Use Git and an OpenSSH client with signature support. Replace `vX.Y.Z` with the trusted release tag that includes these helpers. When the [release checker](updates.md#optional-release-notifications) has already installed its trusted signer file, verify the tag before checking it out.
 
 ```sh
 (

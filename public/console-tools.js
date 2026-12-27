@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { setDisabled } from './page-help.js';
 
 let loading;
 const encoder = new TextEncoder();
@@ -58,6 +59,10 @@ function effectiveProfile(key, link) {
   return 'auto';
 }
 function selected(t) {
+  const draft = t.editor?.input;
+  if (draft && draft.selectionStart !== draft.selectionEnd &&
+      (document.activeElement === draft || !t.term?.hasSelection()))
+    return draft.value.slice(draft.selectionStart, draft.selectionEnd);
   if (t.term) return t.term.getSelection();
   if (t.client) return t.clip || '';
   const s = window.getSelection();
@@ -103,6 +108,155 @@ function safePaste(value) {
       encoder.encode(value).length <= pasteLimit)
   );
 }
+
+// Advisory navigation for the folder button only. The Files API still
+// authorizes the machine and path. Never send probes to an interactive PTY.
+export function terminalDirectory(term, guest) {
+  const host = (guest.type === 'node' ? guest.node : guest.name)?.toLowerCase();
+  const local = name => host && [host, host.split('.')[0]].includes(name.toLowerCase());
+  function directory(path) {
+    if (!path.startsWith('/') || /[\\\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069\ufffd]/.test(path) ||
+        path.includes('//') || path.split('/').some(part => part === '..' || part === '.') ||
+        encoder.encode(path).length > 4096) return;
+    return path === '/' ? path : path.replace(/\/$/, '');
+  }
+  let reported, pending = false;
+  const reset = () => { reported = undefined; pending = true; };
+  const osc = term.parser.registerOscHandler(7, value => {
+    reset();
+    const match = value.length <= 12544 && /^file:\/\/([a-z\d.-]+)(\/[^?#]*)$/i.exec(value);
+    if (match && local(match[1]) && !/%2f/i.test(match[2]) && term.buffer.active.type === 'normal') {
+      try { reported = directory(decodeURIComponent(match[2])); } catch { /* malformed URI */ }
+      pending = !reported;
+    }
+    return true;
+  });
+  const lineFeed = term.onLineFeed(() => { reported = undefined; pending = false; });
+  const switched = term.buffer.onBufferChange(reset);
+  function read() {
+    const buffer = term.buffer.active;
+    if (pending || buffer.type !== 'normal') return;
+    // Only examine the live cursor line, never scrollback, commands or titles.
+    const row = buffer.getLine(buffer.baseY + buffer.cursorY);
+    if (!row || row.isWrapped) return reported;
+    const line = row.translateToString(false, 0, buffer.cursorX);
+    const prompt = /^([a-z_][a-z0-9_-]{0,31})@([a-z\d.-]+):(\/[^#$]*|~(?:\/[^#$]*)?)([#$]) $/i.exec(line);
+    if (!prompt) return /^[^ @]+@[^ :]+:/.test(line) ? undefined : reported;
+    const [, user, hostname, path, end] = prompt;
+    if (!local(hostname) || (user === 'root') !== (end === '#') ||
+        row.translateToString(true).trimEnd() !== line.trimEnd()) return;
+    const home = user === 'root' ? '/root' : '/home/' + user;
+    return reported ?? directory(path.startsWith('~') ? home + path.slice(1) : path);
+  }
+  return {
+    read, reset,
+    dispose() { reset(); osc.dispose(); lineFeed.dispose(); switched.dispose(); },
+  };
+}
+// A PTY cannot tell us what the shell has buffered or when a program
+// is asking for a password. Never infer a command from remote output.
+export function commandEditor(t, active, send) {
+  const toggle = t.el.querySelector('[data-desk="edit-command"]');
+  const hint = 'Start at an empty prompt. Type passwords directly in the terminal.';
+  const invalid = 'Use one line of plain text without tabs or control characters.';
+  const printable = text => typeof text === 'string' && !/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069\ud800-\udfff]/u.test(text);
+  let panel, input, insert;
+  function close(focus = true) {
+    if (!panel) return;
+    input.value = '';
+    panel.remove();
+    panel = input = insert = null;
+    toggle.setAttribute('aria-expanded', 'false');
+    if (focus) focusConsole(t);
+  }
+  function open() {
+    if (!active() || !t.term || !t.el.isConnected) return;
+    if (panel) return close();
+    const bar = document.createElement('div');
+    bar.className = 'ac-command';
+    bar.innerHTML = '<div><input type="text" placeholder="Edit a command…" autocomplete="off" spellcheck="false" ' +
+      'autocapitalize="off" autocorrect="off" enterkeyhint="send">' +
+      '<button type="button" class="primary" title="Send command (Enter)">Send ↵</button>' +
+      '<button type="button" class="ib" aria-label="Discard command" title="Discard command (Esc)">' +
+      icon('X', 15) + '</button></div><small role="status"></small>';
+    const field = bar.querySelector('input');
+    const submit = bar.querySelector('.primary');
+    const info = bar.querySelector('small');
+    field.setAttribute('aria-label', 'Edit command for ' + (t.el.querySelector('h2')?.textContent || t.id));
+    const current = () => panel === bar && bar.isConnected && active();
+    let enter = false;
+    function check(error = '') {
+      const text = field.value;
+      if (!printable(text)) error = invalid;
+      else if (encoder.encode(text).length > 4000) error = 'Shorten the line to 4,000 bytes or fewer.';
+      info.textContent = error || hint;
+      field.setAttribute('aria-invalid', String(!!error));
+      setDisabled(submit, error || (!text.trim() && 'Enter a command first.'));
+    }
+    function run() {
+      if (!current() || submit.disabled || document.hidden || document.querySelector('dialog[open]')) return;
+      check();
+      if (submit.disabled) return;
+      const line = field.value;
+      // Match xterm's bracketed paste mode. Send one bounded frame including
+      // Enter, so a rejected paste cannot submit an unrelated command.
+      const payload = t.term.modes.bracketedPasteMode ? '\x1b[200~' + line + '\x1b[201~' : line;
+      close();
+      if (active()) send(payload + '\r');
+    }
+    field.onpaste = e => {
+      e.stopPropagation();
+      // A text input would silently join pasted lines. Check the original.
+      if (!printable(e.clipboardData?.getData('text/plain'))) {
+        e.preventDefault();
+        check(invalid);
+      }
+    };
+    field.onbeforeinput = e => {
+      if (e.data != null && !printable(e.data)) {
+        e.preventDefault();
+        check(invalid);
+      }
+    };
+    field.ondrop = e => e.preventDefault();
+    field.oninput = () => { enter = false; check(); };
+    field.onblur = () => { enter = false; };
+    bar.onkeydown = e => {
+      e.stopPropagation();
+      if (!current() || e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+      } else if (e.key === 'Enter' && e.target === field) {
+        e.preventDefault();
+        if (!e.repeat) enter = !e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+      }
+    };
+    // Return focus on release, so a held Enter cannot repeat into the shell.
+    field.onkeyup = e => {
+      if (e.key !== 'Enter') return;
+      if (enter && !e.isComposing && document.activeElement === field) run();
+      enter = false;
+    };
+    submit.onclick = run;
+    bar.querySelector('.ib').onclick = () => { if (current()) close(); };
+    panel = bar;
+    input = field;
+    insert = text => {
+      if (!current() || document.activeElement !== field) return;
+      if (!printable(text)) return check(invalid);
+      enter = false;
+      field.setRangeText(text, field.selectionStart, field.selectionEnd, 'end');
+      check();
+    };
+    t.el.append(bar);
+    toggle.setAttribute('aria-expanded', 'true');
+    check();
+    field.focus({ preventScroll: true });
+  }
+  return { toggle: open, close, get input() { return input; }, get insert() { return insert; } };
+}
+
 function displayPrefs(t, prefs) {
   if (t.term && t.term.options.fontSize !== prefs.fontSize) {
     t.term.options.fontSize = prefs.fontSize;
@@ -191,6 +345,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   box.className = 'ac-tty';
   t.output.replaceChildren(box);
   term.open(box);
+  const locationHint = t.locationHint = terminalDirectory(term, t.g);
   term.textarea?.setAttribute(
     'aria-label',
     'Terminal for ' + (t.g.name || vmid) + (t.shell ? ' #' + t.shell : ''),
@@ -233,6 +388,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   }
   const send = (data, binary = false) => {
     if (!active() || !data.length) return;
+    if (!binary && /[\r\n\x03\x04]/.test(data)) locationHint.reset();
     const bytes = inputBytes(data, binary);
     if (ws.bufferedAmount + bytes.length > 256 * 1024)
       return fail('The terminal can’t keep up with your input. Reconnect before typing again.');
@@ -281,6 +437,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
       if (e.data !== 'ready') return fail('Unexpected terminal response.');
       live = true;
       ws.send('{"flow":1}');
+      t.editor = commandEditor(t, active, send);
       fitNow();
       size();
       ready();
@@ -308,6 +465,10 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   ws.onclose = () => fail('Terminal disconnected. ' + retryHint);
 }
 function releaseTerminal(t) {
+  t.editor?.close(false);
+  t.editor = null;
+  t.locationHint?.dispose();
+  t.locationHint = null;
   t.releaseDisplay?.();
   t.releaseDisplay = null;
   t.observer?.disconnect();
@@ -353,7 +514,8 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
         native
           ? `<div class="setting">Text size<div class="ac-font"><button class="thin" data-delta="-1" aria-label="Smaller text">−</button>
         <output>${prefs.fontSize} px</output><button class="thin" data-delta="1" aria-label="Larger text">+</button></div></div>
-        <p>Ctrl+C copies selected text or interrupts the running command. Ctrl+V pastes. Ctrl+Shift+F searches the terminal.</p>`
+        <p>Ctrl+C copies selected text or interrupts the running command. Ctrl+V pastes. Ctrl+Shift+F searches the terminal.</p>
+        <p>At an empty prompt, use Edit command to draft a line. Click to place the cursor or select text to replace it. Enter sends the line and Esc discards it. Use the terminal itself for passwords.</p>`
           : `<div class="setting">Stream quality<select aria-label="Stream quality">${Object.entries(profiles)
               .map(
                 ([value, [label]]) =>
@@ -697,10 +859,13 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
   }
   async function readClipboard(t) {
     const id = ++clipboardRequest;
-    if (editingField() || document.querySelector('dialog[open]')) return;
+    const draft = t.editor?.input;
+    if ((!draft && editingField()) || document.querySelector('dialog[open]')) return;
     if (!t.term) return pasteDialog(t);
-    const { version, term, output } = t;
-    focusConsole(t);
+    const { version, term } = t;
+    const output = draft || t.output;
+    if (draft) draft.focus({ preventScroll: true });
+    else focusConsole(t);
     if (!output.contains(document.activeElement)) return;
     // Permission prompts can outlive the tab, the pane or its connection.
     // A switch away cancels this read even if focus later comes back.
@@ -714,6 +879,7 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
     };
     document.addEventListener('focusin', changed, true);
     document.addEventListener('visibilitychange', cancel);
+    draft?.addEventListener('input', cancel);
     let value;
     try {
       value = await navigator.clipboard.readText();
@@ -722,6 +888,7 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
     } finally {
       document.removeEventListener('focusin', changed, true);
       document.removeEventListener('visibilitychange', cancel);
+      draft?.removeEventListener('input', cancel);
     }
     if (
       id !== clipboardRequest ||
@@ -733,7 +900,11 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
       document.querySelector('dialog[open]')
     )
       return;
-    if (value) paste(t, value);
+    if (draft) {
+      if (draft !== t.editor?.input) return;
+      if (value) t.editor.insert(value);
+      else toast('Use Ctrl+V or the paste menu in the command editor.');
+    } else if (value) paste(t, value);
     else pasteDialog(t);
   }
   return { settings, copy, search, paste, readClipboard, bindDisplay, apply };

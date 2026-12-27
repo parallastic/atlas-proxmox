@@ -403,6 +403,10 @@ button.metric > div:first-child:after {
 }
 .op-links [data-setup-node]:hover { background: var(--tint); }
 .op-links [data-action='hostSession']:disabled { cursor: not-allowed; }
+.op-host + [data-manage-files] { margin-top: 12px; }
+#fileSetup { gap: 8px; }
+#fileSetup .select { min-width: 0; max-width: 100%; margin-left: auto; }
+#fileSetup select { max-width: 100%; }
 dialog.op-setup-dialog { width: min(680px, calc(100vw - 24px)); }
 .op-setup {
   min-width: 0;
@@ -480,6 +484,25 @@ dialog.op-setup-dialog { width: min(680px, calc(100vw - 24px)); }
   letter-spacing: 0;
   margin: 0;
 }
+.op-setup details {
+  margin-top: 9px;
+  padding-inline: 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--soft);
+}
+.op-setup summary {
+  padding-block: 9px;
+  cursor: pointer;
+  font-size: .83rem;
+  font-weight: 550;
+}
+.op-setup summary::marker,
+.op-setup summary:hover,
+.op-setup summary:focus-visible { color: var(--orange); }
+.op-setup details p:first-of-type { margin-top: 0; }
+.op-setup details p:last-child { margin-bottom: 11px; }
+.op-setup details + details { margin-top: 5px; }
 .op-command {
   display: flex;
   align-items: start;

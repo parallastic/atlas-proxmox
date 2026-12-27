@@ -23,6 +23,7 @@ const overlay = document.querySelector('#overlay');
 const $ = key => document.querySelector(key);
 const all = key => [...document.querySelectorAll(key)];
 const nodes = ['alpha', 'beta'].map(node => ({ type: 'node', status: 'online', node }));
+const native = 'bash setup.sh --host-access';
 const summary = readFileSync(new URL('../setup-node.sh', import.meta.url), 'utf8')
   .split('\n')
   .find(line => line.startsWith("printf '%s %s %s"));
@@ -94,27 +95,53 @@ async function copy(key) {
   await Promise.resolve();
 }
 
-test('first native mapping can target a different API node and Compose explains the primary-first flow', async () => {
+test('one local node has one visible command and the public summary stays optional', async () => {
+  showNodeSetup('alpha', { ...helpers, nodes: () => [nodes[0]] });
+  assert.equal($('[data-install=native]').getAttribute('aria-pressed'), 'true');
+  assert.equal(all('.op-setup li').length, 3);
+  assert.match(overlay.textContent, /node running Atlas/);
+  assert.match(overlay.textContent, /Select the Atlas container/);
+  assert.match(overlay.textContent, /fingerprint and containers automatically/);
+  assert.match(overlay.textContent, /Connect at sign-in.*primary API host.*pinned/);
+  assert.match(overlay.textContent, /never saves passwords/);
+  assert.match(overlay.textContent, /read-only and limited to owners/);
+  assert.match(overlay.textContent, /manual sign-in/);
+  assert.match(overlay.textContent, /Saving restarts Atlas/);
+  assert.match(overlay.textContent, /Cluster → alpha → Host access/);
+  assert.equal($('[data-copy-setup=helper]').closest('details'), null);
+  assert.equal($('[data-copy-setup=installed]').closest('details').open, false);
+  assert.equal($('[data-copy-setup=summary]').closest('details').open, false);
+  await copy('helper');
+  assert.deepEqual(copied, [native]);
+  assert.equal($('.op-setup-status').textContent, 'Command copied.');
+  assert.deepEqual(calls, []);
+});
+
+test('first native mapping can target another node and Compose explains the primary-first flow', async () => {
   await cluster();
   assert.equal(all('[data-setup-node]').length, 2);
   $('[data-setup-node=beta]').click();
   assert.match(overlay.querySelector('h2').textContent, /beta/);
-  assert.match(overlay.textContent, /replace the suggested address/);
   assert.match(overlay.textContent, /SSH key on your PC/);
-  assert.match(overlay.textContent, /bash setup-node.sh --native/);
+  assert.doesNotMatch(overlay.textContent, /setup-(files|node)\.sh/);
   assert.equal(overlay.querySelector('input,textarea,form'), null);
   await copy('helper');
+  $('[data-summary-help] summary').click();
+  assert.equal($('[data-summary-help]').open, true);
+  assert.match($('[data-summary-help]').textContent, /trusted Proxmox shell on beta/);
   await copy('summary');
   $('[data-install=compose]').click();
+  assert.equal($('.op-setup-status').textContent, '');
   assert.match(overlay.textContent, /primary host in PVE_URL/);
-  assert.doesNotMatch(overlay.textContent, /--native/);
+  assert.doesNotMatch(overlay.textContent, /--native|--host-access/);
+  assert.equal($('[data-copy-setup=summary]').closest('details'), null);
   await copy('helper');
   await copy('summary');
-  assert.deepEqual(copied, ['bash setup-files.sh --native', summary, 'bash setup-files.sh', summary]);
+  assert.deepEqual(copied, [native, summary, 'bash setup-files.sh', summary]);
   assert.deepEqual(calls, [['/api/operations', { view: 'cluster', node: 'alpha' }]]);
 });
 
-test('manual host mappings remain connectable while additional hosts get their own setup command', async () => {
+test('manual host mappings remain connectable and only Compose changes the command for another host', async () => {
   configuredNodes = ['alpha'];
   await cluster();
   assert.ok($('[data-node-card=alpha] [data-action=hostSession]:enabled'));
@@ -124,19 +151,69 @@ test('manual host mappings remain connectable while additional hosts get their o
   assert.match(overlay.textContent, /Cluster → beta → Host access/);
   await copy('helper');
   $('[data-install=compose]').click();
+  assert.match(overlay.textContent, /LAN IP or DNS name of beta without a URL or port/);
   await copy('helper');
-  assert.deepEqual(copied, ['bash setup-node.sh --native', 'bash setup-node.sh']);
+  assert.deepEqual(copied, [native, 'bash setup-node.sh']);
   assert.equal(calls.length, 1);
   overlay.close();
   context('alpha').click();
   await Promise.resolve();
   assert.deepEqual(calls.at(-1), ['/api/host-session', { node: 'alpha', password: undefined }]);
   assert.match(overlay.textContent, /Connected as root on alpha/);
+  $('[data-manage-files]').click();
+  assert.match(overlay.textContent, /Manage file access · alpha/);
+  assert.match(overlay.textContent, /without a new node summary/);
+  $('[data-copy-setup=installed]').closest('details').querySelector('summary').click();
+  await copy('installed');
+  assert.equal(copied.at(-1), 'bash /opt/atlas/current/setup.sh --host-access');
+  $('[data-install=compose]').click();
+  assert.match(overlay.textContent, /Keep the existing file map/);
+  assert.equal($('[data-copy-setup]'), null);
 });
 
-test('only an owner can open guidance for a detected unmapped node', async () => {
+test('an owner can manage an existing connection without entering a password', async () => {
+  configuredNodes = ['beta'];
+  await connectHost('beta', { ...helpers, request: async () => ({ connected: false }) });
+  assert.ok($('.op-host [type=password]'));
+  $('[data-manage-files]').click();
+  assert.match(overlay.textContent, /Manage file access · beta/);
+  assert.equal(overlay.querySelector('input,textarea,form'), null);
+  await copy('helper');
+  assert.deepEqual(copied, [native]);
+  assert.deepEqual(calls, []);
+});
+
+test('a late connection check cannot overwrite a setup guide', async () => {
+  configuredNodes = ['beta'];
+  let finish;
+  const waiting = connectHost('beta', {
+    ...helpers, request: () => new Promise(resolve => { finish = resolve; }),
+  });
+  $('[data-manage-files]').click();
+  finish({ connected: true });
+  await waiting;
+  assert.match(overlay.textContent, /Manage file access · beta/);
+  assert.doesNotMatch(overlay.textContent, /Connected as/);
+});
+
+test('the guide keeps the selected LXC in view and reserves read-only Atlas access for owners', async () => {
+  const guide = {
+    ...helpers,
+    config: () => ({ configuredNodes: ['alpha'], atlasServiceIds: [111] }),
+    guests: () => [101, 111].map(vmid => ({ type: 'lxc', node: 'alpha', vmid })),
+  };
+  showNodeSetup('alpha', guide, 101);
+  assert.match(overlay.textContent, /Include LXC 101/);
+  showNodeSetup('alpha', guide, 111);
+  assert.match(overlay.textContent, /read-only access to Atlas LXC 111.*Only Atlas owners/);
+  await copy('helper');
+  assert.deepEqual(copied, [native]);
+  showNodeSetup('beta', guide, 111);
+  assert.doesNotMatch(overlay.textContent, /LXC 111/);
+});
+
+test('only owners can open guidance, and only for known nodes', async () => {
   configuredNodes = ['alpha'];
-  showNodeSetup('alpha', helpers);
   showNodeSetup('outside', helpers);
   assert.ok(!overlay.open);
   owner = false;
@@ -145,7 +222,11 @@ test('only an owner can open guidance for a detected unmapped node', async () =>
   assert.equal($('[data-setup-node]'), null);
   assert.equal(context('beta'), undefined);
   showNodeSetup('beta', helpers);
+  showNodeSetup('alpha', helpers);
   assert.ok(!overlay.open);
+  await connectHost('alpha', helpers);
+  assert.match(overlay.textContent, /Connected as operator/);
+  assert.equal($('[data-manage-files]'), null);
 });
 
 test('denied clipboard access selects the literal read-only summary without running it', async () => {
@@ -153,8 +234,53 @@ test('denied clipboard access selects the literal read-only summary without runn
     throw Error('Clipboard unavailable');
   };
   showNodeSetup('beta', helpers);
+  $('[data-summary-help] summary').click();
   await copy('summary');
   assert.equal(window.getSelection().toString(), summary);
   assert.match(overlay.querySelector('[role=status]').textContent, /selected/);
   assert.deepEqual(calls, []);
+});
+
+test('changing installation type discards pending clipboard feedback and resets optional help', async () => {
+  let complete;
+  clipboard.writeText = () => new Promise(resolve => { complete = resolve; });
+  showNodeSetup('alpha', helpers);
+  $('[data-summary-help] summary').click();
+  await copy('summary');
+  $('[data-install=compose]').click();
+  complete();
+  await Promise.resolve();
+  assert.equal($('.op-setup-status').textContent, '');
+  $('[data-install=native]').click();
+  assert.equal($('[data-summary-help]').open, false);
+  assert.equal($('.op-command code').textContent, native);
+});
+
+test('offline and custom map notices persist and inventory stays out of shell commands', async () => {
+  const node = '<em>test</em> $(hostname)';
+  showNodeSetup(node, {
+    ...helpers,
+    nodes: () => [{ node, status: 'offline' }],
+    config: () => ({ configuredNodes: [], sftpEnabled: true }),
+  });
+  assert.equal(overlay.querySelector('em'), null);
+  assert.ok(overlay.textContent.includes(node));
+  $('[data-summary-help] summary').click();
+  await copy('helper');
+  await copy('summary');
+  $('[data-install=compose]').click();
+  await copy('helper');
+  await copy('summary');
+  assert.deepEqual(copied, [native, summary, 'bash setup-files.sh', summary]);
+  assert.match(overlay.textContent, /Bring this node online/);
+  assert.match(overlay.textContent, /Preserve its entries/);
+  assert.deepEqual(calls, []);
+});
+
+test('standalone owners get commands for a trusted source folder without an installed wizard', async () => {
+  showNodeSetup('alpha', { ...helpers, config: () => ({ ...helpers.config(), standaloneLxc: true }) });
+  assert.match(overlay.textContent, /standalone updater/);
+  assert.doesNotMatch(overlay.textContent, /\/opt\/atlas\/current/);
+  await copy('installed');
+  assert.equal(copied.at(-1), 'bash setup.sh --host-access');
 });

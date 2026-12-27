@@ -1,14 +1,18 @@
 import { isOwner } from './access.js';
 import { ask } from './dialogs.js';
 
-export function canRecover(g, kind, h) {
-  if (!g || !['lxc', 'qemu'].includes(g.type) || g.template) return false;
-  if (kind === 'restore') return true;
+export function recoveryRestriction(g, kind, h) {
+  if (!g || !['lxc', 'qemu'].includes(g.type)) return 'Machine unavailable.';
+  if (g.template) return 'Recovery tools are unavailable for templates.';
+  if (kind === 'restore') return '';
   const config = h.config();
-  if (config.protectedIds?.includes(+g.vmid)) return false;
-  if (kind === 'snapshot') return !!config.snapshotEnabled;
-  return kind === 'backup' && !!config.backupEnabled && isOwner(h);
+  if (config.protectedIds?.includes(+g.vmid)) return 'Atlas protects this machine from snapshot and backup changes.';
+  if (kind === 'snapshot') return config.snapshotEnabled ? '' : 'Taking snapshots is turned off in Atlas.';
+  if (kind !== 'backup') return 'Unknown recovery action.';
+  if (!isOwner(h)) return 'Starting backups requires an Atlas owner.';
+  return config.backupEnabled ? '' : 'Starting backups is turned off in Atlas.';
 }
+export const canRecover = (g, kind, h) => !recoveryRestriction(g, kind, h);
 
 export async function showRecovery(g, kind, h) {
   if (!canRecover(g, kind, h)) return;

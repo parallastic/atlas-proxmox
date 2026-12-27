@@ -148,9 +148,14 @@ test('a ready host scans the selected filter and only exposes eligible guests to
   assert.deepEqual(f.probes, ['west']);
   assert.deepEqual(f.checks, []);
   const search = find('.hr-target-controls input');
+  search.value = 'no matching target';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.equal(find('[data-hr=checkAll]').disabled, true);
+  assert.match(find('[data-hr=checkAll]').getAttribute('aria-description'), /No machines match/);
   search.value = 'web';
   search.dispatchEvent(new Event('input', { bubbles: true }));
   assert.deepEqual(targets(), [101]);
+  assert.equal(find('[data-hr=checkAll]').getAttribute('aria-description'), null);
   await click('[data-hr=checkAll]');
   assert.deepEqual(f.checks, [{ type: 'lxc', node: 'west', vmid: 101 }]);
   await click('[data-scope=all]');

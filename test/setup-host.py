@@ -25,6 +25,8 @@ class Native(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
+        host.SFTP = root / 'sftp-server'
+        host.SFTP.touch(mode=0o755)
         host.BASE = root / 'atlas'
         host.MAP = host.BASE / 'certs/targets.json'
         host.ENV = root / 'atlas.env'
@@ -47,6 +49,139 @@ class Native(unittest.TestCase):
         with patch('builtins.input', side_effect=answers):
             host.configure(primary)
 
+    def wizard(self, *answers, source=('119', 'pve', key, '100 media\n101 backup\n119 atlas')):
+        with patch('builtins.input', side_effect=answers):
+            host.configure('access', source)
+
+    def standalone(self):
+        (host.BASE / 'current').unlink()
+        (host.BASE / '.atlas-native-v1').unlink()
+        host.MAP = host.BASE / 'targets.json'
+        self.addCleanup(setattr, host, 'SETTING', host.SETTING)
+        host.SETTING = str(host.MAP)
+        host.save(host.BASE / 'package.json', b'{"name":"atlas","version":"4.9.3"}', 0o644)
+        host.save(host.BASE / 'server.mjs', b'fixture', 0o644)
+        env = (b'HOST=127.0.0.1\nPORT=8787\nPVE_URL=https://pve.test:8006\nPROTECTED_IDS=119\n'
+               b'SFTP_TARGETS_FILE=' + bytes(host.MAP) + b'\nFILE_SESSION_NODE=pve\n')
+        host.save(host.ENV, env, 0o600)
+        node = dict(host='pve.test', port=22, hostKey=key, containers=[100,119], writableProtected=[119])
+        host.save(host.MAP, json.dumps({'node:pve': node}).encode(), 0o644)
+        host.systemctl.side_effect = lambda *args: Mock(stdout={
+            'FragmentPath': bytes(host.UNIT), 'WorkingDirectory': bytes(host.BASE),
+            'EnvironmentFiles': bytes(host.ENV) + b' (ignore_errors=no)'}[args[2]])
+
+    def test_standalone_existing_mapping_requires_consent_and_survives_rollback(self):
+        self.standalone()
+        before = host.snapshot()
+        self.wizard('y', 'a', 'n')
+        self.assertEqual(host.snapshot(), before)
+        host.restart.side_effect = [False, True, True]
+        with self.assertRaises(SystemExit):
+            self.wizard('y', 'a', 'y')
+        self.assertEqual(host.snapshot(), before)
+        self.wizard('y', 'a', 'y')
+        env, data, _ = host.snapshot()
+        self.assertIn(b'ATLAS_SERVICE_IDS=119\n', env)
+        self.assertIn(b'PROTECTED_IDS=119\n', env)
+        entry = json.loads(data)['node:pve']
+        self.assertEqual(entry['serviceReadOnly'], [119])
+        self.assertEqual(entry['containers'], [100,101])
+        self.assertEqual(entry['writableProtected'], [])
+        self.assertFalse(list(host.BASE.glob('.host-backup-*')))
+        self.assertTrue(list(host.BASE.parent.glob('.host-backup-*')))
+
+    def test_standalone_rejects_wrong_layout_older_runtime_or_custom_binding(self):
+        self.standalone()
+        host.save(host.BASE / 'package.json', b'{"name":"atlas","version":"4.9.2"}', 0o644)
+        with self.assertRaises(SystemExit):
+            host.snapshot()
+        host.save(host.BASE / 'package.json', b'{"name":"atlas","version":"4.9.3"}', 0o644)
+        with self.assertRaises(SystemExit):
+            host.settings(host.ENV.read_bytes().replace(b'127.0.0.1', b'0.0.0.0'))
+        (host.BASE / 'current').symlink_to('missing')
+        with self.assertRaises(SystemExit):
+            host.snapshot()
+        host.restart.assert_not_called()
+
+    def test_quick_setup_pins_key_and_keeps_atlas_separate(self):
+        self.wizard('a', 'y', 'y')
+        entry = json.loads(host.MAP.read_bytes())['node:pve']
+        self.assertEqual(entry, dict(host='pve.test', port=22, hostKey=key, containers=[100, 101], serviceReadOnly=[119]))
+        self.assertIn(b'FILE_SESSION_NODE=pve\n', host.ENV.read_bytes())
+        saved = host.snapshot()
+        self.wizard('')
+        self.assertEqual(saved, host.snapshot())
+        host.restart.assert_called_once()
+        self.wizard('', '', '1', 'y', source=())
+        self.assertNotIn(b'FILE_SESSION_NODE=', host.ENV.read_bytes())
+        self.assertEqual(host.MAP.read_bytes(), saved[1])
+
+    def test_prior_session_can_add_self_and_enable_login_without_new_summary(self):
+        self.run_setup(True, '', first, 'all', '', '', 'y')
+        self.wizard('', '119', '2', 'y', source=())
+        data = json.loads(host.MAP.read_bytes())
+        self.assertEqual(data['node:pve']['serviceReadOnly'], [119])
+        self.assertEqual(data['node:pve']['containers'], [100, 101])
+        self.assertIn(b'FILE_SESSION_NODE=pve\n', host.ENV.read_bytes())
+
+    def test_saved_node_requires_id_and_can_revoke_self_access(self):
+        self.run_setup(True, '', first, 'all', '', '', 'y')
+        self.wizard(second, 'peer.test', 'all', 'y', source=('remote',))
+        self.wizard('2', 'y', '', source=())
+        self.assertNotIn('serviceReadOnly', json.loads(host.MAP.read_bytes())['node:peer'])
+        self.wizard('1', '119', '', 'y', source=())
+        self.wizard('1', 'y', '', 'y', source=())
+        self.assertNotIn('serviceReadOnly', json.loads(host.MAP.read_bytes())['node:pve'])
+
+    def test_no_consent_no_write_and_no_auto_login(self):
+        self.wizard('c', '119', '100, 101', '', '', '')
+        self.assertFalse(host.MAP.exists())
+        self.wizard('c', '999', '119', '101', '', '', 'y')
+        entry = json.loads(host.MAP.read_bytes())['node:pve']
+        self.assertEqual(entry['containers'], [101])
+        self.assertNotIn('serviceReadOnly', entry)
+        self.assertNotIn(b'FILE_SESSION_NODE', host.ENV.read_bytes())
+        self.wizard('a', '', 'y')
+        self.assertEqual(json.loads(host.MAP.read_bytes())['node:pve']['containers'], [101, 100])
+        self.assertIn(b'FILE_SESSION_NODE=pve', host.ENV.read_bytes())
+
+    def test_no_sftp_helper_never_offers_broken_reader(self):
+        host.SFTP.unlink()
+        self.wizard('a', 'y')
+        self.assertNotIn('serviceReadOnly', json.loads(host.MAP.read_bytes())['node:pve'])
+
+    def test_service_id_detection_and_host_only_mode(self):
+        host.ENV.write_bytes(raw.replace(b'ATLAS_SERVICE_IDS=119\n', b''))
+        self.wizard('', '', '', '', 'y')
+        self.assertIn(b'ATLAS_SERVICE_IDS=119\n', host.ENV.read_bytes())
+        self.assertEqual(json.loads(host.MAP.read_bytes())['node:pve']['containers'], [])
+        self.wizard(second, 'peer.test', 'all', 'y', source=('remote',))
+        self.assertEqual(json.loads(host.MAP.read_bytes())['node:peer']['containers'], [200])
+        self.assertNotIn(b'FILE_SESSION_NODE', host.ENV.read_bytes())
+
+    def test_mismatch_preserves_saved_pins_and_service_permissions(self):
+        self.wizard('a', 'y', 'y')
+        saved = host.snapshot()
+        for source in [('119', 'pve', key2, '119 atlas'), ('119', 'pve', key, '100 media'),
+                       ('119', 'pve', key, '119 atlas\n119 duplicate'), ('119', 'pve', key, '119 $(id)')]:
+            with self.assertRaises(SystemExit):
+                self.wizard(source=source)
+        self.assertEqual(saved, host.snapshot())
+        host.restart.assert_called_once()
+        for invalid in ([100], [888], [119,119]):
+            data = json.loads(host.MAP.read_bytes())
+            data['node:pve']['serviceReadOnly'] = invalid
+            with self.assertRaises(SystemExit):
+                host.validate(data, host.settings(saved[0]))
+
+    def test_manual_and_rollback_for_already_configured_host(self):
+        self.wizard(first, '', 'all', '', '', 'y', source=())
+        saved = host.snapshot()
+        host.restart.side_effect = [False, True]
+        with self.assertRaises(SystemExit):
+            self.wizard('', '119', '2', 'y', source=())
+        self.assertEqual(saved, host.snapshot())
+
     def features(self, choices, *answers):
         run = subprocess.run
 
@@ -58,7 +193,7 @@ class Native(unittest.TestCase):
             self.run_setup(None, *answers)
 
     def test_features_keep_other_values_and_map(self):
-        self.run_setup(True, '', first, '', 'y')
+        self.run_setup(True, '', first, 'all', '', '', 'y')
         original = host.ENV.read_bytes() + b'# Keep this comment\nENABLE_NODE_RESTART=0\nENABLE_BACKUP=1\n'
         host.ENV.write_bytes(original)
         mapping = host.MAP.stat()
@@ -115,11 +250,11 @@ class Native(unittest.TestCase):
         generated = (example.read_bytes().replace(b'pve.invalid', b'pve.test')
                      .replace(b'http://localhost:8787', b'https://dashboard.test'))
         host.ENV.write_bytes(generated)
-        self.run_setup(True, '', first, '', 'y')
+        self.run_setup(True, '', 'pve ' + key, '', 'y')
         self.assertEqual(host.ENV.read_bytes(), generated.rstrip(b'\n') + b'\nSFTP_TARGETS_FILE=./certs/targets.json\n')
 
     def test_manual_primary(self):
-        self.run_setup(True, '', first, '', 'y')
+        self.run_setup(True, '', first, 'all', '', '', 'y')
         data = json.loads(host.MAP.read_bytes())
         self.assertEqual(data, {'node:pve': dict(host='pve.test', port=22, hostKey=key, containers=[100, 101])})
         self.assertEqual(host.ENV.read_bytes(), raw + b'SFTP_TARGETS_FILE=./certs/targets.json\n')
@@ -137,19 +272,19 @@ class Native(unittest.TestCase):
         self.assertEqual(json.loads(host.MAP.read_bytes())['node:pve']['containers'], [])
 
     def test_auto_and_extra_preserve_policy(self):
-        self.run_setup(True, '', first, 'y', 'y')
+        self.run_setup(True, '', first, 'all', '', '2', 'y')
         env = host.ENV.read_bytes()
         self.assertIn(b'FILE_SESSION_NODE=pve\n', env)
         entry = dict(host='pve.test', port=22, hostKey=key, containers=[100], writableProtected=[100], pythonReadOnly=[101])
         host.MAP.write_text(json.dumps({'node:pve': entry}))
-        self.run_setup(False, 'peer.test', second, 'y')
+        self.run_setup(False, 'peer.test', second, 'all', 'y')
         data = json.loads(host.MAP.read_bytes())
         self.assertEqual(data['node:pve'], entry)
         self.assertEqual(data['node:peer']['containers'], [200])
         self.assertEqual(host.ENV.read_bytes(), env)
 
     def test_cancel_and_invalid(self):
-        self.run_setup(True, '', first, '', '')
+        self.run_setup(True, '', first, 'all', '', '', '')
         for address, summary in [('http://localhost', first), ('', 'pve bad-key'), ('', first + ',101')]:
             with self.assertRaises(SystemExit):
                 self.run_setup(True, address, summary)
@@ -158,7 +293,7 @@ class Native(unittest.TestCase):
         host.restart.assert_not_called()
 
     def test_collisions_and_existing_map_errors(self):
-        self.run_setup(True, '', first, '', 'y')
+        self.run_setup(True, '', first, 'all', '', '', 'y')
         for address, summary in [('pve.test', second), ('peer', second.replace(key2, key)),
                                  ('peer', second.replace('200', '101')), ('peer', second.replace('peer', 'PVE'))]:
             with self.assertRaises(SystemExit):
@@ -179,20 +314,20 @@ class Native(unittest.TestCase):
         host.ENV.chmod(0o600)
         host.healthy.side_effect = lambda _: host.ENV.write_bytes(raw + b'# new config\n')
         with self.assertRaises(SystemExit):
-            self.run_setup(True, '', first, '', 'y')
+            self.run_setup(True, '', first, 'all', '', '', 'y')
         self.assertFalse(host.MAP.exists())
         host.restart.assert_not_called()
 
     def test_rollback(self):
         host.restart.side_effect = [False, True, True, False, True]
         with self.assertRaises(SystemExit):
-            self.run_setup(True, '', first, 'y', 'y')
+            self.run_setup(True, '', first, 'all', '', '2', 'y')
         self.assertFalse(host.MAP.exists())
         self.assertEqual(host.ENV.read_bytes(), raw)
-        self.run_setup(True, '', first, '', 'y')
+        self.run_setup(True, '', first, 'all', '', '', 'y')
         original = host.snapshot()
         with self.assertRaises(SystemExit):
-            self.run_setup(False, 'peer.test', second, 'y')
+            self.run_setup(False, 'peer.test', second, 'all', 'y')
         self.assertEqual(host.snapshot(), original)
         self.assertEqual(host.restart.call_count, 5)
 

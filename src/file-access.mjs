@@ -15,7 +15,8 @@ export function createFileAccess({ env, targets, permitted, check, isActive, pve
     const key = createHash('sha256')
       .update(JSON.stringify([node, hostKey, vmid]))
       .digest('hex');
-    mapped.set(vmid, { key, target, defaultWritable: !target.readOnly });
+    const locked = target.python || target.serviceReadOnly;
+    mapped.set(vmid, { key, target, locked, defaultWritable: !target.readOnly });
   }
   const enabled = !!path && !!mapped.size;
   let revision = randomUUID();
@@ -38,21 +39,21 @@ export function createFileAccess({ env, targets, permitted, check, isActive, pve
       if (err.code !== 'ENOENT') throw Error('Cannot load ATLAS_FILE_POLICY. Check its contents and permissions.');
     }
   }
-  function apply({ target, key, defaultWritable }) {
-    target.readOnly = target.python || (overrides[key] ? overrides[key] === 'read' : !defaultWritable);
+  function apply({ target, key, locked, defaultWritable }) {
+    target.readOnly = locked || (overrides[key] ? overrides[key] === 'read' : !defaultWritable);
     target.fileOverride = !target.readOnly && blocked.has(target.container);
   }
   for (const entry of mapped.values()) apply(entry);
   function snapshot(visible) {
     const rows = visible
-      .map(({ key, target, defaultWritable }) => ({
+      .map(({ key, target, locked, defaultWritable }) => ({
         vmid: target.container,
         node: target.node,
-        mode: target.python ? 'default' : overrides[key] || 'default',
+        mode: locked ? 'default' : overrides[key] || 'default',
         writable: !target.readOnly,
         defaultWritable,
         protected: blocked.has(target.container),
-        locked: target.python,
+        locked,
       }))
       .sort((a, b) => a.vmid - b.vmid);
     return { revision, rows };
@@ -96,7 +97,7 @@ export function createFileAccess({ env, targets, permitted, check, isActive, pve
     check(
       visible.includes(entry) &&
         entry.target.node === body.node &&
-        !entry.target.python &&
+        !entry.locked &&
         (await permitted(session, '/vms/' + body.vmid, 'VM.Console')),
       403,
       'File permissions cannot be changed for this container.',
