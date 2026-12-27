@@ -95,7 +95,12 @@ test('Linux helper handles local file operations and binary data while all argum
   const saved = await run('write', file, { data, revision: null });
   assert.deepEqual(await run('read', file), { data, ...saved });
   assert.equal(statSync(file).mode & 0o777, 0o600);
-  assert.deepEqual((await run('list', dir)).entries.map((x) => x.type).sort(), ['dir', 'file']);
+  const listing = (await run('list', dir)).entries;
+  assert.deepEqual(listing.map((x) => x.type).sort(), ['dir', 'file']);
+  for (const item of listing) {
+    const source = statSync(join(dir, item.name));
+    for (const key of ['mode', 'uid', 'gid']) assert.equal(item[key], source[key]);
+  }
   const edit = await run('write', file, { data: encode('hi'), revision: saved.revision });
   assert.equal(edit.revision, hash('hi'));
   assert.equal(readFileSync(file, 'utf8'), 'hi');

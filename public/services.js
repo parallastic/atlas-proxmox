@@ -20,12 +20,19 @@ const duration = (value) => (isNumber(value) ? value + ' s' : 'Default');
 const group = (data) => (data?.onboot === true ? 0 : data?.onboot === false ? 1 : 2);
 const order = (data) => (data?.onboot && isNumber(data.order) ? data.order : Infinity);
 
-export async function showServices(el, helpers, focusId = null) {
+function scopeOf(address) {
+  if (['*', '0.0.0.0', '::', '[::]'].includes(address)) return 'All interfaces';
+  if (/^(127\.|::1$|\[::1\]$|::ffff:127\.)/i.test(address)) return 'Loopback only';
+  return 'Specific address';
+}
+
+export async function showServices(el, helpers, focusId = null, showPorts = false) {
   if (!el) return;
   const { i, esc, guests, currentNode, user, request, canMachine, openMachine } = helpers;
   const account = user(),
     node = currentNode();
   const mapped = helpers.config?.()?.configuredNodes?.includes(node) ?? true;
+  const owner = helpers.config?.()?.atlasOwner === true;
   const manage = isOwner(helpers) && helpers.go;
   const nodeActions = manage
     ? `<button type="button" class="thin" data-sv="system">${i('Server', 15)}Node services</button><button type="button" class="thin" data-sv="startup">${i('Clock', 15)}Startup</button>`
@@ -49,6 +56,7 @@ export async function showServices(el, helpers, focusId = null) {
     account,
     node,
     mapped,
+    owner,
     helpers.hostRevision?.(node),
     list.map((g) => {
       const s = g.machine.machineSettings;
@@ -56,16 +64,16 @@ export async function showServices(el, helpers, focusId = null) {
     }),
   ]);
   const existing = el.querySelector('.sv-board');
-  if (existing?.snapshotKey === key) return existing.revisit(focusId);
+  if (existing?.snapshotKey === key) return existing.revisit(focusId, showPorts);
   if (!list.length) {
     el.innerHTML = `<div class="card empty">No containers on this node.<div class="controls">${nodeActions}</div></div>`;
     el.querySelectorAll('[data-sv]').forEach((b) => (b.onclick = () => helpers.go(b.dataset.sv, { node })));
     return;
   }
-  el.innerHTML = `<section class="card sv-board" aria-label="Container services">
+  el.innerHTML = `<section class="card sv-board${owner && mapped ? ' sv-with-ports' : ''}" aria-label="Container services">
     <div class="panelhead"><div><h2>Container services <span class="sv-host">${esc(node)}</span></h2><small class="sv-progress" role="status"></small></div>
       <div class="controls">
-        <label class="filter">${i('Search', 16)}<input type="search" autocomplete="off" aria-label="Search names, IDs and services" placeholder="Container or service"></label>
+        <label class="filter">${i('Search', 16)}<input type="search" autocomplete="off" aria-label="Search names, IDs${owner ? ', IP addresses' : ''} and services" placeholder="${owner ? 'Container, IP or service' : 'Container or service'}"></label>
         <label class="select"><select aria-label="Filter containers">
           <option value="all">All containers</option><option value="running">Running</option><option value="stopped">Stopped</option>
           <option value="boot">Start at boot</option><option value="manual">Manual start</option><option value="unavailable">Unavailable</option>
@@ -81,6 +89,7 @@ export async function showServices(el, helpers, focusId = null) {
       <button type="button" class="thin" data-sv="copy">${i('Copy', 15)}Copy filtered</button></div>
     </div>
     <div class="sv-note" role="status"></div>
+    <div class="sv-address-status" role="status"></div>
     <div class="sv-line sv-columns"><span>Start order</span><span>Container</span><span>Start delay</span><span>Stop timeout</span><span>System services</span>
     <button type="button" class="textbtn" data-sv="all">Expand all</button></div>
     <div class="sv-list"></div>
@@ -94,7 +103,11 @@ export async function showServices(el, helpers, focusId = null) {
     body = find('.sv-list'),
     refresh = find('[data-sv=refresh]'),
     toggle = find('[data-sv=all]');
-  const valid = () => board.isConnected && account === user() && node === currentNode();
+  const valid = () =>
+    board.isConnected &&
+    account === user() &&
+    node === currentNode() &&
+    owner === (helpers.config?.()?.atlasOwner === true);
   const expanded = new Set(),
     folded = new Set();
   let visible = [],
@@ -103,8 +116,129 @@ export async function showServices(el, helpers, focusId = null) {
     hostIssue = '',
     focus = Number(focusId),
     updated = '',
+    generation = 0,
     work;
-  if (focus) expanded.add(focus);
+  const focused = list.find((r) => r.id === focus);
+  if (focused) {
+    expanded.add(focus);
+    focused.portsOpen = !!showPorts;
+  }
+
+  async function loadAddresses(refresh) {
+    if (!owner) return;
+    const status = find('.sv-address-status');
+    status.textContent = '';
+    try {
+      const data = await request('/api/addresses', refresh ? { node, refresh: true } : { node });
+      if (!valid()) return;
+      const byId = new Map();
+      for (const ip of data.rows) {
+        if (ip.node !== node || ip.type !== 'lxc' || !ip.address) continue;
+        const id = Number(ip.vmid);
+        if (!byId.has(id)) byId.set(id, new Map());
+        const ips = byId.get(id);
+        if (!ips.has(ip.address) || ip.source !== 'configured') ips.set(ip.address, ip);
+      }
+      for (const row of list)
+        row.ips = [...(byId.get(row.id)?.values() || [])].sort(
+          (a, b) => Number(a.address.includes(':')) - Number(b.address.includes(':')),
+        );
+      if (data.partial) status.textContent = 'Some addresses could not be checked. See Network for details.';
+    } catch {
+      if (!valid()) return;
+      status.textContent = 'IP addresses unavailable. Refresh to retry.';
+      for (const row of list) row.ips = undefined;
+    }
+    render();
+  }
+
+  function ipChips(row) {
+    if (!owner || !row.ips) return '';
+    if (!row.ips.length) return '<small>No IP reported</small>';
+    return row.ips
+      .map((ip) => {
+        const label = [ip.iface, ip.bridge, ip.source === 'configured' ? 'Configured' : 'Reported']
+          .filter(Boolean)
+          .join(' · ');
+        return `<button type="button" class="sv-ip" data-sv="ip" data-ip="${esc(ip.address)}" title="Copy ${esc(ip.address)} · ${esc(label)}">
+        <span>${esc(ip.address)}</span>${i('Copy', 12)}</button>`;
+      })
+      .join('');
+  }
+
+  const canList = (row) =>
+    owner && mapped && !hostIssue && row.running && ['ok', 'unsupported'].includes(row.data?.status);
+  function portsButton(row, detail = false) {
+    if (!canList(row)) return '';
+    const shown = !!(row.open && row.portsOpen);
+    return `<button type="button" class="thin sv-port-toggle" data-sv="ports" aria-expanded="${shown}"
+      aria-controls="sv-panel-${row.id}" aria-label="${shown ? 'Hide' : 'Show'} ports for ${esc(row.name)}">
+      ${i('Cable', 15)}${detail && shown ? 'Hide ports' : 'Ports'}</button>`;
+  }
+
+  async function loadPorts(row, reload = false) {
+    if (!canList(row) || !row.portsOpen || row.reading || (row.listeners && !reload)) return;
+    const current = generation;
+    const live = () => valid() && current === generation && canList(row);
+    row.reading = true;
+    render(row.id, true);
+    try {
+      const data = await withSlot(() => (live() ? request('/api/ports', { node, vmid: row.id }) : null));
+      if (!live()) return;
+      row.listeners =
+        data?.status === 'ok' && Array.isArray(data.ports)
+          ? data
+          : { status: data?.status === 'unsupported' ? 'unsupported' : 'unavailable' };
+    } catch {
+      if (live()) row.listeners = { status: 'unavailable' };
+    } finally {
+      if (live()) {
+        row.reading = false;
+        render(row.portsOpen ? row.id : null, true);
+      }
+    }
+  }
+
+  function portList(row) {
+    if (!row.portsOpen || !canList(row)) return '';
+    const data = row.listeners,
+      ports = data?.ports || [];
+    const pending = row.reading || !data;
+    const message = pending
+      ? 'Reading TCP and UDP sockets…'
+      : data.status === 'unsupported'
+        ? 'Port inspection needs ss in the container and a current Atlas helper for named owners.'
+        : data.status !== 'ok'
+          ? 'Couldn’t read ports. Check host access and try again.'
+          : !ports.length
+            ? 'No TCP listeners or bound UDP sockets reported.'
+            : '';
+    return `<section class="sv-ports" aria-label="Ports for ${esc(row.name)}">
+      <div class="sv-port-head"><strong>Listening ports${pending || !ports.length ? '' : ' · ' + ports.length}</strong>
+      ${!pending && ports.length ? `<button type="button" class="textbtn" data-sv="copy-ports">${i('Copy', 14)} Copy list</button>` : ''}
+      <button type="button" class="ib" data-sv="refresh-ports" title="Refresh ports" aria-label="Refresh ports" ${pending ? 'disabled' : ''}>${i('RefreshCw', 15)}</button></div>
+      ${
+        message
+          ? `<div class="sv-message" role="status">${esc(message)}</div>`
+          : `
+      <small>Bindings inside this container. Network and firewall rules determine reachability.</small>
+      <div class="sv-port-list" tabindex="0" aria-label="TCP listeners and bound UDP sockets">
+        <div class="sv-port-row sv-port-columns"><span>Protocol</span><span>Port</span><span>Bound address</span><span>Scope</span><span>Process</span></div>
+        ${ports
+          .map(
+            (p) => `<div class="sv-port-row">
+          <span class="sv-proto">${esc(p.protocol.toUpperCase())}</span>
+          <button type="button" data-sv="port" title="Copy port ${esc(p.port)}" aria-label="Copy port ${esc(p.port)}"><code>${esc(p.port)}</code>${i('Copy', 12)}</button>
+          <code>${esc(p.address)}</code>
+          <small>${scopeOf(p.address)}</small>
+          <span class="sv-process">${esc(p.process || 'Unknown process')}</span>
+        </div>`,
+          )
+          .join('')}
+      </div>`
+      }
+    </section>`;
+  }
 
   function accepted(row) {
     switch (filter.value) {
@@ -142,10 +276,11 @@ export async function showServices(el, helpers, focusId = null) {
                 ? 'No running system services reported.'
                 : '';
     const actions = `<div class="sv-unit-actions">
+       ${portsButton(row, true)}
        ${canMachine(row.id, 'errors') ? '<button type="button" class="thin" data-sv="errors">' + i('TriangleAlert', 15) + 'Container errors</button>' : ''}
        ${row.running && canMachine(row.id, 'checkUpdates') ? '<button type="button" class="thin" data-sv="checkUpdates">' + i('ArrowDownToLine', 15) + 'Package updates</button>' : ''}
        ${!hostIssue && mapped && row.running && helpers.connectNode && status === 'unavailable' ? '<button type="button" class="thin" data-sv="connect">Host connection</button>' : ''}
-     </div>`;
+     </div>${portList(row)}`;
     if (message) return actions + `<div class="sv-message">${esc(message)}</div>`;
     return (
       actions +
@@ -159,8 +294,14 @@ export async function showServices(el, helpers, focusId = null) {
         .join('')}</ul>`
     );
   }
-  function render() {
+  function render(entered = null, portsOnly = false) {
     if (!valid()) return;
+    // Measure only the row the user opened, never the entire scrolling list.
+    const selector = '[data-vmid="' + entered + '"]';
+    const before =
+      entered && body.animate && globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches
+        ? body.querySelector(selector)?.getBoundingClientRect().height
+        : null;
     const q = search.value.trim().toLowerCase();
     const total = list.reduce((n, g) => n + (g.data?.services?.length || 0), 0);
     const auto = list.filter((g) => g.data?.onboot === true).length;
@@ -170,11 +311,17 @@ export async function showServices(el, helpers, focusId = null) {
     issues.textContent = unavailable + ' unavailable';
     issues.setAttribute('aria-pressed', String(filter.value === 'unavailable'));
     const previous = body.contains(document.activeElement) && document.activeElement;
+    const scroll = new Map(
+      [...body.querySelectorAll('.sv-port-list')].map((l) => [l.closest('article').dataset.vmid, l.scrollTop]),
+    );
     visible = [];
     for (const row of list) {
       if (!accepted(row)) continue;
       const items = row.data?.services || [];
-      const own = !q || (row.name + ' ' + row.id).toLowerCase().includes(q);
+      const own =
+        !q ||
+        (row.name + ' ' + row.id).toLowerCase().includes(q) ||
+        row.ips?.some((ip) => ip.address.toLowerCase().includes(q));
       row.matches = own ? items : items.filter((s) => (s.name + ' ' + s.description).toLowerCase().includes(q));
       if (!own && !row.matches.length) continue;
       row.open = expanded.has(row.id) || (!own && !folded.has(row.id));
@@ -193,8 +340,7 @@ export async function showServices(el, helpers, focusId = null) {
         ? 'Checking ' + checked + ' of ' + list.length
         : auto + ' at boot · ' + total + (total === 1 ? ' service' : ' services') + ' · ' + updated;
     const count = visible.length === list.length ? list.length : visible.length + ' of ' + list.length;
-    find('.sv-progress').textContent =
-      count + (list.length === 1 ? ' container · ' : ' containers · ') + progress;
+    find('.sv-progress').textContent = count + (list.length === 1 ? ' container · ' : ' containers · ') + progress;
     body.innerHTML =
       visible
         .map((row) => {
@@ -219,16 +365,18 @@ export async function showServices(el, helpers, focusId = null) {
                     ? data.services.length + ' running'
                     : row.matches.length + ' matched';
           const hint = running ? 'Running' : 'Stopped';
-          return `<article class="sv-item${open ? ' sv-open' : ''}" data-vmid="${id}">
+          const motion = open && entered === id ? (portsOnly ? ' sv-ports-enter' : ' sv-enter') : '';
+          return `<article class="sv-item${open ? ' sv-open' : ''}${motion}" data-vmid="${id}">
         <div class="sv-line">
-          <button class="sv-summary" type="button" data-sv="expand" aria-expanded="${open}" aria-controls="sv-panel-${id}">
-            <span class="sv-boot ${data?.onboot ? 'sv-auto' : ''}">${i('ChevronRight', 15)}<span>${boot}</span></span>
-            <span class="sv-machine"><strong>${esc(row.name)}</strong><small>LXC ${id} · <span class="${running ? 'sv-live' : ''}">${hint}</span></small></span>
+          <div class="sv-summary">
+            <button class="sv-boot ${data?.onboot ? 'sv-auto' : ''}" type="button" data-sv="expand" aria-expanded="${open}" aria-controls="sv-panel-${id}" aria-label="${esc(row.name)}, start order ${boot}, ${services}">${i('ChevronRight', 15)}<span>${boot}</span></button>
+            <span class="sv-machine"><strong>${esc(row.name)}</strong><span class="sv-meta"><small>LXC ${id} · <span class="${running ? 'sv-live' : ''}">${hint}</span></small>${ipChips(row)}</span></span>
             <span class="sv-duration"><small>Start delay</small>${data?.onboot ? duration(data.up) : '—'}</span>
             <span class="sv-duration"><small>Stop timeout</small>${data?.onboot ? duration(data.down) : '—'}</span>
             <span class="sv-total">${services}</span>
-          </button>
+          </div>
           <div class="sv-actions" role="group" aria-label="${esc(row.name)} controls">
+            ${portsButton(row)}
             ${button(id, 'details', 'Info', 'Open details')}
             ${button(id, 'console', 'SquareTerminal', 'Open console')}
             ${button(id, 'files', 'FolderOpen', 'Open files')}
@@ -241,11 +389,30 @@ export async function showServices(el, helpers, focusId = null) {
         })
         .join('') ||
       `<div class="empty">${busy ? 'Checking remaining containers…' : 'No matches.'}<button type="button" class="textbtn" data-sv="clear">Clear filters</button></div>`;
+    if (before) {
+      const target = body.querySelector(selector);
+      const after = target?.getBoundingClientRect().height;
+      if (after && Math.abs(after - before) > 1) {
+        target.animate(
+          { height: [before + 'px', after + 'px'], overflow: ['clip', 'clip'] },
+          { duration: 160, easing: 'cubic-bezier(.2,.78,.24,1)' },
+        );
+      }
+    }
+    for (const panel of body.querySelectorAll('.sv-port-list')) {
+      const top = scroll.get(panel.closest('article').dataset.vmid);
+      if (top) panel.scrollTop = top;
+    }
     if (previous) {
       const id = previous.closest('[data-vmid]')?.dataset.vmid;
       if (id)
-        body
-          .querySelector(`[data-vmid="${id}"] [data-sv="${previous.dataset.sv}"]`)
+        [...body.querySelectorAll(`[data-vmid="${id}"] [data-sv="${previous.dataset.sv}"]`)]
+          .find(
+            (b) =>
+              b.textContent === previous.textContent ||
+              (b.title && b.title === previous.title) ||
+              previous.dataset.sv === 'expand',
+          )
           ?.focus({ preventScroll: true });
     }
   }
@@ -261,12 +428,17 @@ export async function showServices(el, helpers, focusId = null) {
     target?.scrollIntoView?.({ block: 'nearest' });
     target?.querySelector('[data-sv=expand]')?.focus({ preventScroll: true });
   }
-  async function load() {
+  async function load(force = false) {
     if (busy || !valid()) return;
     checked = 0;
     busy = refresh.disabled = true;
     hostIssue = '';
-    for (const row of list) row.data = null;
+    generation++;
+    for (const row of list) {
+      row.data = row.listeners = null;
+      row.reading = false;
+    }
+    const addresses = loadAddresses(force);
     const note = find('.sv-note');
     note.textContent = 'Checking host access on ' + node + '…';
     render();
@@ -293,20 +465,18 @@ export async function showServices(el, helpers, focusId = null) {
           ? '<button type="button" class="thin" data-sv="connect">Connect host</button>'
           : '')
       : i('Info', 15) +
-        '<span>Expand a container to see its running systemd services. Check the error log for failures.</span>';
+        '<span>Expand a container to see running systemd services.' +
+        (owner ? ' Select Ports to check TCP and UDP bindings.' : ' Check the error log for failures.') +
+        '</span>';
     if (hostIssue) {
       for (const row of list) row.data = { status: row.running ? 'unavailable' : 'stopped', services: [] };
     }
-    const queue = hostIssue
-      ? []
-      : list.slice().sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
+    const queue = hostIssue ? [] : list.slice().sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
     async function worker() {
       while (queue.length && valid()) {
         const row = queue.shift();
         try {
-          const result = await withSlot(() =>
-            valid() ? request('/api/services', { node, vmid: row.id }) : null,
-          );
+          const result = await withSlot(() => (valid() ? request('/api/services', { node, vmid: row.id }) : null));
           if (!valid()) return;
           row.data = { ...result, services: Array.isArray(result?.services) ? result.services : [] };
           if (['ok', 'unsupported', 'stopped'].includes(row.data.status))
@@ -316,11 +486,12 @@ export async function showServices(el, helpers, focusId = null) {
           row.data = { status: 'unavailable', services: [] };
         }
         checked++;
+        if (row.portsOpen && expanded.has(row.id)) await loadPorts(row);
         // Keep the list stable while checking a large inventory.
         if (row.id === focus || checked % 3 === 0) render();
       }
     }
-    await Promise.all([worker(), worker(), worker()]);
+    await Promise.all([worker(), worker(), worker(), addresses]);
     if (!valid()) return;
     busy = refresh.disabled = false;
     list.sort((a, b) => group(a.data) - group(b.data) || order(a.data) - order(b.data) || a.id - b.id);
@@ -328,8 +499,13 @@ export async function showServices(el, helpers, focusId = null) {
     render();
     if (focus) reveal(focus);
   }
-  board.revisit = (id) => {
-    if (id && Number(id) !== focus) reveal(id);
+  board.revisit = (id, ports) => {
+    if (id && (Number(id) !== focus || ports)) {
+      const row = list.find((r) => r.id === Number(id));
+      if (ports && row) row.portsOpen = true;
+      reveal(id);
+      if (ports && row) return Promise.all([work, loadPorts(row)]);
+    }
     return work;
   };
   const filterChanged = () => {
@@ -359,11 +535,13 @@ export async function showServices(el, helpers, focusId = null) {
     }
   }
   board.onclick = (e) => {
-    const button = e.target.closest('button[data-sv]');
+    const button =
+      e.target.closest('button[data-sv]') || e.target.closest('.sv-summary')?.querySelector('[data-sv=expand]');
     if (!button || button.disabled || !valid()) return;
     focus = 0;
     const op = button.dataset.sv;
-    if (op === 'unit') return copy(button.querySelector('code').textContent);
+    if (op === 'unit' || op === 'port') return copy(button.querySelector('code').textContent);
+    if (op === 'ip') return copy(button.dataset.ip);
     if (op === 'copy')
       return copy(
         [
@@ -384,7 +562,7 @@ export async function showServices(el, helpers, focusId = null) {
       return filterChanged();
     }
     if (op === 'refresh') {
-      work = load();
+      work = load(true);
       return;
     }
     if (op === 'clear') {
@@ -398,6 +576,7 @@ export async function showServices(el, helpers, focusId = null) {
       for (const row of visible) {
         expanded.delete(row.id);
         folded.delete(row.id);
+        if (!expand) row.portsOpen = false;
         (expand ? expanded : folded).add(row.id);
       }
       render();
@@ -406,11 +585,30 @@ export async function showServices(el, helpers, focusId = null) {
     const id = Number(button.closest('[data-vmid]')?.dataset.vmid);
     const row = visible.find((r) => r.id === id);
     if (!row) return;
+    if (op === 'ports' && canList(row)) {
+      row.portsOpen = !(row.open && row.portsOpen);
+      expanded.add(id);
+      folded.delete(id);
+      if (row.portsOpen && !row.listeners && !row.reading) return loadPorts(row);
+      render(id, true);
+      return;
+    }
+    if (op === 'refresh-ports' && canList(row)) return loadPorts(row, true);
+    if (op === 'copy-ports' && canList(row) && row.listeners?.ports)
+      return copy(
+        [
+          'Protocol\tPort\tBound address\tScope\tProcess',
+          ...row.listeners.ports.map((p) =>
+            [p.protocol.toUpperCase(), p.port, p.address, scopeOf(p.address), p.process || ''].join('\t'),
+          ),
+        ].join('\n'),
+      );
     if (op === 'expand') {
       expanded.delete(id);
       folded.delete(id);
       (row.open ? folded : expanded).add(id);
-      render();
+      if (row.open) row.portsOpen = false;
+      render(id);
     } else if (
       ['edit', 'details', 'files', 'console', 'errors', 'checkUpdates'].includes(op) &&
       canMachine(id, op)

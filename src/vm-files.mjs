@@ -1,4 +1,5 @@
 import { isOwner } from './authority.mjs';
+import { fileAttributes } from './file-attributes.mjs';
 // These are fixed guest programs. Only JSON is sent over stdin. Neither a path
 // nor file contents can change the executable or any command argument.
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -131,7 +132,8 @@ try:
                 try:
                     if child in blocked: raise PermissionError()
                     st = item.stat(follow_symlinks=False)
-                    entries.append(dict(name=item.name,type=kind(st),size=st.st_size,mtime=int(st.st_mtime)))
+                    entries.append(dict(name=item.name,type=kind(st),size=st.st_size,mtime=int(st.st_mtime),
+                                        mode=st.st_mode,uid=st.st_uid,gid=st.st_gid))
                 except OSError:
                     entries.append(dict(name=item.name,type='other',size=0,mtime=0))
         done(entries=entries)
@@ -616,7 +618,10 @@ export function createVmFiles({ check, Problem, pve, config, guestPath, only, is
           );
           const child = (body.path === '/' ? '' : body.path) + '/' + row.name;
           const selectable = validPath(child, win, true) && !(win && body.path === '/' && row.type !== 'dir');
-          return { name: row.name, type: selectable ? row.type : 'other', size: row.size, mtime: row.mtime };
+          return {
+            name: row.name, type: selectable ? row.type : 'other', size: row.size, mtime: row.mtime,
+            ...(!win && fileAttributes(row)),
+          };
         });
         return { cwd: body.path, entries };
       }

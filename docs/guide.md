@@ -16,6 +16,8 @@ Press **Ctrl+K** or **⌘K** to find a page, node or machine. Use **Back** and *
 | **Users** | Review groups and permissions. With user administration enabled, owners can create Proxmox users, manage PVE passwords and register existing PAM identities. Set Linux passwords on the host. Profile editing requires `User.Modify` on `/access/groups`. |
 | **Preferences** | Customize **Sidebar pages**, change the one-hour idle timeout or choose **Live · 1 second** for visible metrics. Proxmox may return the same reading several times. Folder scans and package checks run on request. |
 
+**Live** checks once a second while the page is visible. With an owner’s existing host connection, Atlas reads the node’s CPU and memory and the running containers’ Linux counters in one batch. Allow two readings for the first CPU percentage. Hover over a reading to see its source. VMs, disconnected nodes and unsupported counters use Proxmox samples, which can repeat. The performance graph shows historical data at Proxmox’s own intervals.
+
 **Users → Switch account** ends the current session across tabs and disconnects active consoles. Save your edits first.
 
 Right-click a machine, node, console, file, storage entry, task or user to see the actions available to your account. On a focused control, press **Shift+F10**, use the arrow keys to move and press **Enter** to choose or **Esc** to close.
@@ -24,7 +26,7 @@ On a cluster, choose the node beside the page title or in the header. Atlas reme
 
 ## Create a VM or container
 
-![Choosing a node and an installer in Atlas](images/create.webp)
+![Checking an LXC address against the selected bridge in Atlas](images/create.webp)
 
 With **Create VMs and LXCs** enabled (`ENABLE_MACHINE_CREATE=1`), owners can select **Create VM** or **Create LXC** on **Overview** or **Containers & VMs**.
 
@@ -32,6 +34,8 @@ With **Create VMs and LXCs** enabled (`ENABLE_MACHINE_CREATE=1`), owners can sel
 2. Choose CPU, memory, disk size and storage. For a VM, review the operating system and firmware choices.
 3. Choose the bridge and optional VLAN. For an unprivileged container, set the IP configuration and a root password. **Start after creation** and **Start on boot** are separate and default to off.
 4. Review the node, storage and network before creating. Follow the task in Atlas. After starting a VM, open **Console** to install the operating system.
+
+**Known addresses** follows the bridge and VLAN. For a static address, **Try** fills in an unlisted address on the observed subnet. Check your router’s DHCP range, reservations and devices outside Proxmox before using it. Atlas cannot reserve an IP or prove that it is free.
 
 Creating a machine leaves host access lists unchanged. Add its ID to the appropriate host mapping if you need host-backed file access, services or extra shells.
 
@@ -87,6 +91,10 @@ The graphical **Adaptive** profile uses browser connection information when avai
 
 Open **File explorer** from the sidebar and choose the host, a container or a VM. You can also choose **Files** from a machine’s details. If the machine is stopped, open its details and start it before browsing.
 
+Linux listings show permissions in both forms (for example, `drwxr-xr-x` and `0755`), followed by `owner:group`. A number in place of a name is the UID or GID reported by that machine. Hover over the permissions to see both IDs. In a wide list, select **Permissions** or **Owner & group** to sort. Narrow panes and icon view put these details under the name. Windows drives and older readers that supply no Linux attributes omit these fields. Atlas access rules and read-only mounts can still restrict changes.
+
+An unprivileged container may show the owner of `/lost+found` as ID `65534`. The filesystem can reserve this folder for a host account that has no mapping inside the container. A folder access error leaves the current listing open.
+
 To work alongside a console, select its folder icon or drop files onto the console. The explorer opens to the right of its own console, or below it on a phone. Each pair has an independent target, folder history, selection and editor. Switch to **Errors** to check that console’s machine immediately. Switch back to **Files** to resume your draft and folder. Drag the divider or focus it and use **←** and **→**. Atlas remembers the width in this browser. Double-click the divider to reset it.
 
 The console pane and the sidebar’s **File explorer** have separate connections and folder histories. **Expand** gives the console’s file pane the full page. Select **Consoles** to return to the grid. Selecting **File explorer** from the sidebar brings back your independent browsing session.
@@ -129,17 +137,23 @@ Clear copied files with the **×** on the copy bar. Disconnecting, reloading or 
 
 ## Machine settings and power
 
-Open a machine and choose **Edit settings** as `root@pam` when enabled. Change the name or hostname, tags, description, CPU, memory and startup behavior. Containers also support swap and CPU limits. VMs support sockets and memory ballooning. Network and disk entries are summaries. Use Proxmox for devices, advanced settings and templates.
+![The machine panel with resource readings and quick actions](images/machine.webp)
+
+Open a machine for CPU, memory, disk and traffic readings. Choose **Network** for addresses, adapters and firewall rules. **Recovery** groups snapshots, notes, backups, disk growth and folder sizes. Available actions depend on the account, machine and host policy.
+
+Choose **Settings** with an authorized owner account when enabled. Change the name or hostname, tags, description, CPU, memory and startup behavior. Containers also support swap and CPU limits. VMs support sockets and memory ballooning. Network and disk entries are summaries. Use Proxmox for devices, advanced settings and templates.
 
 Choose **Review changes** to check the old and new values, then **Save changes**. If Proxmox reports a newer configuration, reopen the settings and review it before trying again. Saving does not restart a machine. Some configuration changes require a full stop and start to take effect.
 
 - **Start**, **Restart** and **Shut down** act on an individual machine after confirmation. Check **Task history** for the result.
 - **Hard reset** requires `root@pam` and a running VM. It interrupts the VM immediately and can lose unsaved data. Use a normal restart when possible.
-- **Restart node** affects the whole physical host, including its containers, VMs and possibly Atlas itself. Check running workloads, backups and your recovery route first. Right-click the node, choose **Restart node** and type `RESTART <node>` using the actual node name, such as `RESTART pve`. If the connection drops, check the host’s state before retrying.
+- **Restart node** affects the whole physical host, including its containers, VMs and possibly Atlas itself. Check running workloads, backups and your recovery route first. Use **Reboot node** on Overview or right-click the node and choose **Restart node**. Type `RESTART <node>` using the actual node name, such as `RESTART pve`. If the connection drops, check the host’s state before retrying.
 
 ## Network, firewall and node services
 
-**Network** shows links, addresses, DNS, active bridges and pending changes. Select a machine for its NICs. With changes enabled, edit the bridge, VLAN tag or firewall flag on an adapter. A new isolated bridge is staged without an uplink. Review pending node changes and apply them in Proxmox.
+Open **Network → IP addresses** to search by address, machine or bridge. Choose the current node or all nodes. Configured addresses can include stopped machines. Live addresses come from LXC interfaces or the VM guest agent. Select an address to copy it. **Containers & VMs** shows the first known address for each machine. On **Overview**, toggle **IPs** to show them there too.
+
+**Network → Interfaces** shows links, addresses, DNS, active bridges and pending changes. Select a machine for its NICs. With changes enabled, edit the bridge, VLAN tag or firewall flag on an adapter. A new isolated bridge is staged without an uplink. Review pending node changes and apply them in Proxmox.
 
 **Firewall** switches between datacenter, node and individual machines. Rules start disabled at the top. Open Details to move or remove a rule. Check the order, effective policy, adapter flags and access path before enabling it. Unset values show as Default. Edits to advanced rule types and global enable switches stay in Proxmox. Node and machine firewall logs are available on demand.
 
@@ -177,7 +191,9 @@ A local index can lag the repository. Atlas estimates its age from the APT lists
 
 ![Boot priorities for a home server](images/startup.webp)
 
-As `root@pam`, open **Services** or right-click a running container and choose **Services**. Expand a row to inspect running systemd services. Search by container name, ID, service or description. Filter by running state, startup behavior or unavailable results. **Refresh** requests a new snapshot. The list is read-only and queried on demand.
+Owners can choose **Ports** to see local TCP and UDP bindings on a running, mapped container. Each check reads that container’s socket table on demand. It can show the listening process when reported. Firewalls, forwarding rules and binding addresses determine whether another device can connect. Named owners using a helper installed before 4.8.1 need the host administrator to regenerate it with the same access policy.
+
+With host access, open **Services** or right-click a running container and choose **Services**. Expand a row to inspect running systemd services. Search by container name, ID, service or description. Filter by running state, startup behavior or unavailable results. **Refresh** requests a new snapshot. The list is read-only and queried on demand.
 
 The startup columns show which containers start at host boot, their order, startup delay and shutdown timeout. Lower orders start first, followed by unordered containers. Shutdown proceeds in reverse. With machine editing enabled, use **Edit settings** to change startup behavior. Startup information comes from Proxmox, including for stopped containers.
 

@@ -110,6 +110,7 @@ function commands(target, helpers) {
     if (!source.matches('.ac-tile')) action('files', 'Open files', 'FolderOpen');
     action('errors', 'Error logs', 'TriangleAlert');
     if (!source.matches('.sv-item')) action('services', 'Services', 'Activity');
+    action('ports', 'Listening ports', 'Network');
     action('edit', 'Edit settings', 'Settings');
     action('network', 'Network adapters', 'Network');
     action('firewall', 'Firewall rules', 'ShieldCheck');

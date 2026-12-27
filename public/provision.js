@@ -1,3 +1,5 @@
+import { captureSize } from './motion.js';
+import { ipv4, wizardAddresses } from './addresses.js';
 import { ask } from './dialogs.js';
 
 const drafts = new WeakMap();
@@ -34,10 +36,6 @@ const firmware = [
   ['ovmf', 'UEFI (OVMF)'],
 ];
 const between = (value, low, high) => /^\d+$/.test(value) && +value >= low && +value <= high;
-const ipv4 = (value) => {
-  const parts = value.split('.');
-  return parts.length === 4 && parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && +p <= 255);
-};
 
 export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {}) {
   const { overlay, esc, i, bytes } = h;
@@ -53,6 +51,8 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   const online = () => h.nodes().some((n) => n.node === node && n.status === 'online');
   const touched = new Set();
   const v = { name: '', vmid: '', start: false, onboot: false };
+  const addresses = wizardAddresses(h, form, active, v, () => node);
+  const catalogs = new Map();
   let step = 0,
     catalog,
     loadError,
@@ -150,7 +150,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   function source() {
     const typeButton = (key, icon, title, text) =>
       `<button type="button" data-pv="${key}" aria-pressed="${type === key}">${i(icon, 23)}
-        <span>${title}<small>${text}</small></span>${type === key ? i('CircleCheck', 16) : ''}</button>`;
+        <span>${title}<small>${text}</small></span>${i('CircleCheck', 16)}</button>`;
     const nodes = h
       .nodes()
       .map((n) => [n.node, n.node + (n.status === 'online' ? '' : ' · Offline'), n.status !== 'online']);
@@ -170,7 +170,8 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   function sources() {
     const reload = action('reload', i('RefreshCw', 14) + ' Refresh');
     if (loadError) return `<div class="pv-unavailable">${note('CircleAlert', loadError)}${reload}</div>`;
-    if (!catalog) return note('RefreshCw', 'Loading storage and installation media…');
+    if (!catalog)
+      return `<div class="pv-loading" role="status">${i('RefreshCw', 16)} Loading ${vm() ? 'ISO images' : 'container templates'}…</div>`;
     const warnings = (catalog.warnings || []).map((w) => note('TriangleAlert', w)).join('');
     if (!ready()) {
       const message = !catalog.storage.length
@@ -196,17 +197,35 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       ${warnings}`;
   }
 
-  async function load() {
+  async function load(switching = false) {
     const id = ++revision;
     catalog = loadError = null;
-    if (!touched.has('vmid')) v.vmid = '';
+    const cached = switching && catalogs.get(type);
+    if (!switching && !touched.has('vmid')) v.vmid = '';
     if (!online()) loadError = 'Select an online node to continue.';
-    render();
+    if (switching) {
+      // Keep the picker and shared inputs mounted, including keyboard focus.
+      for (const button of form.querySelectorAll('.pv-types button'))
+        button.setAttribute('aria-pressed', String(button.dataset.pv === type));
+      find('label[for="pv-vmid"]').textContent = kind() + ' ID';
+      find('label[for="pv-name"]').textContent = vm() ? 'Name' : 'Hostname';
+      find('.pv-alert').hidden = true;
+      for (const invalid of form.querySelectorAll('[aria-invalid]')) {
+        invalid.removeAttribute('aria-invalid');
+        invalid.removeAttribute('aria-describedby');
+      }
+      find('[data-pv="next"]').disabled = true;
+      find('.pv-catalog').innerHTML = sources();
+    } else render();
     if (loadError) return;
     try {
-      const data = await h.request('/api/provision/options', { node, type });
+      const data =
+        cached && Date.now() - cached.at < 15000 && cached.data.node === node
+          ? cached.data
+          : await h.request('/api/provision/options', { node, type });
       if (!active() || id !== revision) return;
       if (data.node !== node || data.type !== type) throw Error('The selected node changed. Refresh to continue.');
+      if (data !== cached?.data) catalogs.set(type, { data, at: Date.now() });
       catalog = data;
       if (!touched.has('vmid')) control('vmid').value = v.vmid = data.nextId ?? '';
       if (!data.media.some((m) => m.volid === v.media))
@@ -219,8 +238,10 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       catalog = null;
       loadError = e.message;
     }
+    const resize = captureSize(overlay);
     find('.pv-catalog').innerHTML = sources();
     find('[data-pv="next"]').disabled = !ready();
+    resize?.();
   }
 
   function hardware() {
@@ -265,7 +286,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       ['static', 'Static IPv4'],
     ];
     const connected = !!v.bridge;
-    return `<div class="pv-row">
+    return `<div class="pv-network"><div class="pv-network-fields"><div class="pv-row">
         ${select('bridge', 'Network bridge', [...bridges, ['', 'No network adapter']])}
         ${connected ? number('vlan', 'VLAN tag', 1, 4094, 'Untagged') : ''}
       </div>
@@ -282,9 +303,11 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
           ${
             v.addressMode === 'static'
               ? `<div class="pv-row">
-            ${input('ip', 'IPv4 address / prefix', 'placeholder="192.0.2.10/24" spellcheck="false"')}
+            ${input('ip', 'IPv4 address / prefix', 'placeholder="192.0.2.10/24" spellcheck="false" aria-describedby="pv-conflict"')}
             ${input('gateway', 'Gateway (optional)', 'placeholder="192.0.2.1" spellcheck="false"')}
-          </div>`
+          </div><div class="pv-ip-advice">
+          <div data-pv-conflict id="pv-conflict" role="status" hidden></div>
+          <button type="button" class="textbtn" data-pv="suggest-ip" hidden></button></div>`
               : ''
           }`
       }
@@ -299,7 +322,8 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
         ${check('start', 'Start after creation', !h.config().powerEnabled)}
         ${check('onboot', 'Start at node boot')}
       </div>
-      ${!h.config().powerEnabled ? note('Info', 'Power controls are disabled in Atlas.') : ''}`;
+      ${!h.config().powerEnabled ? note('Info', 'Power controls are disabled in Atlas.') : ''}
+      </div>${connected ? addresses.view() : ''}</div>`;
   }
 
   function review() {
@@ -346,7 +370,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
             (v.onboot ? ' · Start at node boot' : ' · Manual boot'),
         ],
       ])}
-    </div>${vm() ? note('Info', 'Open the VM console after startup to install the operating system.') : ''}`;
+    </div>${vm() ? note('Info', 'Open the VM console after startup to install the operating system.') : '<div data-pv-conflict role="status" hidden></div>'}`;
   }
 
   function problem(page) {
@@ -405,6 +429,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   }
 
   function render(focus = '') {
+    const resize = form.firstElementChild ? captureSize(overlay) : null;
     if (step === 2 && !h.config().powerEnabled) v.start = false;
     const last = step === steps.length - 1;
     const stage = [source, hardware, network, review][step]();
@@ -435,7 +460,10 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       control('password').value = v.password;
       control('passwordConfirm').value = v.passwordConfirm;
     }
+    if (step === 2 && v.bridge) addresses.load();
+    if (step === 3) addresses.paint();
     if (focus) control(focus)?.focus({ preventScroll: true });
+    resize?.();
   }
 
   function move(page) {
@@ -494,12 +522,14 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   }
 
   function result(icon, title, text, actions = '') {
+    const resize = captureSize(overlay);
     form.innerHTML = `<div class="pv-result pv-${icon}" role="status">
       ${i(icon, 34)}<h3>${esc(title)}</h3>
       <strong>${esc(v.name)} · ${kind()} ${esc(v.vmid)} · ${esc(node)}</strong>
       <p>${esc(text)}</p></div>
       ${actions && `<div class="pv-actions">${actions}</div>`}`;
     overlay.scrollTop = 0;
+    resize?.();
   }
 
   const tasks = action('tasks', i('History', 15) + ' Task history');
@@ -592,7 +622,12 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
 
   function changed(event) {
     const el = event.target;
-    if (!el.name || draft.busy || !active()) return;
+    if (draft.busy || !active()) return;
+    if (el.matches('[data-pv-addresses] input')) {
+      addresses.search(el.value);
+      return;
+    }
+    if (!el.name) return;
     const key = el.name;
     const value = el.type === 'checkbox' ? el.checked : el.value;
     if (el.tagName === 'SELECT' && event.type !== 'change') return;
@@ -606,6 +641,8 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
     }
     if (key === 'node') {
       node = value;
+      catalogs.clear();
+      addresses.reset();
       clearSecrets();
       v.storage = v.media = '';
       resetNetwork();
@@ -616,6 +653,8 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
     }
     v[key] = value;
     if (key === 'os') presets();
+    if (key === 'bridge') addresses.reset();
+    if (['vlan', 'ip', 'gateway'].includes(key)) addresses.paint();
     if (key === 'memory') hintMemory();
     if (key === 'bios' && v.bios !== 'ovmf') v.tpm = false;
     if (['storage', 'bios', 'bridge', 'addressMode'].includes(key)) render(key);
@@ -626,7 +665,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   form.onkeydown = (event) => {
     if (event.key === 'Enter' && event.target.tagName === 'INPUT' && !event.isComposing) {
       event.preventDefault();
-      find('[data-pv="next"]')?.click();
+      if (!event.target.closest('[data-pv-addresses]')) find('[data-pv="next"]')?.click();
     }
   };
   form.onclick = async (event) => {
@@ -635,8 +674,19 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
     if (key === 'qemu' || key === 'lxc') {
       if (type === key) return;
       type = key;
+      addresses.reset();
       resetType();
-      load();
+      load(true);
+    } else if (key === 'refresh-addresses') {
+      addresses.load(true);
+    } else if (key === 'suggest-ip') {
+      const field = control('ip'),
+        suggestion = find('[data-pv="suggest-ip"]').dataset.candidate;
+      if (!field || !suggestion) return;
+      field.value = suggestion;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.focus();
+      field.select();
     } else if (key === 'reload' || key === 'edit') {
       step = 0;
       load();

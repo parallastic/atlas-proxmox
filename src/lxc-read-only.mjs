@@ -2,6 +2,7 @@
 // The SSH command is constant except for the configured numeric guest ID.
 // Requested actions and paths travel exclusively in one JSON line over stdin.
 import { createHash } from 'node:crypto';
+import { fileAttributes } from './file-attributes.mjs';
 
 export const readerProgram = String.raw`
 import sys
@@ -82,7 +83,9 @@ def run():
                 continue
             if info.st_dev!=device or not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
                 continue
-            entries.append({"name":name,"type":"dir" if stat.S_ISDIR(info.st_mode) else "file","size":info.st_size,"mtime":int(info.st_mtime)})
+            entries.append({"name":name,"type":"dir" if stat.S_ISDIR(info.st_mode) else "file",
+                            "size":info.st_size,"mtime":int(info.st_mtime),
+                            "mode":info.st_mode,"uid":info.st_uid,"gid":info.st_gid})
     return {"entries":entries}
 
 try:
@@ -168,7 +171,7 @@ export async function readProtected(client, target, action, path, { check, Probl
       !Number.isSafeInteger(row.mtime)
     )
       bad();
-    return { name: row.name, type: row.type, size: row.size, mtime: row.mtime };
+    return { name: row.name, type: row.type, size: row.size, mtime: row.mtime, ...fileAttributes(row) };
   });
   return { cwd: path, entries };
 }

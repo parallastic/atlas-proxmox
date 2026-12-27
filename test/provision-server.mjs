@@ -98,6 +98,15 @@ test('Atlas submits VM and LXC tasks to the chosen PVE node with the authenticat
     if (path === '/nodes/node2/storage/local/status')
       return send({ enabled: 1, active: 1, shared: 0, content: 'iso,vztmpl' });
     if (path === '/cluster/resources?type=vm') return send([]);
+    if (path === '/cluster/resources')
+      return send([
+        { node: 'node2', type: 'node', status: 'online' },
+        { node: 'node2', type: 'lxc', vmid: 222, name: 'books', status: 'running' },
+      ]);
+    if (path === '/nodes/node2/network') return send([]);
+    if (path === '/nodes/node2/lxc/222/config') return send({ net0: 'name=eth0,ip=dhcp,bridge=vmbr0' });
+    if (path === '/nodes/node2/lxc/222/status/current') return send({ status: 'running' });
+    if (path === '/nodes/node2/lxc/222/interfaces') return send([{ name: 'eth0', inet: '198.51.100.20/24' }]);
     if (path === '/nodes/node2/storage/local/content/' + encodeURIComponent(iso) && req.method === 'DELETE') {
       if (req.headers.csrfpreventiontoken !== 'sample-csrf' || raw) return send(null, 403);
       removed = path;
@@ -154,6 +163,15 @@ test('Atlas submits VM and LXC tasks to the chosen PVE node with the authenticat
   await request('login', { username: owner, password: 'sample-for-tests' });
   assert.equal((await request('config')).machineCreateEnabled, true);
   const node = 'node2';
+  const inventory = await request('addresses', { node });
+  assert.equal(inventory.rows[0].address, '198.51.100.20');
+  assert.equal(inventory.rows[0].vmid, 222);
+  await request('addresses', { node, unused: true }, 400);
+  assert.deepEqual(await request('ports', { node, vmid: 222 }), { status: 'unavailable', ports: [] });
+  await request('ports', { node, vmid: 222, extra: true }, 400);
+  const scoped = await request('resources');
+  assert.equal(scoped.length, 2);
+  assert.equal(scoped[1].live, undefined);
   const options = await request('provision/options', { node, type: 'qemu' });
   assert.equal(options.nextId, 220);
   assert.equal(options.media[0].volid, iso);

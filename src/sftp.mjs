@@ -1,7 +1,9 @@
+import { createLive } from './live.mjs';
 import { createAuthority, isRoot, isOwner } from './authority.mjs';
 // The server chooses a pinned endpoint. Guest and node sessions use the SFTP
 // subsystem. A node can also run a fixed SFTP server inside an allowed LXC.
 import { createFileAccess } from './file-access.mjs';
+import { fileAttributes } from './file-attributes.mjs';
 import { Client } from 'ssh2';
 import { SFTP } from 'ssh2/lib/protocol/SFTP.js';
 import { readProtected } from './lxc-read-only.mjs';
@@ -122,6 +124,7 @@ function sudoCommand(action, id) {
       'files-ro',
       'host-files',
       'services',
+      'ports',
       'updates',
       'errors',
       'read',
@@ -197,6 +200,7 @@ export function createFiles({
   base,
   authority = createAuthority(env, check),
 }) {
+  const sample = createLive();
   const role = (s) => authority.role(s?.username);
   const named = (s) => !isRoot(s) && role(s) !== 'off' && s.hostAccess === true;
   const hostAllowed = (s) => isRoot(s) || named(s);
@@ -223,6 +227,7 @@ export function createFiles({
           owner: v.owner,
           shells: v.shells === true,
           logins: v.logins === true,
+          ports: v.ports === true,
           write: new Set(v.write),
           readOnly: new Set(v.readOnly),
           python: new Set(v.pythonReadOnly),
@@ -238,8 +243,7 @@ export function createFiles({
       return null;
     // A legacy helper can advertise the service LXC even to operators.
     // Require both the Atlas and Unix owner grants on this specific target.
-    if (!authority.canTarget(session, id) || (!policy.owner && authority.serviceIds.includes(id)))
-      return null;
+    if (!authority.canTarget(session, id) || (!policy.owner && authority.serviceIds.includes(id))) return null;
     return {
       ...target,
       readOnly: target.readOnly || !policy.write.has(id),
@@ -469,11 +473,17 @@ export function createFiles({
           throw err;
         } // SFTP EOF
         if (!page || !page.length) break;
-        for (const { filename: name, attrs } of page) {
+        for (const { filename: name, attrs, longname } of page) {
           if (name.includes('/') || !validPath('/' + name)) continue;
           check(entries.length < 4096, 413, 'This directory exceeds the 4096-entry limit.');
           const type = attrs.isDirectory() ? 'dir' : attrs.isFile() ? 'file' : 'other';
-          entries.push({ name, type, size: attrs.size ?? null, mtime: attrs.mtime ?? null });
+          entries.push({
+            name,
+            type,
+            size: attrs.size ?? null,
+            mtime: attrs.mtime ?? null,
+            ...fileAttributes(attrs, longname),
+          });
         }
       }
     } finally {
@@ -1197,7 +1207,11 @@ export function createFiles({
       if (connecting && active()) close(session, links);
       if (err instanceof Problem) throw err;
       if (err.code === 2) throw new Problem(404, 'File path not found.');
-      if (err.code === 3) throw new Problem(403, 'SSH account lacks permission.');
+      if (err.code === 3) {
+        // Paths stay in the local UI and out of the audit stream.
+        if (action === 'list') throw new Problem(403, 'The filesystem denied access to this folder.');
+        throw new Problem(403, 'SSH account lacks permission.');
+      }
       if (err.code === 4 && action === 'delete')
         throw new Problem(409, 'Delete failed. Refresh the folder and check permissions.');
       if (err.code === 4 && action === 'move')
@@ -1305,8 +1319,16 @@ export function createFiles({
     check(authorized(), 403, 'Independent shells require a writable, unprotected LXC.');
     if (!isRoot(session)) {
       const status = await limits(session, record);
-      check(status?.owner && (loginOnly || status.write.has(id)), 403, 'This host has not enabled owner access to this LXC.');
-      check(loginOnly ? status.logins : status.shells, 403, 'Update the Atlas host helper and sign in again to open independent terminals.');
+      check(
+        status?.owner && (loginOnly || status.write.has(id)),
+        403,
+        'This host has not enabled owner access to this LXC.',
+      );
+      check(
+        loginOnly ? status.logins : status.shells,
+        403,
+        'Update the Atlas host helper and sign in again to open independent terminals.',
+      );
     }
     const guests = await pve('/cluster/resources?type=vm', session);
     check(
@@ -1404,6 +1426,56 @@ export function createFiles({
         state: 'running',
       }));
     return { status: 'ok', services };
+  }
+
+  // ss -H -lntup runs inside the selected LXC. Keep only the local endpoint
+  // and the short process name, never peer addresses, PIDs or raw output.
+  function portRows(output) {
+    const seen = new Map();
+    for (const line of output.split('\n')) {
+      const [protocol, state, , , endpoint, , users] = line.trim().split(/\s+/, 7);
+      if (!(protocol === 'tcp' && state === 'LISTEN') && !(protocol === 'udp' && state === 'UNCONN')) continue;
+      const fields = /^(\S{1,96}):(\d{1,5})$/.exec(endpoint);
+      if (!fields) continue;
+      const address = fields[1].replace(/%[\w.:-]+(?=\]?$)/, '').replace(/^\[(.*)\]$/, '$1');
+      const port = Number(fields[2]);
+      if ((!isIP(address) && address !== '*') || !port || port > 65535) continue;
+      const process = /^users:\(\("([\w.@:+-]{1,48})",pid=\d+/.exec(users)?.[1] || '';
+      const key = protocol + '/' + address + '/' + port;
+      if (!seen.get(key)?.process) seen.set(key, { protocol, address, port, process });
+      if (seen.size === 1024) break;
+    }
+    if (!seen.size && output.trim()) return null;
+    return [...seen.values()].sort((a, b) => a.port - b.port || a.protocol.localeCompare(b.protocol));
+  }
+
+  async function runningPorts(session, node, id) {
+    const unavailable = { status: 'unavailable', ports: [] };
+    const unsupported = { status: 'unsupported', ports: [] };
+    const allowed = () =>
+      isActive(session) && (isRoot(session) || namedOwner(session)) && authority.canTarget(session, id);
+    if (!allowed()) return unavailable;
+    const access = await containerAccess(session, node, id);
+    if (!access) return unavailable;
+    const { target, record } = access;
+    if (target.sudo) {
+      const policy = await limits(session, record);
+      if (!policy?.owner) return unavailable;
+      if (!policy.ports) return unsupported;
+    }
+    const current = () => allowed() && hostFor(session, node) === record;
+    if (!current()) return unavailable;
+    const ports = await readJSON(
+      record,
+      target.sudo
+        ? sudoCommand('ports', id)
+        : '/usr/bin/timeout -k 1s 5s /usr/bin/nice -n 15 /usr/bin/lxc-attach -n ' +
+            target.container +
+            ' --clear-env -- /usr/bin/ss -H -lntup',
+      portRows,
+    );
+    if (!current()) return unavailable;
+    return ports ? { status: 'ok', ports } : unsupported;
   }
 
   async function inspectionTarget(session, body, record) {
@@ -1557,6 +1629,31 @@ export function createFiles({
     storageFacts,
     hostSession,
     configuredNodes: [...targets.values()].filter((t) => t.node && !t.container).map((t) => t.node),
+    // Only enrich records already returned under this user's Proxmox ticket.
+    // No automatic sign-in, elevation, or calls into individual containers.
+    async liveMetrics(session, rows, requested) {
+      if (!requested || !isActive(session) || !(isRoot(session) || namedOwner(session))) return rows;
+      const enriched = new Map();
+      const records = hosts.get(session);
+      if (!records) return rows;
+      await Promise.all(
+        [...records].map(async ([node, record]) => {
+          if (requested !== node && requested !== '*') return;
+          const visible = rows.filter(
+            (r) =>
+              r.node === node && (r.type === 'node' || (r.type === 'lxc' && authority.canTarget(session, r.vmid))),
+          );
+          if (!visible.length || !(await record.ready)) return;
+          if (hostFor(session, node) !== record || !isActive(session)) return;
+          const recent = await sample(record, visible, (command, parse) => readJSON(record, command, parse, 1200));
+          if (hostFor(session, node) !== record || !isActive(session)) return;
+          visible.forEach((r, j) => {
+            if (recent[j]?.live) enriched.set(r, recent[j]);
+          });
+        }),
+      );
+      return rows.map((row) => enriched.get(row) || row);
+    },
     async runStorageProbe(session, node, command) {
       const record = hostFor(session, node);
       check(
@@ -1582,6 +1679,7 @@ export function createFiles({
     },
     diskUsage,
     runningServices,
+    runningPorts,
     containerErrors,
     packageUpdates,
     hasDirectTarget: (id) => targets.has(Number(id)),

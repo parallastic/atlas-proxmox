@@ -220,3 +220,42 @@ test('malformed or blocked local storage cannot break navigation or insert marku
   assert.deepEqual(local.frequent, ['/one']);
   assert.equal(local.step(-1).path, '/two');
 });
+
+test('POSIX metadata in both explorer views preserves zeroes, links and special bits, with sortable columns', () => {
+  const v = directoryState();
+  const entries = [
+    { name: 'app', type: 'file', mode: 0o104750, owner: 'demo', group: 'www-data', uid: 104, gid: 33 },
+    { name: 'config', type: 'file', mode: 0o100000, uid: 0, gid: 0 },
+    { name: 'drop', type: 'dir', mode: 0o43754, uid: 1000, gid: 100 },
+    { name: 'target', type: 'other', mode: 0o120777, uid: 1000, gid: 1000 },
+    { name: 'special', type: 'other', mode: 0o106644 },
+    { name: 'missing', type: 'other' },
+  ];
+  const ex = makeExplorer({
+    button: (action, label) => label,
+    icon: () => '',
+    i: () => '',
+    esc: String,
+    bytes: () => '',
+    join: (path, name) => path + name,
+  });
+  const rows = v.rows(entries);
+  assert.match(ex.heading(v, rows), /Permissions.*Owner & group/);
+  for (const tiles of [false, true]) {
+    const html = ex.items(v, rows, '/', tiles);
+    assert.match(html, /-rwsr-x--- <b>4750<\/b>.*demo:www-data/);
+    assert.match(html, /---------- <b>0000<\/b>.*0:0/);
+    assert.match(html, /drwxr-sr-T <b>3754<\/b>.*1000:100/);
+    assert.match(html, /lrwxrwxrwx <b>0777/);
+    assert.match(html, /-rwSr-Sr-- <b>6644/);
+    assert.match(html, /UID 104.*GID 33/);
+    assert.match(html, /UID unknown/);
+  }
+  v.sort('mode');
+  assert.deepEqual(v.rows(entries.slice(0, 3)).map((r) => r.k), [2, 1, 0]);
+  v.sort('owner');
+  v.sort('owner');
+  assert.deepEqual(v.rows(entries.slice(0, 3)).map((r) => r.k), [2, 0, 1]);
+  const windows = v.rows([{ type: 'dir', name: 'C:' }]);
+  assert.doesNotMatch(ex.heading(v, windows) + ex.items(v, windows, '/', false), /Permissions|ex-access/);
+});

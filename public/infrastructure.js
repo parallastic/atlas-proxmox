@@ -1,7 +1,25 @@
-// One scoped, on-demand request per view. Drop responses for previous scopes.
+import { addressConflicts, addressLabel, networkLabel } from './addresses.js';
+import { isOwner } from './access.js';
+
+// Adapter changes and IP inventories have independent request lifetimes.
 
 const on = (v) => v === true || v === 1 || v === '1';
 const state = (v) => (v == null ? 'Default' : on(v) ? 'On' : 'Off');
+// One short resize per user action, never one animation per interface.
+function transition(from, to = from) {
+  if (!from.animate || !matchMedia('(prefers-reduced-motion: no-preference)').matches) return;
+  const before = from.offsetHeight;
+  if (!before) return;
+  return () => {
+    const previous = to.getAnimations().find((a) => a.id === 'ix-resize');
+    previous?.cancel();
+    const after = to.offsetHeight;
+    if (!after) return;
+    const style = { opacity: [previous ? 0.95 : 0.76, 1] };
+    if (before !== after) style.height = [before + 'px', after + 'px'];
+    to.animate(style, { id: 'ix-resize', duration: 145, easing: 'cubic-bezier(.2,.78,.24,1)' });
+  };
+}
 export async function showInfrastructure(el, view, h) {
   const { i, esc: e, modal, overlay } = h,
     node = h.currentNode(),
@@ -59,7 +77,7 @@ export async function showInfrastructure(el, view, h) {
           ['bridge', 'Bridges'],
         ];
   el.innerHTML = `<section class="ix"><div class="ix-nav">${system ? button('services', 'Container services') + button('startup', 'Startup order') : select('scope', scopes, scope, 'Network or firewall target') + button(network ? 'firewall' : 'network', network ? 'Firewall rules' : 'Network adapters')}<span class="ix-spacer"></span><small data-time role="status"></small>${button('refresh', 'Refresh')}</div>
- <div data-summary></div><section class="card ix-main"><div class="ix-nav"><h2>${network ? 'Interfaces' : system ? 'Node services' : 'Rule order'}</h2><span class="ix-count"></span><span class="ix-spacer"></span><label class="filter">${i('Search', 15)}<input type="search" placeholder="${network ? 'Name, address or bridge' : system ? 'Service or description' : 'Port, address or comment'}" aria-label="Filter report"></label>${select('status', filters, '', 'Filter status')}</div><div data-grid></div></section><div data-after></div></section>`;
+ <div data-summary></div><section class="card ix-main"><div class="ix-nav">${network ? '' : '<h2>' + (system ? 'Node services' : 'Rule order') + '</h2>'}<span class="ix-count"></span><span class="ix-spacer"></span><label class="filter">${i('Search', 15)}<input type="search" placeholder="${network ? 'Name, address or bridge' : system ? 'Service or description' : 'Port, address or comment'}" aria-label="Filter report"></label>${select('status', filters, '', 'Filter status')}</div><div data-grid></div></section><div data-after></div></section>`;
   const root = el.querySelector('.ix'),
     valid = () => root.isConnected && h.currentNode() === node && account === h.user(),
     $ = (q) => root.querySelector(q),
@@ -78,6 +96,249 @@ export async function showInfrastructure(el, view, h) {
     return rows.length
       ? `<div class="ix-table"><table><thead><tr>${cols.map((col) => '<th>' + e(col) + '</th>').join('')}</tr></thead><tbody>${rows.map((r) => '<tr data-copy-row>' + r.map((c) => '<td>' + c + '</td>').join('') + '</tr>').join('')}</tbody></table></div>`
       : `<div class="ix-note">${e(message)}</div>`;
+  }
+  const addresses = network ? mountAddresses() : null;
+  function mountAddresses() {
+    const interfaces = $('.ix-main');
+    const multiple = h.nodes?.().length > 1;
+    const filters = [
+      ['', 'All entries'],
+      ['lxc', 'Containers'],
+      ['qemu', 'VMs'],
+      ['node', 'Hosts'],
+      ['ipv4', 'IPv4'],
+      ['ipv6', 'IPv6'],
+      ['duplicate', 'Possible conflicts'],
+      ['live', 'Live'],
+      ['configured', 'Configured only'],
+      ['unknown', 'Unknown IP'],
+    ];
+    interfaces.insertAdjacentHTML(
+      'beforebegin',
+      `
+      <div class="ix-views" role="group" aria-label="Network view">
+        <button type="button" data-view-ip>${i('Network', 15)} IP addresses</button>
+        <button type="button" data-view-nic>${i('EthernetPort', 15)} Interfaces</button>
+      </div>
+      <section class="card ix-addresses" aria-label="IP addresses">
+        <div class="ix-nav">
+          <span class="ix-count" data-ip-count></span>
+          <span class="ix-spacer"></span>
+          <label class="filter">${i('Search', 15)}<input type="search" placeholder="IP, machine or bridge" aria-label="Search IP addresses"></label>
+          ${select('ipFilter', filters, '', 'Filter IP addresses')}
+          ${
+            multiple
+              ? select(
+                  'ipScope',
+                  [
+                    [node, node],
+                    ['*', 'All nodes'],
+                  ],
+                  node,
+                  'IP address scope',
+                )
+              : ''
+          }
+        </div>
+        <div class="ix-ip-meta"><small role="status"></small><button type="button" hidden></button></div>
+        <div data-ip-warnings></div><div data-ip-list></div>
+      </section>`,
+    );
+    const views = $('.ix-views'),
+      panel = $('.ix-addresses'),
+      ipView = $('[data-view-ip]'),
+      nicView = $('[data-view-nic]'),
+      find = panel.querySelector('input'),
+      kind = $('[name=ipFilter]'),
+      nodes = $('[name=ipScope]'),
+      meta = $('.ix-ip-meta small'),
+      warnings = $('[data-ip-warnings]'),
+      list = $('[data-ip-list]'),
+      duplicates = $('.ix-ip-meta button'),
+      count = $('[data-ip-count]');
+    const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const family = (r) => (!r.address ? 'unknown' : r.address.includes(':') ? 'ipv6' : 'ipv4');
+    const source = (r) =>
+      ({ live: 'Live', configured: 'Configured', both: 'Live + configured' })[r.source] || 'Unknown';
+    let ticket = 0,
+      rows = [],
+      conflicts = new Set(),
+      loaded = false,
+      pending = false;
+
+    function renderAddresses() {
+      if (!valid() || !loaded) return;
+      const query = find.value.trim().toLowerCase();
+      let hits = 0;
+      const cells = [];
+      for (const [index, r] of rows.entries()) {
+        if (scope !== 'node' && String(r.vmid) !== scope) continue;
+        const conflict = conflicts.has(r);
+        if (conflict) hits++;
+        const type = r.type === 'node' ? 'Host' : r.type === 'lxc' ? 'LXC' : 'VM';
+        const label = r.name || (r.vmid ? type + ' ' + r.vmid : r.node);
+        const ip = r.address ? addressLabel(r) : '';
+        const network = networkLabel(r);
+        const terms = [r.node, r.vmid, type, label, ip, network, r.iface, r.status, source(r), r.reason];
+        if (query && !terms.join(' ').toLowerCase().includes(query)) continue;
+        if (
+          kind.value &&
+          ![r.type, family(r), r.source, conflict && 'duplicate', r.source === 'both' && 'live'].includes(
+            kind.value,
+          )
+        )
+          continue;
+        const target = [type, r.vmid].filter(Boolean).join(' ');
+        const running = ['running', 'online', 'active'].includes(r.status);
+        const service = running && r.type === 'lxc' && h.canMachine?.(r.vmid, 'services');
+        const name = r.vmid
+          ? `<button type="button" data-ix="ipMachine" data-index="${index}" title="Open ${e(label)} details">${e(label)}</button>`
+          : `<b>${e(label)}</b>`;
+        const detail = [target, multiple && r.vmid && r.node, !running && r.status].filter(Boolean).join(' · ');
+        const address = ip
+          ? `<button type="button" class="ix-ip-copy" data-ix="ipCopy" data-index="${index}" title="Copy ${e(r.address)}"><span>${e(ip)}</span>${i('Copy', 14)}</button>`
+          : '<span class="ix-ip-empty">Unknown</span>';
+        cells.push([
+          address + (conflict ? '<small class="bad">Possible conflict</small>' : ''),
+          name + '<small>' + e(detail) + '</small>',
+          two(network, r.iface || ''),
+          pill(source(r), ['both', 'live'].includes(r.source) ? 'good' : '') +
+            (r.reason ? '<small>' + e(r.reason) + '</small>' : ''),
+          tools(
+            service && isOwner(h) ? button('ipPorts', 'Ports', index, 'thin', 'Listening ports on ' + label) : '',
+            service ? button('ipServices', 'Services', index, 'thin', 'Running services on ' + label) : '',
+            button(
+              'ipInterfaces',
+              r.vmid ? 'Adapters' : 'Interfaces',
+              index,
+              'thin',
+              'Network adapters on ' + label,
+            ),
+          ),
+        ]);
+      }
+      duplicates.hidden = !hits;
+      duplicates.textContent = hits + (hits === 1 ? ' possible conflict' : ' entries with possible conflicts');
+      duplicates.setAttribute('aria-pressed', String(kind.value === 'duplicate'));
+      count.textContent = cells.length;
+      const finish = transition(list);
+      list.innerHTML = table(
+        ['Address', 'Machine', 'Network', 'Source', 'Actions'],
+        cells,
+        query || kind.value ? 'No entries match these filters.' : 'No addresses reported for this selection.',
+      );
+      finish?.();
+    }
+
+    async function loadAddresses(refresh = false) {
+      const request = ++ticket;
+      pending = true;
+      meta.textContent = 'Checking configured and live addresses…';
+      if (!loaded) {
+        warnings.replaceChildren();
+        const finish = transition(list);
+        list.innerHTML = '<div class="ix-skeleton"></div>';
+        finish?.();
+        duplicates.hidden = true;
+        count.textContent = '';
+      }
+      try {
+        const result = await h.request('/api/addresses', { node: nodes?.value || node, refresh });
+        if (!valid() || request !== ticket) return;
+        if (!Array.isArray(result?.rows)) throw Error('Missing inventory.');
+        rows = result.rows
+          .slice()
+          .sort(
+            (a, b) =>
+              order.compare(family(a), family(b)) ||
+              order.compare(a.address, b.address) ||
+              order.compare(a.name, b.name),
+          );
+        conflicts = addressConflicts(rows);
+        loaded = true;
+        const time = new Date(result.checkedAt).toLocaleTimeString();
+        const unknown = rows.filter((r) => !r.address && (scope === 'node' || String(r.vmid) === scope)).length;
+        const coverage = unknown ? unknown + ' unknown' : result.partial ? 'Partial inventory' : 'Proxmox only';
+        meta.textContent = `Checked ${time} · ${coverage} · Unlisted addresses may be in use.`;
+        warnings.innerHTML = result.warnings?.length
+          ? `<details><summary>Some addresses could not be checked</summary>${result.warnings.map((w) => '<p>' + e(w) + '</p>').join('')}</details>`
+          : '';
+        renderAddresses();
+      } catch (err) {
+        if (!valid() || request !== ticket) return;
+        meta.textContent = loaded ? 'Refresh failed. Showing previous results.' : 'IP addresses unavailable.';
+        if (!loaded) list.replaceChildren();
+        warnings.innerHTML = `<p class="bad">${e(err.message)} Use Refresh to retry.</p>`;
+      } finally {
+        if (ticket === request) pending = false;
+      }
+    }
+    function viewAddresses(show) {
+      const finish = (show ? panel : interfaces).hidden
+        ? transition(show ? interfaces : panel, show ? panel : interfaces)
+        : null;
+      ipView.setAttribute('aria-pressed', String(show));
+      nicView.setAttribute('aria-pressed', String(!show));
+      const activeTab = show ? ipView : nicView;
+      const toolbar = (show ? panel : interfaces).querySelector('.ix-nav');
+      const focus = views.contains(views.ownerDocument.activeElement);
+      interfaces.hidden = show;
+      panel.hidden = !show;
+      after.hidden = show;
+      if (!toolbar.contains(views)) {
+        toolbar.prepend(views);
+        if (focus) activeTab.focus({ preventScroll: true });
+      }
+      if (show && !loaded && !pending) loadAddresses();
+      finish?.();
+    }
+    function reset(interfacesOnly = false) {
+      ++ticket;
+      pending = false;
+      loaded = false;
+      find.value = kind.value = '';
+      if (nodes) {
+        nodes.value = node;
+        nodes.parentElement.hidden = scope !== 'node';
+      }
+      viewAddresses(scope === 'node' && !interfacesOnly);
+    }
+    ipView.onclick = () => viewAddresses(true);
+    nicView.onclick = () => viewAddresses(false);
+    find.oninput = kind.onchange = renderAddresses;
+    duplicates.onclick = () => {
+      kind.value = kind.value === 'duplicate' ? '' : 'duplicate';
+      find.value = '';
+      renderAddresses();
+    };
+    if (nodes)
+      nodes.onchange = () => {
+        loaded = false;
+        loadAddresses();
+      };
+    reset(preferred === 'interfaces');
+    return {
+      reset,
+      refresh() {
+        if (!panel.hidden) loadAddresses(true);
+        else {
+          ++ticket;
+          loaded = pending = false;
+        }
+      },
+      action(key, id) {
+        const r = rows[id];
+        if (!r || !loaded || !valid()) return;
+        if (key === 'ipCopy') return copy(r.address);
+        if (key === 'ipMachine') return h.openMachine(r.vmid, 'details');
+        if (key === 'ipPorts') return h.openMachine(r.vmid, 'ports');
+        if (key === 'ipServices') return h.openMachine(r.vmid, 'services');
+        if (key === 'ipInterfaces') {
+          if (r.node === node && (r.vmid ? String(r.vmid) : 'node') === scope) viewAddresses(false);
+          else h.go('network', { node: r.node, scope: r.vmid ? String(r.vmid) : 'interfaces' });
+        }
+      },
+    };
   }
   const summarize = () => {
     const { units, links, rules, options, adapters, writable, changes, dns } = data;
@@ -116,7 +377,7 @@ export async function showInfrastructure(el, view, h) {
       if (changes) note = 'The node has pending network changes. Review them before applying in Proxmox.';
       if (changes)
         rest = `<details class="card ix-diff"><summary>Pending node changes</summary><pre>${e(changes)}</pre></details>`;
-      if (!m && !changes) note = 'Select a container or VM to see its network adapters.';
+      if (!m && !changes) note = 'Select a machine for details or choose Adapters to review its network.';
     } else {
       stats =
         stat('Datacenter', state(data.dc), 'Cluster firewall') +
@@ -177,6 +438,7 @@ export async function showInfrastructure(el, view, h) {
   }
   function draw() {
     if (!valid() || !data) return;
+    const finish = transition(grid);
     const q = search.value.trim().toLowerCase(),
       f = status.value;
     const rows = (system ? data.units : network ? (machine() ? data.adapters : data.links) : data.rules).filter(
@@ -194,12 +456,10 @@ export async function showInfrastructure(el, view, h) {
         return (machine() ? !r.down : on(r.active)) === (f === 'up');
       },
     );
-    $('.ix-count').textContent = rows.length;
+    $('.ix-main .ix-count').textContent = rows.length;
     if (network && !machine()) {
       grid.innerHTML = hostTable(rows);
-      return;
-    }
-    if (network)
+    } else if (network)
       grid.innerHTML = table(
         ['Adapter', 'Bridge', 'VLAN', 'Address', 'NIC firewall', ''],
         rows.map((r) => [
@@ -255,6 +515,7 @@ export async function showInfrastructure(el, view, h) {
         }),
         'No matching rules. Check your filters or choose a different scope.',
       );
+    finish?.();
   }
   async function load() {
     if (!valid()) return;
@@ -270,7 +531,8 @@ export async function showInfrastructure(el, view, h) {
     const old = data;
     data = null;
     if (!old) {
-      $('.ix-count').textContent = '';
+      $('.ix-main .ix-count').textContent = '';
+      if (network) summary.innerHTML = '<div class="ix-standin" aria-hidden="true"></div>';
       grid.innerHTML = '<div class="ix-skeleton"></div>';
     }
     $('[data-ix="refresh"]').disabled = true;
@@ -278,14 +540,16 @@ export async function showInfrastructure(el, view, h) {
       const result = await h.request('/api/infrastructure', base);
       if (!valid() || ticket !== requestId) return;
       data = result;
+      const finish = transition(summary);
       summarize();
+      finish?.();
       draw();
       stamp.textContent = 'Updated ' + new Date().toLocaleTimeString();
     } catch (err) {
       if (!valid() || ticket !== requestId) return;
       summary.replaceChildren();
       after.replaceChildren();
-      $('.ix-count').textContent = '';
+      $('.ix-main .ix-count').textContent = '';
       stamp.textContent = 'Unavailable';
       grid.innerHTML = `<p class="ix-note bad">${e(err.message)}</p>`;
     } finally {
@@ -337,6 +601,7 @@ export async function showInfrastructure(el, view, h) {
           if (validDialog(panel)) overlay.close();
           if (valid()) {
             h.toast(result.task ? 'Task submitted · Check task history' : 'Change saved');
+            addresses?.refresh();
             load();
           }
         } catch (err) {
@@ -447,7 +712,11 @@ export async function showInfrastructure(el, view, h) {
     if (d && !validDialog(d)) return;
     const key = b.dataset.ix,
       id = b.dataset.index;
-    if (key === 'refresh') return load();
+    if (key === 'refresh') {
+      addresses?.refresh();
+      return load();
+    }
+    if (key.startsWith('ip')) return addresses?.action(key, id);
     if (['services', 'startup', 'firewall', 'network', 'tasks', 'errors'].includes(key))
       return h.go(key, { node, scope: scope === 'cluster' ? 'node' : scope });
     if (key === 'shell') return h.hostShell(node);
@@ -498,6 +767,7 @@ export async function showInfrastructure(el, view, h) {
       data = null;
       search.value = '';
       status.value = '';
+      addresses?.reset();
       load();
     };
   root.onclick = handle;

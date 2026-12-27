@@ -214,6 +214,9 @@ export function createWorkspace({
 
   function updateUsage(t, g) {
     if (!g || g.node !== t.g.node || g.type !== t.g.type || g.status !== 'running') g = null;
+    const badge = t.cpu?.closest('.ac-usage');
+    const source = !g ? 'Waiting for CPU and RAM' : g.live ? 'Live CPU and RAM' : 'Proxmox sample · readings may repeat';
+    if (badge && badge.title !== source) badge.title = source;
     reading(t.cpu, g?.cpu);
     reading(
       t.ram,

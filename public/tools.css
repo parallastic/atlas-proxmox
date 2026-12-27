@@ -38,6 +38,7 @@
   margin-top: 16px;
 }
 [data-part='fileError']:not(:empty) {
+  overflow-wrap: anywhere;
   margin-top: 14px;
   color: var(--red);
   font-size: 0.9rem;
@@ -1149,6 +1150,7 @@
 .file-split [data-part='fileBody'],
 .file-split .filequeue,
 .file-split [data-part='fileError']:not(:empty) {
+  overflow-wrap: anywhere;
   margin-top: 8px;
   overflow-wrap: anywhere;
 }
@@ -1559,4 +1561,60 @@
   background: color-mix(in srgb, var(--red) 13%, transparent);
   color: var(--red);
   border-color: color-mix(in srgb, var(--red) 56%, transparent);
+}
+
+/* List and tile views use the same metadata. Keep it below the name in a
+   console pane, with dedicated sortable columns in the full-size explorer. */
+.filelist .ex-sort:is([data-order='mode'], [data-order='owner']) {
+  display: none;
+}
+.fileline .ex-access {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  grid-column: 2 / -1;
+  min-width: 0;
+  max-width: 100%;
+  gap: 2px 14px;
+  margin-top: 3px;
+  color: var(--muted);
+  font: 0.74rem/1.45 ui-monospace, 'Cascadia Code', 'Liberation Mono', monospace;
+}
+.ex-access code {
+  font: inherit;
+  white-space: nowrap;
+}
+.ex-access b {
+  color: var(--blue);
+  font-weight: 500;
+}
+.ex-access bdi {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.filelist.ex-tiles .ex-access {
+  justify-content: center;
+  text-align: center;
+  margin-top: 0;
+}
+@container explorer (min-width:1180px) {
+  .filelist:not(.ex-tiles):has(.ex-sort[data-order='mode']) {
+    --access: 152px clamp(136px, 13cqi, 230px);
+    --entry: minmax(100px, 1fr) var(--wide) var(--date) var(--access);
+  }
+  .filelist:not(.ex-tiles) .ex-sort:is([data-order='mode'], [data-order='owner']) {
+    display: inline-flex;
+  }
+  .filelist:not(.ex-tiles) .fileline:has(.ex-access) {
+    grid-template-columns: 26px minmax(74px, 1fr) var(--wide) var(--date) var(--access);
+  }
+  .filelist:not(.ex-tiles) .ex-access {
+    display: contents;
+  }
+}
+@container explorer (max-width:540px) {
+  .fileline .ex-access {
+    font-size: 0.7rem;
+    gap: 1px 8px;
+  }
 }

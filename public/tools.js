@@ -1128,7 +1128,17 @@ function createTools(helpers) {
     const gen = version;
     if ((await dirty()) || gen !== version) return;
     path = normalizePath(path);
-    const info = await remote('list', { path: path.replace(/\/+$/, '') || '/' });
+    const folder = path.replace(/\/+$/, '') || '/';
+    let info;
+    try {
+      info = await remote('list', { path: folder });
+    } catch (error) {
+      if (error.status !== 403 || !['The filesystem denied access to this folder.', 'SSH account lacks permission.'].includes(error.message)) throw error;
+      const hint = viaHost() && folder === '/lost+found'
+        ? 'This filesystem recovery folder can belong to an unmapped host account, even for container root.'
+        : 'Check the folder owner and permissions, including access to each parent folder.';
+      throw Error(`Can’t open ${folder}. ${hint}`);
+    }
     if (gen !== version) return;
     doc = dragging = null;
     cwd = info.cwd;

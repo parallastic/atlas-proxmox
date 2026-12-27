@@ -3,7 +3,7 @@ import test from 'node:test';
 import { Readable, Writable } from 'node:stream';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, mkdirSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -48,13 +48,17 @@ function serve(s, files, gate) {
       },
     ]),
   );
-  s.on('OPENDIR', (id, path) => handle(id, path));
+  s.on('OPENDIR', (id, path) => path === '/lost+found' ? s.status(id, 3) : handle(id, path));
   s.on('READDIR', (id, h) => {
     if (handles.get(String(h)) === 'listed') return s.status(id, 1);
     handles.set(String(h), 'listed');
     s.name(
       id,
-      [...files].map(([path, f]) => ({ filename: path.slice(6), longname: '', attrs: f.attrs })),
+      [...files].map(([path, f]) => ({
+        filename: path.slice(6),
+        longname: path === '/home/test.txt' ? '-rw-r--r--    1 demo  www-data   3 Feb  3 12:00 test.txt' : '',
+        attrs: f.attrs,
+      })),
     );
   });
   s.on('LSTAT', (id, path) => {
@@ -310,9 +314,18 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
   await t.test('lists and reads only through the active session, enforces file and path limits', async () => {
     assert.deepEqual(await call('connect', creds), { cwd: '/home' });
     await assert.rejects(call('read', { vmid: 101, path }, { ...session }), { status: 409 });
+    await assert.rejects(call('list', { vmid: 101, path: '/lost+found' }), {
+      status: 403, message: 'The filesystem denied access to this folder.',
+    });
     const list = await call('list', { vmid: 101, path: '/home' });
-    assert.deepEqual(list.entries[0], { name: 'test.txt', type: 'file', size: 3, mtime: 100 });
+    assert.deepEqual(list.entries[0], {
+      name: 'test.txt', type: 'file', size: 3, mtime: 100,
+      mode: 0o100644, uid: 123, gid: 456, owner: 'demo', group: 'www-data',
+    });
     assert.equal(list.entries[1].type, 'other');
+    assert.equal(list.entries[1].mode, 0o120777);
+    assert.equal(list.entries[1].uid, 123);
+    assert.equal(list.entries[1].owner, undefined);
     assert.equal((await call('read', { vmid: 101, path })).data, Buffer.from('one').toString('base64'));
     await assert.rejects(call('read', { vmid: 101, path: '/home/other' }), { status: 400 });
     await assert.rejects(call('read', { vmid: 101, path: '/home/large' }), { status: 413 });
@@ -1810,7 +1823,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         hosts: [{ node: 'pve', containers: [102], readOnly: [102], pythonReadOnly: [102] }],
       });
       const name = "a 'quoted' $file.txt";
-      const row = { name, type: 'file', size: 3, mtime: 12 };
+      const row = { name, type: 'file', size: 3, mtime: 12, mode: 0o100640, uid: 0, gid: 123 };
       const reply = {
         connect: { cwd: '/' },
         list: { entries: [row] },
@@ -1895,6 +1908,9 @@ test('Python reader uses only regular files in the same local mount and enforces
     return JSON.parse(result.stdout);
   };
   assert.deepEqual(run('connect', '/'), { cwd: '/' });
+  const listed = run('list', '/items').entries.find((e) => e.name === 'file');
+  const source = statSync(join(tmp, 'items', 'file'));
+  for (const key of ['mode', 'uid', 'gid']) assert.equal(listed[key], source[key]);
   assert.deepEqual(
     run('list', '/items')
       .entries.map((e) => e.name)
@@ -1914,4 +1930,16 @@ test('Python reader uses only regular files in the same local mount and enforces
   ])
     assert.deepEqual(run('read', path), { error: 403 });
   assert.deepEqual(run('write', '/items/file'), { error: 403 });
+});
+
+test('directory metadata never trusts unbounded IDs or unstructured SFTP name text', async () => {
+  const { fileAttributes } = await import('../src/file-attributes.mjs');
+  assert.deepEqual(fileAttributes({ uid: -1, gid: 4294967295, mode: 1.5 }), {});
+  const ids = { uid: 10, gid: 11, mode: 0o100444 };
+  for (const invalid of [
+    '-r--r--r-- 1 <svg> staff 90 Dec 25 2025 hi',
+    '-r--r--r-- 1 admin users staff 90 Dec 25 2025 hi',
+    '-r--r--r-- 1 10 11 90 Dec 25 2025 hi',
+  ]) assert.deepEqual(fileAttributes(ids, invalid), ids);
+  assert.deepEqual(fileAttributes({ ...ids, owner: 'extra', group: 'data' }), ids);
 });

@@ -169,3 +169,55 @@
     animation-name: atlas-sheet;
   }
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .machine-tabs button::after,
+  .machine-tabs button,
+  #detail .chart,
+  .machine-options button,
+  .machine-access button,
+  .fleet-ip button {
+    transition:
+      transform 165ms var(--enter-ease),
+      opacity 135ms,
+      color 130ms,
+      background-color 130ms,
+      border-color 130ms;
+  }
+  .machine-stats .meter b {
+    transition:
+      width 250ms var(--enter-ease),
+      background-color 200ms;
+  }
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    details::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      height: 0;
+      transition:
+        height 165ms var(--enter-ease),
+        content-visibility 165ms allow-discrete;
+    }
+    details[open]::details-content {
+      height: auto;
+    }
+  }
+  @supports (transition-behavior: allow-discrete) {
+    dialog:not([open]):not(.atlas-context, .atlas-menu):not(:empty) {
+      transition:
+        opacity 105ms,
+        display 105ms allow-discrete,
+        overlay 105ms allow-discrete;
+      opacity: 0;
+      pointer-events: none;
+    }
+    dialog:not([open])::backdrop {
+      opacity: 0;
+      pointer-events: none;
+      transition:
+        opacity 105ms,
+        display 105ms allow-discrete,
+        overlay 105ms allow-discrete;
+    }
+  }
+}

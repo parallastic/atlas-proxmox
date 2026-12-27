@@ -1,3 +1,4 @@
+import { reveal } from './motion.js';
 import { isOwner, canReadErrors, hasHostAccess, hostName, canUseSudo } from './access.js';
 import { ask } from './dialogs.js';
 
@@ -34,33 +35,76 @@ async function copy(text, h, where) {
 }
 export function showAddresses(el, g, h) {
   const { i, esc, request } = h;
-  el.innerHTML = `<div class="controls">${g.status === 'running' ? action('ips', i('Network', 15) + 'IP addresses') : ''}${action('errors', i('TriangleAlert', 15) + 'Error logs')}${g.type === 'lxc' && g.status === 'running' ? action('space', i('HardDrive', 15) + 'Folder sizes') : ''}</div><div class="hr-addresses"></div>`;
-  const out = el.lastElementChild;
-  el.onclick = async (e) => {
-    const btn = e.target.closest('[data-hr]');
-    if (!btn) return;
-    const act = btn.dataset.hr;
-    if (act === 'errors') return h.openErrors(g);
-    if (act === 'space') return h.examineSpace(g);
-    if (act === 'copy') return copy(btn.dataset.ip, h, out);
-    btn.disabled = true;
-    out.textContent = 'Reading network interfaces…';
+  const panel = el.closest('#detail');
+  const box = panel.querySelector('.machine-addresses');
+  const running = g.status === 'running';
+  el.innerHTML = `<div class="machine-ip"></div>${h.canMachine(g.vmid, 'ports') ? action('ports', i('Cable', 15) + 'Ports') : ''}`;
+  const first = el.querySelector('.machine-ip');
+  box.innerHTML = `<div class="machine-ip-head"><h3>IP addresses</h3>${running ? action('ips', i('RefreshCw', 14) + 'Refresh') : ''}</div><div class="hr-addresses"></div>`;
+  const out = box.lastElementChild,
+    button = box.querySelector('[data-hr=ips]');
+  const cached = h
+    .knownAddresses(g)
+    .map((r) => ({
+      name: r.iface,
+      ip: r.address,
+      source: r.source === 'configured' ? 'Configured' : 'Last seen',
+    }));
+  const copyButton = (ip, label) =>
+    action(
+      'copy',
+      esc(ip) + i('Copy', 13),
+      'data-ip="' + esc(ip) + '" title="' + esc(label) + ' · Copy IP address"',
+    );
+  function paint(rows, empty) {
+    const key = (r) => (/^(eth\d|en|ens|net\d|bond\d)/.test(r.name) ? 0 : 2) + Number(r.ip.includes(':'));
+    const sorted = rows.slice().sort((a, b) => key(a) - key(b));
+    const r = sorted[0];
+    first.innerHTML = r
+      ? copyButton(r.ip, [r.name, r.source].filter(Boolean).join(' · ')) +
+        (sorted.length > 1 ? action('more', '+' + (sorted.length - 1), 'title="All IP addresses"') : '')
+      : action('more', i('Network', 14) + (running ? 'IP addresses' : 'Network'));
+    out.innerHTML =
+      sorted
+        .map(
+          ({ name, ip, source }) =>
+            `<div><span>${esc(name)}<small>${esc(source || 'Reported')}</small></span>${copyButton(ip, name)}</div>`,
+        )
+        .join('') || esc(empty);
+  }
+  paint(cached, running ? 'No addresses loaded yet.' : 'No configured addresses in the current view.');
+  async function load() {
+    if (!button || button.disabled) return;
+    button.disabled = true;
+    if (!out.firstElementChild) out.textContent = 'Reading network interfaces…';
     try {
       const { addresses } = await request('/api/interfaces', h.target(g));
-      if (el.isConnected)
-        out.innerHTML =
-          addresses
-            .map(
-              ({ ip, name }) =>
-                `<div>${esc(name)} ${action('copy', esc(ip) + i('Copy', 14), 'data-ip="' + esc(ip) + '" title="Copy address"')}</div>`,
-            )
-            .join('') || 'No usable IP addresses reported.';
+      if (el.isConnected) paint(addresses, 'No usable addresses reported.');
     } catch (err) {
-      out.textContent = err.message;
+      if (!el.isConnected) return;
+      paint(cached, err.message);
+      if (cached.length) out.prepend(document.createTextNode(err.message + ' Showing earlier readings.'));
     } finally {
-      btn.disabled = false;
+      button.disabled = false;
+      if (el.isConnected) reveal(box.closest('[hidden]') ? first : out);
+    }
+  }
+  const click = (e) => {
+    const b = e.target.closest('[data-hr]');
+    if (!b) return;
+    switch (b.dataset.hr) {
+      case 'copy':
+        return copy(b.dataset.ip, h, b.closest('.machine-ip') || out);
+      case 'ports':
+        return h.openMachine(g.vmid, 'ports');
+      case 'more':
+        return panel.querySelector('[data-section=links]').click();
+      case 'ips':
+        return load();
     }
   };
+  box.onclick = el.onclick = click;
+  if (!cached.length && running) load();
 }
 const metric = (icon, label, value, sub, color = 'fg', fraction) =>
   `<div class="card hr-stat"><div>${icon}${label}</div><strong class="hr-${color}">${value}</strong><small>${sub}</small>

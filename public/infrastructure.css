@@ -477,3 +477,196 @@ select {
     }
   }
 }
+
+/* IP addresses and adapter management use the same space. */
+.ix [hidden] {
+  display: none;
+}
+.ix [data-grid],
+.ix [data-ip-list] {
+  overflow: clip;
+}
+.ix-standin {
+  height: calc(76px + 2 * var(--ix-pad));
+  margin-bottom: 43px;
+  background: linear-gradient(100deg, var(--card), var(--soft), var(--card));
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+}
+@container atlas-main (max-width: 1080px) {
+  .ix-standin {
+    height: calc(144px + 4 * var(--ix-pad));
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ix-views button {
+    transition:
+      background-color 130ms,
+      color 130ms,
+      box-shadow 130ms;
+  }
+  .ix-addresses [data-ip-warnings] > :is(p, details),
+  .ix-addresses [data-ip-warnings] details[open] p {
+    animation: ix-enter 135ms ease-out;
+  }
+}
+.ix-views {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--bg);
+}
+.ix-views button {
+  gap: 7px;
+  padding: 6px 11px;
+  font-size: 0.82rem;
+  color: var(--dim);
+}
+.ix-views button:hover {
+  background: var(--hover);
+}
+.ix-views button[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--orange);
+  box-shadow: inset 0 0 0 1px var(--ix-accent);
+}
+.ix-addresses {
+  overflow: hidden;
+  container-type: inline-size;
+}
+.ix-addresses > .ix-nav {
+  padding: 14px var(--ix-pad) 10px;
+}
+.ix-addresses .filter {
+  width: clamp(190px, 19vw, 300px);
+  flex: none;
+}
+.ix-addresses .select {
+  max-width: min(240px, 100%);
+}
+.ix-ip-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  justify-content: space-between;
+  padding: 0 var(--ix-pad) 12px;
+}
+.ix-ip-meta button {
+  font-size: 0.79rem;
+  color: var(--red);
+}
+.ix-ip-meta button:hover,
+.ix-ip-meta button[aria-pressed='true'] {
+  text-decoration: underline;
+}
+[data-ip-warnings]:not(:empty) {
+  padding: 9px var(--ix-pad);
+  background: var(--tint);
+  color: var(--orange);
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+}
+[data-ip-warnings] summary {
+  cursor: pointer;
+}
+[data-ip-warnings] details p {
+  margin-top: 5px;
+  color: var(--dim);
+}
+.ix-addresses .ix-table :is(td, th) {
+  display: table-cell;
+  padding-block: 9px;
+}
+.ix-addresses .ix-table td:nth-child(2),
+.ix-addresses [data-ix='ipMachine'] {
+  color: var(--fg);
+}
+.ix-addresses .ix-table td:first-child {
+  width: 22%;
+}
+.ix-addresses .ix-table :is(td, th):last-child {
+  width: 1%;
+}
+.ix-addresses .ix-tools button {
+  color: var(--dim);
+  padding-inline: 8px;
+  border-color: var(--rule);
+}
+.ix-addresses .ix-tools [data-ix='ipPorts'] {
+  color: var(--fg);
+}
+.ix-addresses .ix-table .ix-ip-copy {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.84rem;
+  gap: 8px;
+  max-width: 100%;
+  color: var(--blue);
+}
+.ix-ip-copy span {
+  min-width: 0;
+}
+.ix-addresses .ix-ip-copy svg {
+  display: block;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.ix-ip-copy:hover span,
+.ix-addresses [data-ix='ipMachine']:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.ix-addresses [data-ix='ipMachine'] {
+  text-align: left;
+  font-size: 0.84rem;
+}
+.ix-ip-empty {
+  color: var(--muted);
+}
+@container (max-width: 720px) {
+  .ix-addresses .ix-table :is(table, tbody) {
+    display: block;
+    min-width: 0;
+  }
+  .ix-addresses .ix-table thead {
+    display: none;
+  }
+  .ix-addresses .ix-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+    padding: 14px var(--ix-pad);
+    border-top: 1px solid var(--rule);
+  }
+  .ix-addresses .ix-table tbody tr td:nth-child(n) {
+    display: block;
+    border: none;
+    text-align: left;
+    min-width: 0;
+    padding: 0;
+    width: auto;
+  }
+  .ix-addresses .ix-table tbody tr td:last-child {
+    grid-column: 1 / -1;
+  }
+  .ix-addresses .ix-table .ix-tools {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .ix-addresses .ix-table .ix-tools button {
+    min-height: 32px;
+  }
+}
+@container (max-width: 810px) {
+  .ix-addresses .ix-nav .filter,
+  #main .ix-addresses .ix-nav .filter {
+    flex: 1 1 100%;
+    order: 4;
+  }
+  .ix-addresses .ix-nav .filter input {
+    width: 100%;
+  }
+}

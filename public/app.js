@@ -1,3 +1,4 @@
+import { reveal, captureSize } from './motion.js';
 import { trackActivity } from './activity.js';
 import { createReleaseNotice } from './release.js';
 import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo } from './access.js';
@@ -38,7 +39,8 @@ const esc = (v) =>
 const cap = (v) => String(v || '').replace(/^./, (c) => c.toUpperCase());
 const clamp = (v) => Math.max(0, Math.min(100, v || 0));
 const pct = (part, total) => (total ? (100 * part) / total : null);
-const fmtPct = (n, d = 1) => (Number.isFinite(n) ? Number(n.toFixed(d)) + '%' : '—');
+const fmtPct = (n, d = 1) =>
+  Number.isFinite(n) ? (n > 0 && n < 0.01 ? '<0.01%' : Number(n.toFixed(n > 0 && n < 1 ? 2 : d)) + '%') : '—';
 const bytes = (n, d = 1) => {
   if (!Number.isFinite(n) || n < 0) return '—';
   let k = 0;
@@ -77,7 +79,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const atlasVersion = '4.8.0';
+const atlasVersion = '4.8.1';
 const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${canReport()
   ? btn('atlasRelease', 'v' + atlasVersion, 'atlas-version', 'aria-label="Atlas ' + atlasVersion + ' · Check for updates" title="Atlas updates"')
   : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
@@ -130,8 +132,22 @@ let config = { powerEnabled: false, protectedIds: [] },
   detailGuest = null,
   activeHistory = [],
   pending = false;
+const refreshOptions = {
+  1: 'Live · 1 second',
+  5: '5 seconds',
+  10: '10 seconds',
+  30: '30 seconds',
+  60: '1 minute',
+  120: '2 minutes',
+};
+function refreshRate(value) {
+  if (value === 0 || value === '0') return 0;
+  return (typeof value === 'number' || typeof value === 'string') && Object.hasOwn(refreshOptions, value)
+    ? Number(value)
+    : 30;
+}
 let pinned = [],
-  interval = Number(read('refresh', 30)),
+  interval = refreshRate(read('refresh', 30)),
   light = read('light', false),
   collapsed = read('collapsed', false);
 let filters = defaults();
@@ -202,6 +218,7 @@ function setCapacity(rows) {
 const activity = trackActivity({ request, login, read, save });
 const helpers = {
   provisionComplete,
+  knownAddresses,
   canHostShell: (name) =>
     config.consoleEnabled &&
     config.nodeShellEnabled !== false &&
@@ -688,25 +705,32 @@ async function request(path, body, expected = user) {
     body: binary ? body : body ? JSON.stringify(body) : undefined,
     headers: {
       ...(expected ? { 'X-Atlas-Account': encodeURIComponent(expected) } : {}),
+      ...(interval === 1 &&
+      canReport() &&
+      ['/api/resources', '/api/metrics', '/api/workspace-metrics'].includes(path)
+        ? {
+            'X-Atlas-Live':
+              path === '/api/resources'
+                ? (overlay.open && detailGuest ? detailGuest.node : currentNode) || '*'
+                : '*',
+          }
+        : {}),
       ...(body ? { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' } : {}),
     },
     cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.timeout(
-      binary
-        ? 100000
-        : path.startsWith('/api/vmfiles/')
-          ? 95000
-          : path.startsWith('/api/sftp/')
-            ? 75000
-            : 35000,
+      binary ? 100000 : path.startsWith('/api/vmfiles/') ? 95000 : path.startsWith('/api/sftp/') ? 75000 : 35000,
     ),
   });
   const data = await res.json().catch(() => null);
   if (account !== user) throw Error('Your session changed.');
   if (res.status === 401 && user) login(data?.error || 'Your session expired. Sign in again.');
   if (!res.ok || !data)
-    throw Object.assign(Error(data?.error || 'Couldn’t load this page. Refresh and try again.'), { status: res.status });
+    throw Object.assign(Error(data?.error || 'Couldn’t load this page. Refresh and try again.'), {
+      status: res.status,
+    });
+  if (path === '/api/addresses' && Array.isArray(data.rows) && canReport()) rememberAddresses(data, body.node);
   if (path === '/api/login' || path === '/api/logout') accounts?.postMessage('changed');
   return data;
 }
@@ -727,6 +751,9 @@ function login(error = '', two = false) {
   seq++;
   user = '';
   // Forget all capabilities and target names before rendering a new form.
+  ipIndex.clear();
+  overviewIps=false;
+  ipPending.clear();
   config = { fileSessionEnabled: !!config.fileSessionEnabled, protectedIds: [] };
   busy = false;
   resources = [];
@@ -911,6 +938,28 @@ function shell() {
   document.title = `${pages[page][1]} · Atlas`;
 }
 const periodicPage = () => ['overview', 'guests', 'tasks'].includes(page);
+const refreshLabel = () =>
+  periodicPage() && interval ? (interval === 1 ? 'Live · 1s' : interval + 's') : 'Manual';
+function applyRefreshRate(rate) {
+  if (interval === rate) return;
+  interval = rate;
+  if (!user) return;
+  schedule();
+  desk.refresh();
+  const button = $('#main .sync [data-action=settings]');
+  if (button) button.innerHTML = i('SlidersHorizontal', 15) + refreshLabel();
+  const source=$('#detail .reading-source');
+  if(source && detailGuest)source.textContent=readingSource(detailGuest);
+  const picker = $('#interval');
+  if (picker) picker.value = String(interval || 'all');
+}
+// Read the latest value even when several other tabs changed it while this tab was asleep.
+window.addEventListener('storage', (event) => {
+  if (event.key === 'atlas.refresh' || event.key === null) applyRefreshRate(refreshRate(read('refresh', 30)));
+});
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) applyRefreshRate(refreshRate(read('refresh', interval)));
+});
 function refreshOnEntry(switched) {
   if (!user || document.hidden || (busy && !switched)) return;
   const cutoff = Date.now() - 1000 * (interval || 60);
@@ -929,6 +978,10 @@ function schedule() {
   clearInterval(timer);
   if ([1, 5, 10, 30, 60, 120].includes(interval))
     timer = setInterval(() => {
+      if (user && !document.hidden && overlay.open && detailGuest && $('#detail .machine-stats')) {
+        if (!busy && !document.querySelector('dialog[open]:not(#overlay)')) refreshDetail();
+        return;
+      }
       if (
         user &&
         periodicPage() &&
@@ -948,7 +1001,7 @@ function schedule() {
 let nextLive = 0;
 async function liveTick() {
   if (Date.now() < nextLive) return;
-  if (page === 'overview' && Date.now() - chartTime >= 60000) return refresh();
+  if (page === 'overview' && Date.now() - chartTime >= 60000) updateNodeChart(true,true);
   const token = seq,
     view = page,
     node = currentNode;
@@ -1014,26 +1067,14 @@ async function liveTick() {
       }
     }
     const table = $('#main .guests tbody');
-    if (table && !table.contains(document.activeElement)) {
-      const list = document.createElement('tbody');
-      list.innerHTML = rows();
-      if (table.rows.length !== list.rows.length) table.innerHTML = list.innerHTML;
-      else
-        Array.from(table.rows).forEach((r, k) => {
-          const row = list.rows[k];
-          if (r.dataset.id !== row.dataset.id) r.replaceWith(row);
-          else
-            Array.from(r.cells).forEach((cell, j) => {
-              if (row.cells[j] && cell.innerHTML !== row.cells[j].innerHTML)
-                cell.innerHTML = row.cells[j].innerHTML;
-            });
-        });
-      $('#main .total').textContent = listed().length;
-    }
+    if (table) updateFleet(table);
     const count = $('aside [data-page=guests] small');
     if (count) count.textContent = guests().length;
     const time = $('.sync time');
-    if (time) time.textContent = 'Updated ' + new Date(refreshed).toLocaleTimeString();
+    if (time) {
+      time.textContent = (n.live ? 'Live' : 'Proxmox') + ' · ' + new Date(refreshed).toLocaleTimeString();
+      time.title = n.live ? 'Direct host CPU and memory. Other readings use Proxmox.' : 'Checked now. Proxmox may repeat a sample.';
+    }
   } catch {
     nextLive = Date.now() + 5000;
     const time = $('.sync time');
@@ -1104,6 +1145,7 @@ async function refresh(manual = false) {
     shell();
     render();
     if ((page === 'overview' && !withChart) || (page === 'tasks' && !withTasks)) return refresh(manual);
+    if (manual && showFleetIps()) fetchFleetIps(true);
     if (manual) toast('Data refreshed');
   } catch (e) {
     if (!user || token !== seq) return;
@@ -1162,11 +1204,21 @@ function nodePicker() {
     ).join('')}</select>${i('ChevronDown', 14)}</div>`;
 }
 function createActions() {
-  if (!config.machineCreateEnabled) return '';
+  const restart =
+    page === 'overview' && canNode(currentNode)
+      ? btn(
+          'restartOverview',
+          i('RotateCw', 15) + '<span>Reboot node</span>',
+          'thin overview-reboot',
+          `data-node="${esc(currentNode)}" title="Reboot ${esc(currentNode)}…" aria-label="Reboot node ${esc(currentNode)}"`,
+        )
+      : '';
+  if (!config.machineCreateEnabled) return restart;
   const attrs = canCreate(currentNode) ? '' : 'disabled title="Choose an online node"';
   return `<div class="create-actions">
     ${btn('createMachine', i('Monitor', 16) + 'Create VM', 'primary', `data-type="qemu" ${attrs}`)}
     ${btn('createMachine', i('Box', 16) + 'Create LXC', 'thin', `data-type="lxc" ${attrs}`)}
+    ${restart}
   </div>`;
 }
 function render(keepReport = false) {
@@ -1211,7 +1263,8 @@ function render(keepReport = false) {
     return;
   const main = $('#main'),
     view = JSON.stringify([page, currentNode]);
-  if (main.dataset.view !== view) {
+  const changedView=main.dataset.view !== view;
+  if (changedView) {
     main.dataset.view = view;
     main.dataset.arrive = main.dataset.arrive === 'a' ? 'b' : 'a';
   }
@@ -1227,10 +1280,11 @@ function render(keepReport = false) {
     <div class="page-heading"><h1>${pages[page][1]}</h1>${nodePicker()}</div>
     <div class="sub">${globalView ? (page === 'users' ? 'Cluster-wide accounts and permissions' : 'All nodes in this cluster') : n ? `${stateBadge(n.status)}${n.status === 'online' ? `<span>·</span>Uptime ${uptime(n.uptime)}` : ''}` : esc(currentNode)}</div></div>
     <div class="page-tools"><div class="sync"><time>${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}</time>
-    ${btn('settings', i('SlidersHorizontal', 15) + (periodicPage() && interval ? (interval === 1 ? 'Live · 1s' : interval + 's') : 'Manual'), 'thin', 'aria-label="Refresh preferences"')}</div>${inventory ? createActions() : ''}</div></div>
+    ${btn('settings', i('SlidersHorizontal', 15) + refreshLabel(), 'thin', 'aria-label="Refresh preferences"')}</div>${inventory ? createActions() : ''}</div></div>
     ${offline ? `<div class="card empty">${i('Server', 22)}<span>${esc(currentNode)} is offline. Select an online node or refresh to check again.</span>${btn('refresh', 'Refresh', 'thin')}</div>` : page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && pageAllowed(page) ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
   if (f?.id === 'overviewNode') $('#overviewNode')?.focus({ preventScroll: true });
   if (offline) return;
+  if (changedView && showFleetIps() && n?.status==='online') fetchFleetIps();
   if (reports.includes(page) && pageAllowed(page)) {
     if (logScope?.node !== currentNode) logScope = null;
     showReport($('#report-' + page), page, helpers, logScope, (g) => {
@@ -1242,7 +1296,7 @@ function render(keepReport = false) {
     showStorage($('#diskMap'), helpers);
   }
   if (page === 'services') {
-    showServices($('#services'), helpers, serviceFocus);
+    showServices($('#services'), helpers, serviceFocus?.id, serviceFocus?.ports);
     serviceFocus = null;
   }
   if (opsPages.includes(page)) showOperations($('#operations'), page, helpers);
@@ -1287,7 +1341,8 @@ function chartPanel(arr, error, detail = false) {
     mode === 'usage' ? [d.cpu * 100, pct(d.memused ?? d.mem, d.memtotal ?? d.maxmem)] : [d.netin, d.netout],
   );
   const labels = mode === 'usage' ? ['CPU', 'Memory'] : ['Inbound', 'Outbound'];
-  const high = mode === 'usage' ? 100 : Math.max(4, ...values.flat().filter(Number.isFinite)) * 1.08;
+  const peak = Math.max(4, ...values.flat().filter(Number.isFinite));
+  const high = mode === 'usage' ? (detail ? [10,25,50,100].find(top=>peak<=top) || 100 : 100) : peak * 1.08;
   const format = (v) => (mode === 'usage' ? fmtPct(v) : Number.isFinite(v) ? bytes(v) + '/s' : '—');
   const time = (t) =>
     new Date(t * 1000).toLocaleString(
@@ -1331,7 +1386,7 @@ function chartPanel(arr, error, detail = false) {
     .join('');
   const ticks = (n, f) => Array.from({ length: n + 1 }, (_, j) => f(j / n)).join('');
   return `<section class="card chart ${mode}"><div class="panelhead">
-    <h2>Performance</h2><div class="switch">${Object.entries(periods)
+    <h2 title="Historical Proxmox samples. Changing the refresh rate updates the readings above.">Performance</h2><div class="switch">${Object.entries(periods)
       .map(([v, l]) =>
         btn('period', l, period === v ? 'active' : '', `data-period="${v}" aria-pressed="${period === v}"`),
       )
@@ -1473,8 +1528,85 @@ function select(id, label, opts, value) {
     .map(([v, n]) => `<option value="${v}" ${v === String(value) ? 'selected' : ''}>${n}</option>`)
     .join('')}</select>${i('ChevronDown', 14)}</div>`;
 }
+// Per-sign-in only. Inventory refreshes never turn into a cluster-wide IP poll.
+const ipIndex=new Map(), ipPending=new Map();
+let overviewIps=false;
+function showFleetIps() {
+  return canReport() && (page === 'guests' || (page === 'overview' && overviewIps));
+}
+function knownAddresses(g) {
+  return ipIndex.get(g.node)?.machines.get(g.type + ':' + g.vmid) || [];
+}
+function rememberAddresses(data, scope) {
+  const at = data.checkedAt || Date.now();
+  const collected = new Map((scope === '*' ? nodes().map((n) => n.node) : [scope]).map((n) => [n, new Map()]));
+  for (const r of data.rows) {
+    if (!r.vmid || !r.address || !collected.has(r.node)) continue;
+    const map = collected.get(r.node),
+      key = r.type + ':' + r.vmid;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(r);
+  }
+  for (const [node, machines] of collected) {
+    if (ipIndex.get(node)?.at > at) continue;
+    for (const rows of machines.values())
+      rows.sort(
+        (a, b) =>
+          Number(a.address.includes(':')) - Number(b.address.includes(':')) ||
+          Number(a.source === 'configured') - Number(b.source === 'configured'),
+      );
+    ipIndex.set(node, { at, machines });
+  }
+}
+async function fetchFleetIps(refresh = false) {
+  const node = currentNode,
+    account = config;
+  if (!showFleetIps() || !node || ipPending.has(node) || (!refresh && Date.now() - ipIndex.get(node)?.at < 20000))
+    return;
+  ipPending.set(node, account);
+  try {
+    await request('/api/addresses', { node, refresh });
+  } catch {
+    if (config === account && refresh && node === currentNode) toast('IP addresses could not be refreshed.');
+  } finally {
+    if (ipPending.get(node) === account) ipPending.delete(node);
+  }
+  const body = $('.fleet-table tbody');
+  if (config !== account || node !== currentNode || !showFleetIps() || !body) return;
+  if (filters.search) {
+    const list = listed();
+    body.innerHTML = rows(list);
+    $('.guests .total').textContent = list.length;
+  } else
+    for (const row of body.querySelectorAll('tr[data-id]')) {
+      const guest = guestsById(row.dataset.id),
+        slot = row.querySelector('.fleet-ip');
+      if (guest && slot && guest.node === node) slot.innerHTML = fleetIp(guest);
+    }
+  reveal(body);
+}
+function fleetIp(g) {
+  const items = knownAddresses(g);
+  if (!items.length) return `<span>${!ipIndex.has(g.node) && ipPending.has(g.node) ? 'Checking…' : '—'}</span>`;
+  const ip = items[0].address;
+  const since = new Date(ipIndex.get(g.node).at).toLocaleTimeString();
+  return btn(
+    'copyIp',
+    esc(ip) + (items.length > 1 ? ' +' + (items.length - 1) : ''),
+    '',
+    `title="Copy ${esc(ip)} · ${items[0].source === 'configured' ? 'Configured' : 'Last seen'} ${esc(since)}" data-ip="${esc(ip)}"`,
+  );
+}
 const match = (g, q) =>
-  [displayName(g), g.vmid, g.tags, g.node, g.type, g.type === 'qemu' ? 'vm' : 'ct']
+  [
+    displayName(g),
+    g.vmid,
+    g.tags,
+    g.node,
+    g.type,
+    g.type === 'qemu' ? 'vm' : 'ct',
+    ...knownAddresses(g).map((r) => r.address),
+  ]
     .join(' ')
     .toLowerCase()
     .includes(q.trim().toLowerCase());
@@ -1484,9 +1616,7 @@ function fleetUsage(g, field) {
   if (g.status !== 'running' || g.template || (field === 'disk' && g.type !== 'lxc')) return null;
   const value = g[field],
     total = field === 'cpu' ? 1 : g['max' + field];
-  return Number.isFinite(value) && value >= 0 && Number.isFinite(total) && total > 0
-    ? pct(value, total)
-    : null;
+  return Number.isFinite(value) && value >= 0 && Number.isFinite(total) && total > 0 ? pct(value, total) : null;
 }
 
 // A configuration belongs to one sign-in. Record at most one CPU sample per
@@ -1545,10 +1675,45 @@ function guestTable() {
     )}</th>`;
   };
   const list = listed();
-  return `<section class="card guests fleet"><div class="panelhead"><h2>Containers &amp; VMs <span class="total">${list.length}</span></h2><div class="controls"><label class="filter">${i('Search', 16)}<input id="filter" aria-label="Filter by name or ID" value="${esc(filters.search)}" placeholder="Filter by name or ID…" type="search"></label>
+  return `<section class="card guests fleet"><div class="panelhead"><h2>Containers &amp; VMs <span class="total">${list.length}</span></h2><div class="controls">${page==='overview'&&canReport()?btn('toggleIps',i('Network',15)+' IPs','thin ip-toggle',`aria-pressed="${overviewIps}" title="Show machine IPs"`):''}<label class="filter">${i('Search', 16)}<input id="filter" aria-label="Filter by name or ID" value="${esc(filters.search)}" placeholder="${showFleetIps()?'Name, ID or IP…':'Filter by name or ID…'}" type="search"></label>
   ${select('kind', 'All types', { qemu: 'VMs', lxc: 'Containers' }, filters.kind)}${select('state', 'All states', { running: 'Running', stopped: 'Stopped', pinned: 'Pinned' }, filters.state)}</div></div>
   <div class="scroll"><table class="fleet-table" aria-label="Containers and VMs on ${esc(currentNode)}"><thead><tr>${sort('name', 'Machine')}${sort('vmid', 'ID')}${sort('status', 'State')}${sort('cpu', 'CPU')}${sort('mem', 'Memory')}${sort('disk', 'Root disk')}${sort('uptime', 'Uptime')}<th scope="col">Actions</th></tr></thead>
   <tbody>${rows(list)}</tbody></table></div></section>`;
+}
+function updateFleet(table) {
+  const machines = listed();
+  const list = document.createElement('tbody');
+  list.innerHTML = rows(machines);
+  $('#main .guests .total').textContent = machines.length;
+  // Snapshot before moving any rows. A live HTMLCollection shifts during a sort.
+  const fresh = Array.from(list.rows);
+  const focus = document.activeElement;
+  // Keep the row order stable during keyboard navigation, but keep updating all readings.
+  const byId = table.contains(focus) && new Map(fresh.map((row) => [row.dataset.id, row]));
+  if (!byId && table.rows.length !== fresh.length) return table.replaceChildren(...fresh);
+  Array.from(table.rows).forEach((current, k) => {
+    const id = current.dataset.id;
+    const row = byId ? byId.get(id) : fresh[k];
+    if (byId) byId.delete(id);
+    if (!row) {
+      if (current.contains(focus)) $('#filter')?.focus({ preventScroll: true });
+      return current.remove();
+    }
+    if (id !== row.dataset.id) return current.replaceWith(row);
+    Array.from(current.cells).forEach((cell, j) => {
+      const next = row.cells[j];
+      if (!next || cell.innerHTML === next.innerHTML) return;
+      const restore = cell.contains(focus);
+      cell.innerHTML = next.innerHTML;
+      if (restore) {
+        const replacement = Array.from(cell.querySelectorAll('button')).find(
+          (b) => b.dataset.action === focus.dataset.action && b.dataset.kind === focus.dataset.kind,
+        );
+        (replacement || current.querySelector('button'))?.focus({ preventScroll: true });
+      }
+    });
+  });
+  if (byId && byId.size) table.append(...byId.values());
 }
 function rows(list = listed()) {
   const trends = fleetTrends();
@@ -1568,7 +1733,8 @@ function rows(list = listed()) {
     const points = field === 'cpu' && trends.get(g.vmid)?.points;
     const trend = points?.length >= 2;
     const info = trend ? ' · Last ' + points.length + ' readings, peak ' + fmtPct(Math.max(...points)) : '';
-    const title = label + ' ' + fmtPct(value) + (usage ? ' · ' + usage : '') + info;
+    const title = label + ' ' + fmtPct(value) + (usage ? ' · ' + usage : '') + info +
+      (interval===1 ? (field!=='disk' && g.live?' · Live host reading':' · Proxmox sample'):'');
     return `<td><div class="fleet-load" title="${title}" aria-label="${title}">
       ${trend ? fleetSpark(points) : meter(value, color)}
       <span>${fmtPct(value)}</span>${usage ? '<small>' + usage + '</small>' : ''}
@@ -1601,7 +1767,7 @@ function rows(list = listed()) {
             !config.protectedIds.includes(g.vmid));
         return `<tr data-action="guest" data-id="${g.vmid}">
       <td><button type="button" title="Open details · ${esc(name)}"><span class="type ${g.type}">${typeIcon(g)}</span><span class="name">${esc(name)}</span>${pinned.includes(g.vmid) ? i('Pin', 13) : ''}${locked ? `<span class="fleet-lock" title="${esc(locked)}" aria-label="${esc(locked)}">${i('LockKeyhole', 13)}</span>` : ''}</button></td>
-      <td>${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid}</td><td>${stateBadge(g.template ? 'template' : g.status)}</td>
+      <td>${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid}${showFleetIps()?`<div class="fleet-ip">${fleetIp(g)}</div>`:''}</td><td>${stateBadge(g.template ? 'template' : g.status)}</td>
       ${reading(g, 'cpu', 'CPU', 'green')}${reading(g, 'mem', 'Memory', 'purple')}${reading(g, 'disk', 'Root filesystem', 'blue')}
       <td>${uptime(g.uptime)}</td><td><div class="fleet-actions">
         ${active && config.consoleEnabled ? action('console', 'SquareTerminal', 'Open console') : ''}
@@ -1619,9 +1785,11 @@ function facts(data) {
   return `<dl>${data.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v ?? '—')}</dd></div>`).join('')}</dl>`;
 }
 function modal(title, body, cls = '', extra = '') {
+  const resize=overlay.open && overlay.className===cls ? captureSize(overlay) : null;
   overlay.className = cls;
   overlay.innerHTML = `<div class="modalhead"><h2 id="modalTitle">${title}</h2>${extra}${ib('close', 'X', 'Close')}</div><div class="modalbody">${body}</div>`;
   if (!overlay.open) overlay.showModal();
+  else { resize?.(); reveal(overlay.querySelector('.modalbody')); }
 }
 function search() {
   modal(
@@ -1715,8 +1883,8 @@ function settings() {
     : '';
   modal(
     'Preferences',
-    `<div class="setting">Refresh interval${select('interval', 'Manual', { 1: 'Live · 1 second', 5: '5 seconds', 10: '10 seconds', 30: '30 seconds', 60: '1 minute', 120: '2 minutes' }, interval || 'all')}</div>
-    <p>Live checks every second. Proxmox may repeat a reading. Otherwise, console meters refresh every five seconds. Refresh Storage and Services manually.</p>
+    `<div class="setting">Refresh interval${select('interval', 'Manual', refreshOptions, interval || 'all')}</div>
+    <p>Live checks every second. Connected Linux hosts can report CPU and RAM directly for the node and LXCs. VMs and other hosts use Proxmox readings, which may repeat. History uses slower samples. Outside Live, console meters check every five seconds. Refresh Storage and Services manually.</p>
     <div class="setting"><label for="idleMinutes">Sign out when idle</label><div class="select">
       <select id="idleMinutes" aria-label="Sign out when idle">${Array.from(idleOptions, ([minutes, label]) => `<option value="${minutes}"${minutes === idleValue ? ' selected' : ''}>${label}</option>`).join('')}</select>${i('ChevronDown', 14)}
     </div></div>
@@ -1826,6 +1994,9 @@ function canMachine(id, action) {
   if (action === 'errors') return !g.template && canReadErrors(helpers, g);
   if (g.template) return false;
   if (['network', 'firewall'].includes(action)) return canReport();
+  if (action === 'ports')
+    return g.type === 'lxc' && g.status === 'running' && canReport() && canUseSudo(helpers)
+      && config.configuredNodes?.includes(g.node);
   if (action === 'services') return g.type === 'lxc' && canUseSudo(helpers);
   if (Object.hasOwn(actions, action)) {
     if (!config.powerEnabled || config.protectedIds.includes(Number(g.vmid))) return false;
@@ -1880,9 +2051,9 @@ async function openMachine(id, action, consoleId) {
   }
   if (action === 'details') return showGuest(g);
   if (action === 'errors') return helpers.openErrors(g);
-  if (action === 'services') {
+  if (action === 'services' || action === 'ports') {
     if (overlay.open) overlay.close();
-    serviceFocus = Number(id);
+    serviceFocus = {id:Number(id),ports:action==='ports'};
     go('services', { node: g.node });
     return;
   }
@@ -1914,6 +2085,7 @@ function canNode(name) {
 }
 function restartNode(name) {
   if (!canNode(name) || pending || confirmBox.open) return;
+  const affected = resources.filter(g=>g.node===name && ['lxc','qemu'].includes(g.type) && g.status==='running').length;
   const phrase = 'RESTART ' + name,
     account = user;
   confirmBox.innerHTML =
@@ -1921,7 +2093,8 @@ function restartNode(name) {
     esc(name) +
     '?</h2></div>' +
     '<div class="modalbody"><p>Every running VM and container on this node will be interrupted. Atlas may disconnect.</p>' +
-    '' +
+    '<p class="restart-impact">' + affected +
+    (affected === 1 ? ' running machine visible on ' : ' running machines visible on ') + esc(name) + '</p>' +
     '<label class="restart-label">Type <strong>' +
     esc(phrase) +
     '</strong> to continue<input autocomplete="off" spellcheck="false"></label>' +
@@ -1962,74 +2135,259 @@ function pinButton(g) {
     `data-id="${g.vmid}"`,
   );
 }
+function machineStats(d) {
+  const active = d.status === 'running';
+  const cpus = d.cpus || d.maxcpu;
+  const cpu = active ? d.cpu * 100 : null;
+  const mem = active ? pct(d.mem, d.maxmem) : null;
+  const disk = d.type === 'lxc' && active && Number.isFinite(d.disk) ? pct(d.disk, d.maxdisk) : null;
+  const cell = (label, icon, color, value, description) =>
+    `<div style="--series:var(--${color})"><span>${i(icon, 14)}${label}</span>
+      <strong>${fmtPct(value)}</strong>${meter(value, color)}<small>${description}</small></div>`;
+  return (
+    cell('CPU', 'Cpu', 'orange', cpu, esc(cpus || '—') + (cpus === 1 ? ' vCPU' : ' vCPUs')) +
+    cell('Memory', 'MemoryStick', 'purple', mem, (active ? bytes(d.mem) + ' / ' : '') + bytes(d.maxmem)) +
+    (Number.isFinite(disk)
+      ? cell('Root disk', 'HardDrive', 'blue', disk, bytes(d.disk) + ' / ' + bytes(d.maxdisk))
+      : `<div style="--series:var(--blue)"><span>${i('HardDrive', 14)}Disk</span><strong>${bytes(d.maxdisk)}</strong><small>Allocated</small></div>`)
+  );
+}
+function machineIO(d) {
+  return [
+    ['ArrowDown', 'Received', d.netin],
+    ['ArrowUp', 'Sent', d.netout],
+    ['ArrowDownToLine', 'Disk reads', d.diskread],
+    ['ArrowUpFromLine', 'Disk writes', d.diskwrite],
+  ]
+    .map(([icon, label, value]) => `<div>${i(icon, 14)}${label}<b>${bytes(value)}</b></div>`)
+    .join('');
+}
+function readingSource(d) {
+  return interval === 1
+    ? d.live
+      ? 'Live CPU & RAM'
+      : 'Proxmox sample'
+    : interval
+      ? `Every ${interval}s`
+      : 'Manual';
+}
+function updateDetail(d) {
+  const stats = $('#detail .machine-stats');
+  if (!stats) return;
+  const tmp = document.createElement('template');
+  tmp.innerHTML = machineStats(d);
+  Array.from(stats.children).forEach((cell, k) => {
+    const changed = tmp.content.children[k];
+    if (!changed || cell.innerHTML === changed.innerHTML) return;
+    if (cell.children.length !== changed.children.length) cell.innerHTML = changed.innerHTML;
+    else {
+      for (const key of ['strong', 'small'])
+        cell.querySelector(key).textContent = changed.querySelector(key).textContent;
+      const bar = cell.querySelector('.meter b');
+      if (bar) bar.style.cssText = changed.querySelector('.meter b').style.cssText;
+    }
+  });
+  const io = $('#detail .machine-io');
+  const html = machineIO(d);
+  if (io._html !== html) {
+    io.innerHTML = html;
+    io._html = html;
+  }
+  $('#detail-uptime').textContent = uptime(d.uptime);
+  $('#detail .reading-source').textContent = readingSource(d);
+}
+let readingDetail = false;
+async function refreshDetail() {
+  const g = detailGuest,
+    panel = $('#detail'),
+    account = config;
+  if (!g || !panel || readingDetail || !interval || panel.hasAttribute('data-detached')) return;
+  readingDetail = true;
+  try {
+    const rows = await request('/api/resources');
+    if (account !== config || detailGuest !== g || !panel.isConnected || !overlay.open || document.hidden) return;
+    const d = rows.find((r) => r.node === g.node && r.type === g.type && r.vmid === g.vmid);
+    if (!d || d.status !== g.status) {
+      panel.setAttribute('data-detached', '');
+      panel.querySelector('.reading-source').textContent = 'Status changed · reopen details';
+      panel.querySelectorAll('[data-power]').forEach((btn) => (btn.disabled = true));
+      return;
+    }
+    updateDetail(d);
+  } catch {
+    if (panel.isConnected) panel.querySelector('.reading-source').textContent = 'Stale · retrying';
+  } finally {
+    readingDetail = false;
+  }
+}
+// History has a much slower cadence. Redraw only its plot on a background
+// update, preserving focus, table selection and the rest of the dashboard.
+async function updateNodeChart(load, background = false) {
+  const panel = $('#main .grid .chart'),
+    n = nodes().find((row) => row.node === currentNode);
+  if (!panel || n?.status !== 'online' || panel.getAttribute('aria-busy') === 'true') return;
+  const requested = period;
+  if (load) {
+    panel.setAttribute('aria-busy', 'true');
+    let next, error;
+    try {
+      next = await series(n, requested);
+    } catch (e) {
+      next = [];
+      error = e.message;
+    }
+    panel.removeAttribute('aria-busy');
+    if (!panel.isConnected || n.node !== currentNode || page !== 'overview') return;
+    if (requested !== period) return updateNodeChart(true);
+    historyData = next;
+    historyError = error || '';
+    chartNode = currentNode;
+    chartTime = Date.now();
+  }
+  const template = document.createElement('template');
+  template.innerHTML = chartPanel(historyData, historyError);
+  const fresh = template.content.firstElementChild;
+  const focus = panel.contains(document.activeElement);
+  const selected = document.activeElement?.dataset?.action;
+  if (background && fresh.className === panel.className) {
+    panel.lastElementChild.replaceWith(fresh.lastElementChild);
+    return;
+  }
+  panel.replaceWith(fresh);
+  if (focus)
+    fresh
+      .querySelector(selected === 'mode' ? '[data-action=mode]' : '.switch .active')
+      ?.focus({ preventScroll: true });
+  reveal(fresh.lastElementChild);
+}
+async function changeDetailChart(load) {
+  const old = $('#detail .chart'),
+    g = detailGuest;
+  if (!old || !g) return;
+  const version = ++detailVersion;
+  const focus = old.contains(document.activeElement);
+  let next = activeHistory,
+    error;
+  if (load) {
+    chartTime = 0;
+    old.setAttribute('aria-busy', 'true');
+    old.querySelectorAll('button').forEach((b) => (b.disabled = true));
+    try {
+      next = await series(g, period);
+    } catch (e) {
+      next = [];
+      error = e.message;
+    }
+  }
+  if (!old.isConnected || version !== detailVersion || !overlay.open) return;
+  activeHistory = next;
+  old.outerHTML = chartPanel(next, error, true);
+  const chart = $('#detail .chart');
+  if (focus && (document.activeElement === document.body || document.activeElement === overlay))
+    chart.querySelector(load ? '.switch .active' : '[data-action=mode]')?.focus({ preventScroll: true });
+  reveal(chart.querySelector('.plot') || chart);
+}
 async function showGuest(g, restored = false) {
   if (!g) return;
   if (!restored) remember(page, { guest: Number(g.vmid), tile: trail[position]?.tile || null });
-  const v = ++detailVersion;
+  const version = ++detailVersion;
   detailGuest = g;
   activeHistory = [];
-  const name = esc(displayName(g));
   modal(
-    name,
-    `<div class="sub">${typeIcon(g)}${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid} · ${esc(g.node)} ${stateBadge(g.status)}</div><div id="detail"><div class="loading">Loading details…</div></div>`,
+    esc(displayName(g)),
+    `<div class="sub machine-meta">${typeIcon(g)}${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid} · ${esc(g.node)} ${stateBadge(g.status)}
+    <span>${i('Clock', 14)}<span id="detail-uptime">${uptime(g.uptime)}</span></span></div>
+    <div id="detail" data-machine-id="${g.vmid}"></div>`,
     'drawer',
     arrows() + pinButton(g),
   );
   syncArrows();
-  const [s, h] = await Promise.allSettled([
-    request('/api/status?' + new URLSearchParams(target(g))),
-    series(g, period),
-  ]);
-  if (v !== detailVersion || !$('#detail') || !overlay.open) return;
-  activeHistory = h.value || [];
-  const d = { ...g, ...s.value };
-  if (s.value?.status) g.status = s.value.status;
-  const state = overlay.querySelector('.sub .status');
-  if (state) state.outerHTML = stateBadge(d.status);
-  const controls = config.protectedIds.includes(g.vmid)
-    ? `<p>${i('ShieldCheck', 15)} Power controls are locked for this machine.</p>`
-    : !config.powerEnabled
-      ? '<p>Power controls are disabled.</p>'
-      : s.value && !d.template && ['running', 'stopped'].includes(d.status)
-        ? `<div class="power">${(d.status === 'running' ? ['reboot', 'shutdown'] : ['start']).map((a) => btn('power', i(actions[a][0], 15) + actions[a][1], 'thin', `data-power="${a}"`)).join('')}</div>`
-        : '';
-  $('#detail').dataset.machineId = String(g.vmid);
-  $('#detail').innerHTML = `${s.reason ? `<div class="warning">${esc(s.reason.message)}</div>` : ''}
-    <div class="setting">${controls}${link('Open in Proxmox', 'textbtn', `/#v1:0:=${g.type}%2F${g.vmid}:4:5:::::::`)}</div>
-    <div class="guesttools">${g.status === 'running' && config.consoleEnabled ? btn('console', i('SquareTerminal', 16) + 'Console', 'primary') : ''}${g.status === 'running' ? btn('files', i('FolderOpen', 15) + 'Files', 'thin') : ''}${canMachine(g.vmid, 'edit') ? btn('editMachine', i('SlidersHorizontal', 15) + 'Edit settings', 'thin') : ''}${canMachine(g.vmid, 'services') ? btn('machineServices', i('Activity', 15) + 'Services', 'thin') : ''}${!canReport() && canReadErrors(helpers, g) ? btn('machineErrors', i('TriangleAlert', 15) + 'Error logs', 'thin') : ''}${!g.template && canReport() ? ['network', 'firewall'].map((key) => btn('infraMachine', i(pages[key][0], 15) + pages[key][1], 'thin', 'data-id="' + g.vmid + '" data-kind="' + key + '"')).join('') : ''}${btn('inspect', i('Archive', 15) + 'Snapshots & notes', 'thin')}${[
-      'snapshot',
-      'backup',
-      'restore',
-      'grow',
-    ]
-      .filter((k) => canMachine(g.vmid, k))
-      .map((k) =>
-        btn(
-          'recover',
-          { snapshot: 'Take snapshot', backup: 'Back up', restore: 'Restore snapshot', grow: 'Grow disk' }[k],
-          'thin',
-          'data-id="' + g.vmid + '" data-kind="' + k + '"',
-        ),
-      )
-      .join('')}</div>
-    <div class="tags">${(g.tags || '')
+  const panel = $('#detail'),
+    network = canReport() && !g.template;
+  const quick = (permission, action, icon, label, cls = 'thin') =>
+    canMachine(g.vmid, permission) ? btn(action, i(icon, 16) + label, cls) : '';
+  const tabs = [['summary', 'Overview'], ...(network ? [['links', 'Network']] : []), ['disks', 'Recovery']];
+  const actionsForRecovery = ['snapshot', 'backup', 'restore', 'grow']
+    .filter((k) => canMachine(g.vmid, k))
+    .map((k) => {
+      const [icon, title] = {
+        snapshot: ['Layers', 'Take snapshot'],
+        backup: ['Archive', 'Back up'],
+        restore: ['History', 'Restore snapshot'],
+        grow: ['HardDrive', 'Grow disk'],
+      }[k];
+      return btn('recover', i(icon, 16) + title, 'thin', `data-id="${g.vmid}" data-kind="${k}"`);
+    })
+    .join('');
+  panel.innerHTML = `<div class="machine-power">
+      <div data-controls>${i('ShieldCheck', 14)}Checking status…</div>
+      ${link('Open in Proxmox', 'textbtn', `/#v1:0:=${g.type}%2F${g.vmid}:4:5:::::::`)}</div>
+    <div class="guesttools machine-quick">${quick('console', 'console', 'SquareTerminal', 'Console', 'primary')}${quick('files', 'files', 'FolderOpen', 'Files')}${quick('edit', 'editMachine', 'SlidersHorizontal', 'Settings')}${quick('services', 'machineServices', 'Activity', 'Services')}</div>
+    <div class="machine-access">${network ? '<div id="networkAccess"></div>' : ''}
+      ${quick('errors', 'machineErrors', 'TriangleAlert', 'Error logs', 'textbtn')}</div>
+    <div class="machine-tabs" role="group" aria-label="Machine details">${tabs.map(([key, label]) => btn('detailTab', label, '', `data-section="${key}" aria-controls="detail-${key}" aria-pressed="${key === 'summary'}"`)).join('')}</div>
+    <div class="machine-pages">
+    <section id="detail-summary">
+      <div class="machine-stats">${machineStats(g)}</div>
+      <div class="card chart" aria-busy="true"><div class="panelhead"><h2>Performance</h2></div><div class="empty">Loading history…</div></div>
+      <div class="machine-io">${machineIO(g)}</div>
+    </section>
+    ${
+      network
+        ? `<section id="detail-links" hidden>
+      <div class="machine-options">${['network', 'firewall'].map((k) => btn('infraMachine', i(pages[k][0], 16) + (k === 'network' ? 'Adapters' : 'Firewall'), 'thin', `data-id="${g.vmid}" data-kind="${k}"`)).join('')}</div>
+<div class="machine-addresses"></div></section>`
+        : ''
+    }
+    <section id="detail-disks" hidden>
+      <h3>Snapshots & backups</h3>
+      <div class="machine-options">${btn('inspect', i('Archive', 16) + 'Snapshots & notes', 'thin')}${actionsForRecovery}</div>
+      <h3>Storage</h3>
+      <div class="machine-options">${quick('folderSizes', 'folderSizes', 'FolderOpen', 'Folder sizes')}</div>
+      ${facts([
+        ['Disk allocation', bytes(g.maxdisk)],
+        ['Disk reads', bytes(g.diskread)],
+        ['Disk writes', bytes(g.diskwrite)],
+      ])}
+    </section></div>
+    <div class="machine-foot"><div class="tags">${(g.tags || '')
       .split(/[;, ]/)
       .filter(Boolean)
       .map((t) => `<span>${esc(t)}</span>`)
-      .join('')}</div>
-    ${canReport() && !g.template ? '<div id="networkAccess"></div>' : ''}
-    ${chartPanel(activeHistory, h.reason?.message, true)}
-    ${facts([
-      ['Uptime', uptime(d.uptime)],
-      ['CPU', `${fmtPct(d.cpu * 100)} · ${d.cpus || d.maxcpu} vCPUs`],
-      ['Memory', `${bytes(d.mem)} / ${bytes(d.maxmem)}`],
-      ['Disk allocation', bytes(d.maxdisk)],
-      ['Received', bytes(d.netin)],
-      ['Sent', bytes(d.netout)],
-      ['Disk reads', bytes(d.diskread)],
-      ['Disk writes', bytes(d.diskwrite)],
-    ])}`;
-  if ($('#networkAccess')) showAddresses($('#networkAccess'), g, helpers);
+      .join('')}</div><small class="reading-source">${readingSource(g)}</small></div>`;
+  if (network) showAddresses($('#networkAccess'), g, helpers);
+  const current = () => panel.isConnected && overlay.open && detailGuest === g;
+  const status = request('/api/status?' + new URLSearchParams(target(g)))
+    .then((s) => {
+      if (!current()) return;
+      const d = { ...g, ...s };
+      if (s.status) g.status = s.status;
+      overlay.querySelector('.sub .status').outerHTML = stateBadge(d.status);
+      const controls = panel.querySelector('[data-controls]');
+      controls.innerHTML = config.protectedIds.includes(+g.vmid)
+        ? i('ShieldCheck', 15) + 'Power locked'
+        : !config.powerEnabled
+          ? 'Power controls disabled'
+          : `<div class="power">${['start', 'reboot', 'shutdown']
+              .filter((k) => canMachine(g.vmid, k))
+              .map((k) => btn('power', i(actions[k][0], 15) + actions[k][1], 'thin', `data-power="${k}"`))
+              .join('')}</div>`;
+      updateDetail(d);
+      reveal(controls);
+    })
+    .catch((e) => {
+      if (current()) panel.querySelector('[data-controls]').textContent = e.message;
+    });
+  const h = await series(g, period).then(
+    (data) => ({ data }),
+    (e) => ({ data: [], error: e.message }),
+  );
+  if (current() && detailVersion === version) {
+    activeHistory = h.data;
+    panel.querySelector('.chart').outerHTML = chartPanel(activeHistory, h.error, true);
+    reveal(panel.querySelector('.chart'));
+  }
+  await status;
 }
 function powerDialog(a, g = detailGuest) {
   if (!g || pending || confirmBox.open || !canMachine(g.vmid, a)) return;
@@ -2071,7 +2429,9 @@ overlay.onclose = () => {
   detailGuest = null;
   activeHistory = [];
   detailVersion++;
-  overlay.replaceChildren();
+  const exit = overlay.getAnimations?.().find(animation=>animation.transitionProperty==='opacity');
+  if(exit) exit.finished.catch(()=>{}).then(()=>{if(!overlay.open)overlay.replaceChildren();});
+  else overlay.replaceChildren();
 };
 overlay.oncancel = (e) => {
   if (machineBusy(overlay) || machineDirty(overlay)) {
@@ -2129,11 +2489,13 @@ document.addEventListener('input', (e) => {
     const matches = taskMatches();
     $('#taskCount').textContent = matches.length;
     $('#taskRows').innerHTML = taskRows(matches);
+    reveal($('#taskRows'));
   }
   if (e.target.id === 'filter') {
     filters.search = e.target.value;
-    $('tbody').innerHTML = rows();
-    $('.total').textContent = listed().length;
+    $('.fleet-table tbody').innerHTML = rows();
+    reveal($('.fleet-table tbody'));
+    $('.guests .total').textContent = listed().length;
   }
 });
 document.addEventListener('change', (e) => {
@@ -2155,10 +2517,9 @@ document.addEventListener('change', (e) => {
     return;
   }
   if (id === 'interval') {
-    interval = Number(value) || 0;
-    save('refresh', interval);
-    schedule();
-    render(true);
+    const rate = value === 'all' ? 0 : refreshRate(value);
+    save('refresh', rate);
+    applyRefreshRate(rate);
   }
   if (['state', 'kind', 'taskFilter'].includes(id)) {
     filters[id === 'kind' ? 'kind' : 'state'] = value;
@@ -2264,6 +2625,9 @@ document.addEventListener('click', async (e) => {
     case 'refresh':
       await refresh(true);
       break;
+    case 'restartOverview':
+      if(page==='overview' && currentNode===d.node) restartNode(d.node);
+      break;
     case 'infraMachine':
     case 'recover':
       return openMachine(id, d.kind);
@@ -2331,15 +2695,30 @@ document.addEventListener('click', async (e) => {
     case 'node':
       go(page, { node: d.node });
       break;
+    case 'folderSizes':
+      if (detailGuest) await openMachine(detailGuest.vmid,'folderSizes');
+      break;
+    case 'detailTab': {
+      const root = b.closest('#detail');
+      if (!root || b.getAttribute('aria-pressed') === 'true') break;
+      const section = root.querySelector('#detail-' + d.section);
+      if (!section) break;
+      const resize = captureSize(root.querySelector('.machine-pages'));
+      root
+        .querySelectorAll('.machine-tabs button')
+        .forEach((el) => el.setAttribute('aria-pressed', String(el === b)));
+      root.querySelectorAll('.machine-pages>section').forEach((el) => (el.hidden = el !== section));
+      resize?.();
+      reveal(section);
+      break;
+    }
     case 'period':
     case 'mode':
       if (a === 'mode') mode = mode === 'usage' ? 'network' : 'usage';
       else period = d.period;
       if (overlay.open && detailGuest) {
-        if (a === 'period') chartTime = 0;
-        await showGuest(detailGuest, true);
-      } else if (a === 'period') await refresh();
-      else render(true);
+        await changeDetailChart(a === 'period');
+      } else await updateNodeChart(a === 'period');
       break;
     case 'clear':
       filters = defaults();
@@ -2357,6 +2736,16 @@ document.addEventListener('click', async (e) => {
       break;
     case 'search':
       search();
+      break;
+    case 'copyIp':
+      try { await navigator.clipboard.writeText(d.ip); toast('Copied '+d.ip); }
+      catch { const range=document.createRange();range.selectNodeContents(b);window.getSelection().removeAllRanges();window.getSelection().addRange(range);toast('Press Ctrl+C to copy.'); }
+      break;
+    case 'toggleIps':
+      overviewIps=!overviewIps;
+      render();
+      reveal($('.fleet-table'));
+      if(overviewIps) fetchFleetIps();
       break;
     case 'guest':
       await showGuest(guestsById(id));

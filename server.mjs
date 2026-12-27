@@ -1,5 +1,6 @@
 import { createLimit } from './src/login-limit.mjs';
 import { createAudit } from './src/audit.mjs';
+import { createAddresses } from './src/addresses.mjs';
 import { createInfrastructure } from './src/infrastructure.mjs';
 import { createIdle, hasOwnerRights } from './src/idle.mjs';
 import { isRoot, isOwner, canUseHost, createAuthority } from './src/authority.mjs';
@@ -56,6 +57,8 @@ const assets = new Map([
   ...[
     'app.js',
     'provision.js',
+    'addresses.js',
+    'motion.js',
     'dock.js',
     'console-tree.js',
     'access.js',
@@ -316,6 +319,7 @@ export function createAtlas(env = process.env) {
   const files = createFiles(options);
   const terminals = createTerminal({ ...options, files });
   const infrastructure = createInfrastructure(options);
+  const addresses = createAddresses(options);
   const vmFiles = createVmFiles(options);
   const machineSettings = createMachineSettings(options);
   const provision = createProvision(options);
@@ -327,7 +331,8 @@ export function createAtlas(env = process.env) {
   const health = createHealth({ ...options, files });
   // Only active requests use slots. There is no background service discovery.
   const scans = new WeakMap();
-  async function getServices(session, body) {
+  async function getServices(session, body, ports = false) {
+    if (ports) check(isOwner(session), 403, 'Atlas owner access required.');
     check(canUseHost(session), 403, 'Host access is required to view container services.');
     only(body, ['node', 'vmid']);
     authority.requireTarget(session, body.vmid);
@@ -341,6 +346,12 @@ export function createAtlas(env = process.env) {
         pve(path + '/status/current', session),
       ]);
       check(isActive(session), 401);
+      if (ports) {
+        check(live.status === 'running' && !Number(cfg.template), 409, 'Choose a running container.');
+        const result = await files.runningPorts(session, body.node, Number(body.vmid));
+        check(isActive(session), 401);
+        return result || { status: 'unavailable', ports: [] };
+      }
       const boot = readStartup(cfg.startup);
       const services =
         live.status === 'running' && !Number(cfg.template)
@@ -561,6 +572,7 @@ export function createAtlas(env = process.env) {
         return await files.access(session, await jsonBody(req));
       if (route === 'POST /api/disk-growth') return await diskGrowth(session, await jsonBody(req));
       if (route === 'POST /api/recovery') return await recovery(session, await jsonBody(req));
+      if (route === 'POST /api/addresses') return await addresses(session, await jsonBody(req, 1024));
       if (route === 'POST /api/infrastructure')
         return await infrastructure(session, await jsonBody(req, 16384));
       if (method === 'POST' && /^\/api\/file-chunk\/[a-f0-9]{48}\/\d{1,16}$/.test(path)) {
@@ -619,15 +631,19 @@ export function createAtlas(env = process.env) {
       switch (route) {
         case 'GET /api/session':
           return { username: session.username };
-        case 'GET /api/resources':
-          return await pve('/cluster/resources', session);
+        case 'GET /api/resources': {
+          const rows = await pve('/cluster/resources', session);
+          return files.liveMetrics(session, rows, req.headers['x-atlas-live']);
+        }
         case 'GET /api/workspace-metrics':
         case 'GET /api/metrics': {
           const withNodes = path === '/api/workspace-metrics' && config.nodeShellEnabled;
           const rows = await pve(withNodes ? '/cluster/resources' : '/cluster/resources?type=vm', session);
-          return rows
+          const readings = await files.liveMetrics(session, rows, req.headers['x-atlas-live']);
+          return readings
             .filter((r) => ['lxc', 'qemu'].includes(r.type) || (withNodes && r.type === 'node'))
-            .map(({ node, type, vmid, cpu, mem, maxmem, status }) => ({
+            .map(({ node, type, vmid, cpu, mem, maxmem, status, live }) => ({
+              live,
               node,
               type,
               vmid,
@@ -637,6 +653,8 @@ export function createAtlas(env = process.env) {
               status,
             }));
         }
+        case 'POST /api/ports':
+          return await getServices(session, await jsonBody(req, 1024), true);
         case 'POST /api/services':
           return await getServices(session, await jsonBody(req));
         case 'POST /api/node/reboot': {

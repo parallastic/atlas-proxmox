@@ -145,7 +145,7 @@ export function directoryState(getStore = () => localStorage) {
       return { path: paths[at + delta], index: at + delta };
     },
     sort(key) {
-      if (!['name', 'size', 'mtime'].includes(key)) return;
+      if (!['name', 'size', 'mtime', 'mode', 'owner'].includes(key)) return;
       state.direction = state.order === key ? -state.direction : 1;
       state.order = key;
     },
@@ -157,15 +157,37 @@ export function directoryState(getStore = () => localStorage) {
         .sort(
           ({ f: a }, { f: b }) =>
             (a.type !== 'dir') - (b.type !== 'dir') ||
-            state.direction *
-              ((state.order === 'name' ? 0 : (a[state.order] || 0) - (b[state.order] || 0)) ||
-                collate.compare(a.name, b.name)),
+            state.direction * (compareAttribute(state.order, a, b) || collate.compare(a.name, b.name)),
         );
     },
   };
   return state;
 }
 const collate = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const hasAttributes = ({ f }) => f.mode != null || f.uid != null || f.gid != null;
+const owners = (f) => `${f.owner ?? f.uid ?? '—'}:${f.group ?? f.gid ?? '—'}`;
+const bits = (f) => (f.mode == null ? -1 : f.mode & 0o7777);
+function compareAttribute(key, a, b) {
+  if (key === 'owner') return collate.compare(owners(a), owners(b));
+  if (key === 'mode') return bits(a) - bits(b);
+  if (key === 'name') return 0;
+  return (a[key] || 0) - (b[key] || 0);
+}
+
+// The file type comes from stat, independently of whether Atlas can open it.
+const kinds = { 1: 'p', 2: 'c', 4: 'd', 6: 'b', 8: '-', 10: 'l', 12: 's' };
+const rwx = ['---', '--x', '-w-', '-wx', 'r--', 'r-x', 'rw-', 'rwx'];
+function permissions(f) {
+  if (f.mode == null) return '—';
+  let text = kinds[f.mode >> 12] ?? (f.type === 'dir' ? 'd' : f.type === 'file' ? '-' : '?');
+  for (const shift of [6, 3, 0]) {
+    const triplet = rwx[(f.mode >> shift) & 7];
+    const special = shift ? 's' : 't';
+    const mask = shift === 6 ? 0o4000 : shift === 3 ? 0o2000 : 0o1000;
+    text += f.mode & mask ? triplet.slice(0, 2) + (triplet[2] === 'x' ? special : special.toUpperCase()) : triplet;
+  }
+  return text;
+}
 function symbol(f) {
   if (f.type === 'dir') return 'Folder';
   if (/\.(png|webp|jpe?g|svg|gif|ico|avif|bmp|tiff)$/i.test(f.name)) return 'Image';
@@ -335,9 +357,17 @@ export function makeExplorer({
         'ex-sort',
         'data-order="' + key + '"',
       );
-    return `<div class="ex-columns"><input type="checkbox" aria-label="Select visible items" ${part('exAll')} ${rows.length ? '' : 'disabled'}>${col('name', 'Name')}${col('size', 'Size')}${col('mtime', 'Modified')}<span></span></div>`;
+    const details = rows.some(hasAttributes) ? col('mode', 'Permissions') + col('owner', 'Owner & group') : '';
+    return `<div class="ex-columns"><input type="checkbox" aria-label="Select visible items" ${part('exAll')} ${rows.length ? '' : 'disabled'}>${col('name', 'Name')}${col('size', 'Size')}${col('mtime', 'Modified')}${details}<span></span></div>`;
+  }
+  function attributes(f) {
+    const symbol = permissions(f);
+    const octal = f.mode == null ? '' : bits(f).toString(8).padStart(4, '0');
+    const label = `Permissions ${symbol} ${octal} · Owner ${f.owner ?? ''} (UID ${f.uid ?? 'unknown'}) · Group ${f.group ?? ''} (GID ${f.gid ?? 'unknown'})`;
+    return `<samp class="ex-access" title="${esc(label)}" aria-label="${esc(label)}"><code>${symbol} <b>${octal}</b></code><bdi>${esc(owners(f))}</bdi></samp>`;
   }
   function items(v, rows, cwd, tiles) {
+    const details = rows.some(hasAttributes);
     return (
       rows
         .map(({ f, k }) => {
@@ -350,7 +380,7 @@ export function makeExplorer({
           const selected = v.selected.has(k);
           return `<div class="filerow ${selected ? 'picked' : ''}" ${key} draggable="${movable && !readOnly()}" ${dir ? attr(join(cwd, f.name)) : ''}>
         <input type="checkbox" data-pick="${k}" aria-label="Select ${esc(f.name)}" ${selected ? 'checked' : ''} ${movable ? '' : 'disabled'}>
-        ${button('open', i(image, tiles ? 40 : 19) + '<span>' + esc(f.name) + '</span><small>' + meta + '</small><time>' + (f.mtime ? new Date(f.mtime * 1000).toLocaleDateString() : '') + '</time>', 'fileline ex-' + image, key + ' title="' + esc(f.name) + '"' + (movable ? '' : ' disabled'))}
+        ${button('open', i(image, tiles ? 40 : 19) + '<span>' + esc(f.name) + '</span><small>' + meta + '</small><time>' + (f.mtime ? new Date(f.mtime * 1000).toLocaleDateString() : '') + '</time>' + (details ? attributes(f) : ''), 'fileline ex-' + image, key + ' title="' + esc(f.name) + '"' + (movable ? '' : ' disabled'))}
         <div class="fileactions">${regular ? icon('get', 'Download', 'Download ' + f.name, key) + icon('transfer', 'FolderInput', 'Copy ' + f.name + ' to another machine', key) + (readOnly() ? '' : icon('copy', 'Copy', 'Copy ' + f.name, key)) : ''}
         ${movable && !readOnly() ? button('move', i('MoveRight', 16), 'ib', key + ' title="Rename or move" aria-label="Rename or move ' + esc(f.name) + '"') : ''}
         ${canDelete(f) ? button('delete', i('Trash2', 16) + '<b>Delete</b>', 'ib ex-delete', key + ' title="Delete ' + esc(f.name) + '" aria-label="Delete ' + esc(f.name) + '"') : ''}</div>
