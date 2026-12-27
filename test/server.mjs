@@ -575,6 +575,50 @@ test('constrained Proxmox gateway', async (t) => {
       } finally {
         rootMfa = false;
       }
+
+      await caseTest.test('personal host sign-in waits for MFA and requires a verified shared connection', async () => {
+        const managed = await launch({
+          SFTP_TARGETS_FILE: file,
+          ATLAS_ACCESS_POLICY: join(tmp, 'sign-in-access.json'),
+        });
+        const node = { node: 'pve' };
+        const body = { ...node, enabled: true };
+        assert.equal((await managed('host-sign-in', { body })).status, 401);
+        const limited = await managed('login', { body: credentials });
+        assert.equal((await managed('host-sign-in', { cookie: limited.cookie, body })).status, 403);
+        const first = await managed('login', { body: root });
+        const { cookie } = first;
+        const config = (await managed('config', { cookie })).data;
+        assert.equal(config.hostSignInEnabled, true);
+        assert.deepEqual(config.automaticNodes, []);
+        assert.equal((await managed('host-sign-in', { cookie, body })).status, 403);
+        assert.deepEqual(events, []);
+        assert.equal((await managed('host-session', { cookie, body: { ...node, password: root.password } })).status, 200);
+        assert.deepEqual((await managed('host-sign-in', { cookie, body })).data, { automaticNodes: ['pve'] });
+        const close = async cookie => {
+          const closed = once(connected, 'close', { signal: AbortSignal.timeout(2500) });
+          assert.equal((await managed('logout', { cookie, body: {} })).status, 200);
+          await closed;
+        };
+        await close(cookie);
+        events.length = 0;
+        rootMfa = true;
+        try {
+          const pending = await managed('login', { body: root });
+          assert.deepEqual(pending.data, { tfa: true });
+          assert.equal((await managed('host-sign-in', { cookie: pending.cookie, body })).status, 401);
+          assert.deepEqual(events, []);
+          const next = await managed('login', { cookie: pending.cookie, body: { ...root, otp: '123456' } });
+          assert.equal(next.status, 200);
+          assert.deepEqual((await managed('host-session', { cookie: next.cookie, body: node })).data, { connected: true });
+          assert.equal((await managed('sftp/connect', { cookie: next.cookie, body: target })).status, 200);
+          assert.deepEqual(events, [['node', 'root', 'password']]);
+          assert.deepEqual((await managed('config', { cookie: next.cookie })).data.automaticNodes, ['pve']);
+          await close(next.cookie);
+        } finally {
+          rootMfa = false;
+        }
+      });
     },
   );
 

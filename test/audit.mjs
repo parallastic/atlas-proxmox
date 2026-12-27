@@ -25,6 +25,17 @@ test('machine power audit records all supported commands without accepting arbit
   assert.ok(entries.every(e => e.event === 'machine.power' && e.node === 'lab' && e.target === '205'));
 });
 
+test('node sign-in audit records only the account, node and approved action', () => {
+  const { audit, begin, entries } = setup();
+  for (const enabled of [true, false, 'secret-value']) {
+    const req = begin('host-sign-in', { node: 'lab', enabled, password: 'secret-password' });
+    audit.finish(req, typeof enabled === 'boolean' ? 200 : 400);
+  }
+  assert.deepEqual(entries.map(e => e.action), ['enable', 'disable', undefined]);
+  assert.ok(entries.every(e => e.event === 'policy.sign-in' && e.node === 'lab' && e.actor === 'operator@pam'));
+  assert.doesNotMatch(JSON.stringify(entries), /secret/);
+});
+
 test('sign-ins distinguish attempted, challenged, verified and throttled identities', () => {
   const { audit, begin, entries } = setup();
   const body = { username: 'owner@pam', password: 'secret-password', otp: 'secret-otp' };

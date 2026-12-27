@@ -1,5 +1,6 @@
 import { createLive } from './live.mjs';
 import { createAuthority, isRoot, isOwner } from './authority.mjs';
+import { createHostSignIn } from './host-sign-in.mjs';
 // The server chooses a pinned endpoint. Guest and node sessions use the SFTP
 // subsystem. A node can also run a fixed SFTP server inside an allowed LXC.
 import { createFileAccess } from './file-access.mjs';
@@ -263,13 +264,18 @@ export function createFiles({
     (!hostTarget || hostTarget.host.toLowerCase() !== new URL(base).hostname.replace(/^\[|\]$/g, '').toLowerCase())
   )
     throw Error('FILE_SESSION_NODE must be a pinned node on the Proxmox API host.');
-  // Each completed Atlas login owns a transport. Only a file channel is
+  const signIns = createHostSignIn({ env, base, targets, check });
+  function automaticNodes(session) {
+    if (!isActive(session) || !hostAllowed(session)) return [];
+    return [...(hostTarget ? [node] : []), ...signIns.nodes(session.username)];
+  }
+  // Each completed Atlas login owns a transport per connected host. Only a file channel is
   // replaced when changing folders, opening a different machine or going idle.
   const hosts = new Map();
   const shells = new Set();
   const hostFor = (session, name) => hosts.get(session)?.get(name);
   const sharedTarget = (target, session) =>
-    !!target.node && ((!!hostTarget && target.node === node) || !!hostFor(session, target.node));
+    !!target.node && (!!hostFor(session, target.node) || automaticNodes(session).includes(target.node));
   const reconnect = 'Host file access ended. Reconnect to the node in Host access.';
   // Codes are explicitly public. Never forward library or remote SSH errors.
   const connectionError = (publicCode, message, status = 409) =>
@@ -364,10 +370,58 @@ export function createFiles({
     }).finally(() => secret.fill(0));
   }
 
-  // Only a completed, TLS-validated, approved PAM login can bootstrap this
-  // connection. Never forward these credentials to an LXC, VM or other node.
-  function signIn(session, password) {
-    return connectNode(session, password, hostTarget);
+  const failures = new WeakMap();
+  // Only the configured API host and this PAM user's individually approved
+  // node identities can participate. Inventory can veto, never add, a target.
+  async function signIn(session, password) {
+    if (!password || typeof password !== 'string' || password.startsWith('PVE:')) return false;
+    const names = automaticNodes(session);
+    if (!names.length) return false;
+    const inventory = names.some(name => name !== node)
+      ? Promise.resolve().then(() => pve('/cluster/resources', session)).catch(() => null)
+      : null;
+    // Reserve each pending transport before any await. Opening Files or
+    // Updates immediately after login joins the existing connection attempt.
+    const pending = names.map(name =>
+      connectNode(session, password, targets.get('node:' + name), name === node ? null : inventory));
+    password = undefined;
+    return (await Promise.all(pending)).some(Boolean);
+  }
+
+  async function hostSignIn(session, body) {
+    check(isActive(session) && hostAllowed(session) && signIns.enabled, 403,
+      'Personal node sign-in is unavailable for this account or installation.');
+    check(fields(body, ['node', 'enabled']) && typeof body.node === 'string' && typeof body.enabled === 'boolean');
+    const target = targets.get('node:' + body.node);
+    check(target && target.node === body.node && !target.container, 403, 'Set up this host first.');
+    check(body.node !== node, 403, 'Use the host setup guide to change automatic sign-in for the API host.');
+    if (body.enabled) {
+      // Require proof on this user's shared node session. A file-only login,
+      // even as another user on the same host, never grants this permission.
+      const connected = await hostSession(session, { node: body.node });
+      const record = hostFor(session, body.node);
+      check(connected.connected && record?.username === session.username.slice(0, -4), 403,
+        'Connect to this node with your own PAM account first.');
+    }
+    check(isActive(session) && hostAllowed(session), 403, 'Host access changed. Sign in again.');
+    signIns.set(session.username, body.node, body.enabled);
+    failures.get(session)?.delete(body.node);
+    return { automaticNodes: automaticNodes(session) };
+  }
+
+  function onlineNode(list, name) {
+    check(Array.isArray(list), 502, 'Proxmox did not return a node inventory. Refresh and try again.');
+    const nodes = list.filter(n => n?.type === 'node' && n.node === name);
+    check(nodes.length === 1, 409, 'Proxmox could not identify this node. Refresh Overview and check node access.');
+    check(nodes[0].status === 'online', 409, 'This node is offline. Reconnect when it is online.');
+  }
+  function hostAttempt(session, name) {
+    const key = session.username + ':node:' + name;
+    prune();
+    const limit = attempts.get(key) || { count: 0, until: Date.now() + 60000 };
+    check(++limit.count <= 6, 429, 'Too many attempts. Wait a minute.');
+    attempts.set(key, limit);
+    return limit;
   }
   async function hostSession(session, body) {
     check(isActive(session) && hostAllowed(session), 403, 'Host access is disabled for this account.');
@@ -382,23 +436,18 @@ export function createFiles({
       permitted(session, '/nodes/' + body.node, 'Sys.Console'),
     ]);
     check(isActive(session), 401, 'Session expired. Sign in again.');
-    check(Array.isArray(list), 502, 'Proxmox did not return a node inventory. Refresh and try again.');
-    const nodes = list.filter(n => n?.type === 'node' && n.node === body.node);
-    check(nodes.length === 1, 409, 'Proxmox could not identify this node. Refresh Overview and check node access.');
-    check(nodes[0].status === 'online', 409, 'This node is offline. Reconnect when it is online.');
+    onlineNode(list, body.node);
     check(allowed, 403, 'Proxmox requires Sys.Console on this node. Check the node permissions.');
     if (body.password === undefined) {
       const record = hostFor(session, body.node);
       const ready = await record?.ready;
       check(isActive(session), 401, 'Session expired. Sign in again.');
-      return { connected: !!ready && record === hostFor(session, body.node) };
+      const connected = !!ready && record === hostFor(session, body.node);
+      const failure = !connected && failures.get(session)?.get(body.node);
+      return failure ? { connected, failure } : { connected };
     }
     check(typeof body.password === 'string' && body.password.length > 0 && body.password.length <= 4096);
-    const limitKey = session.username + ':node:' + body.node;
-    prune();
-    const limit = attempts.get(limitKey) || { count: 0, until: Date.now() + 60000 };
-    check(++limit.count <= 6, 429, 'Too many attempts. Wait a minute.');
-    attempts.set(limitKey, limit);
+    const limit = hostAttempt(session, body.node);
     const pending = connectNode(session, body.password, target);
     const record = hostFor(session, body.node);
     body.password = '';
@@ -410,7 +459,7 @@ export function createFiles({
     limit.count--;
     return { connected: true };
   }
-  async function connectNode(session, password, hostTarget) {
+  async function connectNode(session, password, hostTarget, inventory = null) {
     const node = hostTarget?.node;
     if (
       !hostTarget ||
@@ -433,22 +482,28 @@ export function createFiles({
     hosts.get(session).set(node, record);
     record.ready = (async () => {
       try {
-        if (
-          (await permitted(session, '/nodes/' + node, 'Sys.Console')) &&
-          isActive(session) &&
-          hostFor(session, record.node) === record
-        ) {
-          const username = session.username.slice(0, -4);
-          await authenticate(client, hostTarget, username, secret, true);
-          if (isActive(session) && hostFor(session, record.node) === record) {
-            record.username = username;
-            return true;
-          }
+        if (inventory) onlineNode(await inventory, node);
+        check(await permitted(session, '/nodes/' + node, 'Sys.Console'), 403,
+          'Proxmox requires Sys.Console on this node.');
+        check(isActive(session) && hostAllowed(session) && hostFor(session, node) === record, 403);
+        if (inventory) check(signIns.nodes(session.username).includes(node), 403, 'Node sign-in changed.');
+        const limit = inventory && hostAttempt(session, node);
+        const username = session.username.slice(0, -4);
+        await authenticate(client, hostTarget, username, secret, true);
+        if (limit) limit.count--;
+        if (isActive(session) && hostFor(session, node) === record) {
+          failures.get(session)?.delete(node);
+          record.username = username;
+          return true;
         }
       } catch (error) {
         // The rest of Atlas must remain available if the node cannot open files.
-        // Only our local, public errors may be shown by a manual connect.
+        // Never surface raw SSH errors or connection parameters.
         if (error instanceof Problem) record.failure = error.message;
+        if (inventory && isActive(session) && !hostFor(session, node)?.username) {
+          if (!failures.has(session)) failures.set(session, new Map());
+          failures.get(session).set(node, record.failure || 'Automatic sign-in failed. Check this node’s host access.');
+        }
       } finally {
         secret.fill(0);
       }
@@ -1067,7 +1122,7 @@ export function createFiles({
     );
     const connecting = action === 'connect';
     const shared =
-      sharedTarget(target, session) && (!connecting || body.password === undefined || target.node === node);
+      sharedTarget(target, session) && (!connecting || body.password === undefined || automaticNodes(session).includes(target.node));
     const record = shared ? hostFor(session, target.node) : null;
     let link = links.get(session);
     check(!link?.busy, 409, 'Another file operation is in progress.');
@@ -1580,7 +1635,7 @@ export function createFiles({
     check(
       typeof node === 'string' &&
         targets.has('node:' + node) &&
-        (hostFor(session, node) || node === env.FILE_SESSION_NODE),
+        (hostFor(session, node) || automaticNodes(session).includes(node)),
       403,
       'This host is not configured for package checks.',
     );
@@ -1679,7 +1734,7 @@ export function createFiles({
     check(
       typeof node === 'string' &&
         targets.has('node:' + node) &&
-        (hostFor(session, node) || node === env.FILE_SESSION_NODE),
+        (hostFor(session, node) || automaticNodes(session).includes(node)),
       403,
       'This host is not configured for disk scans.',
     );
@@ -1748,6 +1803,9 @@ export function createFiles({
     extraShell,
     prune,
     signIn,
+    automaticNodes,
+    hostSignIn,
+    get hostSignInEnabled() { return signIns.enabled; },
     storageFacts,
     hostSession,
     configuredNodes: [...targets.values()].filter((t) => t.node && !t.container).map((t) => t.node),
@@ -1809,7 +1867,7 @@ export function createFiles({
     hasDirectTarget: (id) => targets.has(Number(id)),
     policyEnabled: policy.enabled,
     access: policy.handle,
-    sessionEnabled: !!hostTarget,
+    sessionEnabled: !!hostTarget || signIns.enabled,
     enabled: targets.size > 0,
   };
 }

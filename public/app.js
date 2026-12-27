@@ -8,7 +8,7 @@ import { createReleaseNotice } from './release.js';
 import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo, atlasContainer, featureCommand, featureShortcut, copyToConsole } from './access.js';
 import { showDiskGrowth } from './disk-growth.js';
 import { recoveryRestriction, showRecovery } from './recovery.js';
-import { showOperations, showMetric, showCapacity, connectHost, showNodeSetup } from './operations.js';
+import { showOperations, showMetric, showCapacity, connectHost, showNodeSetup, showHostSignIn } from './operations.js';
 import { showHostAccess } from './host-access.js';
 import { showFilePermissions } from './file-permissions.js';
 import { createPanels } from './panels.js';
@@ -2179,6 +2179,8 @@ function settings() {
     <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
     <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
     ${user === 'root@pam' && config.hostPolicyEnabled ? `<div class="setting">Host access${btn('hostAccess', 'Manage accounts', 'thin')}</div>` : access}
+    ${canHost() && config.hostSignInEnabled && (config.configuredNodes?.length || config.automaticNodes?.length)
+      ? `<div class="setting">Node sign-in${btn('hostSignIn', 'Manage', 'thin')}</div>` : ''}
     ${fileNodes.length ? `<form class="setting" id="fileSetup">
       <label for="fileSetupNode">File access</label>
       <div class="select"><select id="fileSetupNode" aria-label="File access node">
@@ -3229,6 +3231,8 @@ document.addEventListener('click', async (e) => {
       break;
     case 'hostSession':
       return connectHost(d.node, helpers);
+    case 'hostSignIn':
+      return showHostSignIn(helpers);
     case 'showPages':
       hiddenPages.clear();
       save(sidebarKey(), []);

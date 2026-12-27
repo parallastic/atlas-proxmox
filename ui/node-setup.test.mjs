@@ -5,7 +5,7 @@ import { JSDOM } from 'jsdom';
 import { icon } from '../public/icons.js';
 import { copyToConsole } from '../public/access.js';
 import { dismissContext, installContext } from '../public/context.js';
-import { connectHost, showNodeSetup, showOperations } from '../public/operations.js';
+import { connectHost, showHostSignIn, showNodeSetup, showOperations } from '../public/operations.js';
 
 const { window } = new JSDOM('<main></main><dialog id="overlay"></dialog>');
 const { document } = window;
@@ -195,6 +195,140 @@ test('a late connection check cannot overwrite a setup guide', async () => {
   await waiting;
   assert.match(overlay.textContent, /Manage file access · beta/);
   assert.doesNotMatch(overlay.textContent, /Connected as/);
+});
+
+function personalSignIn(overrides = {}) {
+  const config = {
+    ...helpers.config(), configuredNodes: ['alpha', 'beta'], hostSignInEnabled: true,
+    automaticNodes: ['alpha'], primarySignInNode: 'alpha', ...overrides,
+  };
+  return {
+    ...helpers,
+    config: () => config,
+    hostConnected: node => calls.push(['connected', node]),
+    request: async (path, body) => {
+      calls.push([path, body]);
+      if (path === '/api/host-session') return { connected: body.password === 'correct' };
+      assert.equal(path, '/api/host-sign-in');
+      return { automaticNodes: body.enabled ? ['alpha', 'beta'] : ['alpha'] };
+    },
+  };
+}
+
+function submitPassword(password) {
+  $('.op-host [type=password]').value = password;
+  return $('.op-host form').onsubmit({ preventDefault() {} });
+}
+
+test('a PAM operator can use a manual session first and opt in or out from the connected host', async () => {
+  owner = false;
+  const h = personalSignIn();
+  await connectHost('beta', h);
+  assert.equal($('[name=automatic]').checked, false);
+  assert.match(overlay.textContent, /same PAM username and password/);
+  assert.match(overlay.textContent, /verifies each SSH host key/);
+  assert.match(overlay.textContent, /never saves your password/);
+  await submitPassword('correct');
+  assert.deepEqual(calls.map(([route]) => route), ['/api/host-session', '/api/host-session', 'connected']);
+  assert.match(overlay.textContent, /Connected as operator on beta/);
+  await $('[data-toggle-sign-in]').onclick();
+  assert.deepEqual(calls.at(-1), ['/api/host-sign-in', { node: 'beta', enabled: true }]);
+  assert.match(overlay.textContent, /Automatic sign-in is on/);
+  await $('[data-toggle-sign-in]').onclick();
+  assert.deepEqual(calls.at(-1), ['/api/host-sign-in', { node: 'beta', enabled: false }]);
+  assert.deepEqual(h.config().automaticNodes, ['alpha']);
+  assert.equal($('[data-manage-files]'), null);
+});
+
+test('the host form enrolls only after connection and waits for approval before resuming work', async () => {
+  const h = personalSignIn();
+  let resumed = false;
+  await connectHost('beta', h, () => {
+    assert.deepEqual(h.config().automaticNodes, ['alpha', 'beta']);
+    resumed = true;
+  });
+  $('[name=automatic]').click();
+  await submitPassword('wrong');
+  assert.equal(resumed, false);
+  assert.equal(calls.length, 2);
+  assert.equal($('[name=automatic]').disabled, false);
+  const pending = submitPassword('correct');
+  assert.equal($('.op-host [type=password]').value, '');
+  assert.equal($('[name=automatic]').disabled, true);
+  await pending;
+  assert.deepEqual(calls.slice(-2), [['connected', 'beta'], ['/api/host-sign-in', { node: 'beta', enabled: true }]]);
+  assert.equal(resumed, true);
+  assert.equal(overlay.open, false);
+});
+
+test('a failed automatic attempt offers manual sign-in and keeps remote text inert', async () => {
+  const h = personalSignIn({ automaticNodes: ['alpha', 'beta'] });
+  const request = h.request;
+  h.request = async (path, body) => !body.password
+    ? { connected: false, failure: '<em>Check the password.</em>' } : request(path, body);
+  await connectHost('beta', h);
+  assert.match(overlay.textContent, /Check the password.*connect manually/);
+  assert.equal(overlay.querySelector('em, [name=automatic]'), null);
+  await submitPassword('correct');
+  assert.match(overlay.textContent, /Connected as root on beta/);
+  assert.equal(calls.length, 2);
+});
+
+test('an offline saved node can be removed without connecting while the primary stays managed by setup', async () => {
+  const h = personalSignIn({ automaticNodes: ['alpha', 'beta'] });
+  h.nodes = () => [nodes[0]];
+  showHostSignIn(h);
+  assert.equal($('.op-sign-ins [data-node=alpha] button'), null);
+  const disable = $('.op-sign-ins [data-node=beta] [data-disable-sign-in]');
+  await $('.op-sign-ins').onclick({ target: disable });
+  assert.deepEqual(calls, [['/api/host-sign-in', { node: 'beta', enabled: false }]]);
+  assert.match($('.op-sign-ins [data-node=beta]').textContent, /Manual/);
+  await connectHost('alpha', h);
+  assert.equal($('[name=automatic]'), null);
+  await submitPassword('correct');
+  assert.equal($('[data-toggle-sign-in]'), null);
+  assert.match(overlay.textContent, /managed by setup/);
+});
+
+test('a preference error allows the requested work to continue with the current connection', async () => {
+  const h = personalSignIn(), request = h.request;
+  h.request = (path, body) => {
+    if (path === '/api/host-sign-in') throw Error('Permission denied.');
+    return request(path, body);
+  };
+  let resumed = false;
+  await connectHost('beta', h, () => { resumed = true; });
+  $('[name=automatic]').click();
+  await submitPassword('correct');
+  assert.match($('.op-host [role=alert]').textContent, /Permission denied/);
+  assert.equal(resumed, false);
+  $('[data-continue]').click();
+  assert.equal(resumed, true);
+  assert.deepEqual(h.config().automaticNodes, ['alpha']);
+});
+
+test('leaving the prompt before host verification prevents enrollment and stale callbacks', async () => {
+  const h = personalSignIn();
+  await connectHost('beta', h, () => assert.fail('stale callback'));
+  $('[name=automatic]').click();
+  const pending = submitPassword('correct');
+  showHostSignIn(h);
+  await pending;
+  assert.ok($('.op-sign-ins'));
+  assert.equal(calls.some(([route]) => route === '/api/host-sign-in'), false);
+});
+
+test('manual connections remain available when the sign-in preference is unsupported', async () => {
+  const h = personalSignIn({ hostSignInEnabled: false });
+  showHostSignIn(h);
+  assert.equal(overlay.open, false);
+  await connectHost('beta', h);
+  assert.equal($('[name=automatic], [data-action=hostSignIn]'), null);
+  assert.match(overlay.textContent, /Automatic sign-in is unavailable/);
+  await submitPassword('correct');
+  assert.match(overlay.textContent, /Connected as root on beta/);
+  assert.equal($('[data-toggle-sign-in]'), null);
+  assert.equal(calls.some(([route]) => route === '/api/host-sign-in'), false);
 });
 
 test('the guide keeps the selected LXC in view and reserves read-only Atlas access for owners', async () => {

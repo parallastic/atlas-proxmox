@@ -480,6 +480,11 @@ export function createAtlas(env = process.env) {
           : [...new Set([...config.protectedIds, ...authority.serviceIds])],
         independentShellEnabled: config.independentShellEnabled && isOwner(viewer),
         hostAccess: canUseHost(viewer),
+        ...(canUseHost(viewer) ? {
+          hostSignInEnabled: files.hostSignInEnabled,
+          primarySignInNode: env.FILE_SESSION_NODE || '',
+          automaticNodes: files.automaticNodes(viewer),
+        } : {}),
         atlasOwner: isOwner(viewer),
         ...(isOwner(viewer) ? {
           atlasServiceIds: authority.serviceIds,
@@ -588,7 +593,7 @@ export function createAtlas(env = process.env) {
         }
       }
       if (files.sessionEnabled && auth.username === username && canUseHost(verified) && data.password) {
-        // A verified file connection can finish in parallel with the dashboard.
+        // Approved host connections finish independently of the dashboard.
         // No password is stored on the Atlas session.
         void files.signIn(verified, data.password).catch(() => {});
       }
@@ -637,6 +642,7 @@ export function createAtlas(env = process.env) {
       }
       if (route === 'POST /api/operations') return await operations(session, await jsonBody(req));
       if (route === 'POST /api/host-session') return await files.hostSession(session, await jsonBody(req));
+      if (route === 'POST /api/host-sign-in') return await files.hostSignIn(session, await jsonBody(req));
       if (path.startsWith('/api/upload/')) return await transfers.handle(req, session, path, query);
       if (method === 'POST' && path.startsWith('/api/library/'))
         return await media(session, path, await jsonBody(req));

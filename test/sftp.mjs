@@ -1293,9 +1293,11 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         remoteCommands = [];
       let secondAuth = 0,
         connection,
+        secondaryPassword = 'secondary-only',
         online = true,
         allowed = true;
       const otherServer = new Server({ hostKeys: [pair.private] }, (client) => {
+        client.setNoDelay(true);
         clients.add(client);
         client.on('error', () => {});
         client.once('close', () => clients.delete(client));
@@ -1303,8 +1305,8 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
           secondAuth++;
           if (
             context.method === 'password' &&
-            context.username === 'root' &&
-            context.password === 'secondary-only'
+            ['root', 'tester'].includes(context.username) &&
+            context.password === secondaryPassword
           ) {
             connection = client;
             context.accept();
@@ -1333,17 +1335,18 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         otherServer.close();
       });
       const map = join(tmp, 'two-nodes.json');
-      const make = (hostKey = fingerprint) => {
+      const make = (hostKey = fingerprint, settings = {}) => {
         writeFileSync(
           map,
           JSON.stringify({
+            101: target,
             'node:pve': { ...target, containers: [101] },
             'node:other': { ...target, port: otherServer.address().port, hostKey, containers: [103] },
           }),
         );
         return createFiles({
           ...autoOptions,
-          env: { ...autoOptions.env, SFTP_TARGETS_FILE: map },
+          env: { ...autoOptions.env, SFTP_TARGETS_FILE: map, ...settings },
           async pve(url) {
             if (url === '/cluster/resources')
               return [
@@ -1450,6 +1453,162 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         user.expired = true;
         app.prune();
       }
+
+      secondaryPassword = 'sample';
+      const optIn = { ...secondary, enabled: true };
+      const tester = { username: 'tester@pam', hostAccess: true, sudoEnabled: true };
+      const enroll = async (name, options = {}, user = root) => {
+        const env = { ATLAS_ACCESS_POLICY: join(tmp, name), ATLAS_SUDO_USERS: tester.username, ...options };
+        const api = make(fingerprint, env);
+        const account = { ...user };
+        try {
+          await api.hostSession(account, { ...secondary, password: 'sample' });
+          await api.hostSignIn(account, optIn);
+          return env;
+        } finally {
+          account.expired = true;
+          api.prune();
+        }
+      };
+      await t.test('saving a host requires a live connection and current node permission', async () => {
+        const api = make(fingerprint, { ATLAS_ACCESS_POLICY: join(tmp, 'consent') });
+        const account = { ...root };
+        const before = secondAuth;
+        try {
+          assert.deepEqual(api.automaticNodes(account), ['pve']);
+          await assert.rejects(api.hostSignIn(account, optIn), { status: 403 });
+          await assert.rejects(api.hostSignIn(operator, optIn), { status: 403 });
+          await assert.rejects(api.hostSignIn(account, { ...optIn, host: 'elsewhere' }), { status: 400 });
+          await assert.rejects(api.hostSignIn(account, { ...optIn, node: 'lxc:103' }), { status: 403 });
+          assert.equal(secondAuth, before);
+          await send(api, 'connect', { ...extra, username: 'root', password: 'sample' }, account);
+          await assert.rejects(api.hostSignIn(account, optIn), { status: 403 }, 'a file pane is not a host login');
+          await api.hostSession(account, { ...secondary, password: 'sample' });
+          await assert.rejects(api.hostSignIn({ ...root }, optIn), { status: 403 });
+          allowed = false;
+          await assert.rejects(api.hostSignIn(account, optIn), { status: 403 });
+          allowed = true;
+          assert.deepEqual(api.automaticNodes(account), ['pve']);
+          const saved = await api.hostSignIn(account, optIn);
+          assert.deepEqual(saved.automaticNodes, ['pve', 'other']);
+          assert.equal(secondAuth, before + 2);
+        } finally {
+          allowed = true;
+          account.expired = true;
+          api.prune();
+        }
+      });
+      await t.test('a fresh PAM login shares each opted-in host across tools for this user only', async () => {
+        const env = await enroll('two-hosts');
+        const api = make(fingerprint, env);
+        const account = { ...root }, named = { ...tester };
+        const before = secondAuth;
+        try {
+          assert.deepEqual(api.automaticNodes(named), ['pve']);
+          assert.equal(await api.signIn(named, 'sample'), true);
+          assert.equal(await api.signIn(account, 'PVE:root@pam:ticket'), false);
+          assert.equal(await api.signIn({ ...account, expired: true }, 'sample'), false);
+          assert.equal(secondAuth, before);
+          const first = auth;
+          assert.deepEqual(api.automaticNodes(account), ['pve', 'other']);
+          // The first file pane can open before all the SSH handshakes finish.
+          const [signedIn] = await Promise.all([
+            api.signIn(account, 'sample'),
+            send(api, 'connect', extra, account),
+          ]);
+          assert.equal(signedIn, true);
+          assert.equal((await api.hostSession(account, { node: 'pve' })).connected, true);
+          assert.equal((await api.hostSession(account, secondary)).connected, true);
+          assert.equal((await api.hostSession(named, secondary)).connected, false);
+          const file = await send(api, 'read', { ...extra, path }, account);
+          assert.equal(Buffer.from(file.data, 'base64').toString(), 'second');
+          assert.equal((await api.runningServices(account, 'other', 103)).services[0].name, 'second.service');
+          guestAllowed = false;
+          assert.match((await api.runningServices(account, 'other', 103)).reason, /VM\.Console/);
+          assert.equal(auth, first + 1);
+          assert.equal(secondAuth, before + 1);
+          const logout = once(connection, 'close');
+          account.expired = true;
+          api.prune();
+          await logout;
+          await assert.rejects(send(api, 'read', { ...extra, path }, account), { status: 401 });
+          assert.equal((await api.hostSession(named, { node: 'pve' })).connected, true);
+        } finally {
+          guestAllowed = true;
+          named.expired = account.expired = true;
+          api.prune();
+        }
+      });
+      await t.test('a named account can opt in without a default host and retains its service restrictions', async () => {
+        const env = await enroll('named-host', { FILE_SESSION_NODE: '', ATLAS_SERVICE_IDS: '103' }, tester);
+        const api = make(fingerprint, env);
+        const named = { ...tester };
+        const before = secondAuth, first = auth, commands = remoteCommands.length;
+        try {
+          assert.deepEqual(api.automaticNodes(root), []);
+          assert.equal(await api.signIn({ ...named, hostAccess: false }, 'sample'), false);
+          assert.equal(secondAuth, before);
+          assert.deepEqual(api.automaticNodes(named), ['other']);
+          assert.equal(await api.signIn(named, 'sample'), true);
+          assert.equal((await api.hostSession(named, secondary)).connected, true);
+          assert.match((await api.runningServices(named, 'other', 103)).reason, /Owner access/);
+          assert.equal(remoteCommands.length, commands);
+          assert.equal(auth, first, 'no login to a guest or unselected primary');
+          assert.equal(secondAuth, before + 1);
+        } finally {
+          named.expired = true;
+          api.prune();
+        }
+      });
+      await t.test('a changed pin, missing ACL or offline node never receives the PAM password', async () => {
+        const env = await enroll('guarded-host');
+        const before = secondAuth;
+        for (const reason of ['pin', 'permission', 'offline']) {
+          const api = make(reason === 'pin' ? hostKey : fingerprint, env);
+          const account = { ...root };
+          try {
+            allowed = reason !== 'permission';
+            online = reason !== 'offline';
+            if (reason === 'pin') assert.deepEqual(api.automaticNodes(account), ['pve']);
+            assert.equal(await api.signIn(account, 'sample'), true, reason);
+            assert.equal((await api.hostSession(account, { node: 'pve' })).connected, true);
+            assert.equal(secondAuth, before, reason);
+          } finally {
+            online = allowed = true;
+            account.expired = true;
+            api.prune();
+          }
+        }
+      });
+      await t.test('one rejected password leaves the primary usable and allows manual recovery and removal', async () => {
+        const env = await enroll('recover-host');
+        const api = make(fingerprint, env);
+        const account = { ...root };
+        const before = secondAuth;
+        try {
+          secondaryPassword = 'secondary-only';
+          assert.equal(await api.signIn(account, 'sample'), true);
+          assert.equal((await api.hostSession(account, { node: 'pve' })).connected, true);
+          const failed = await api.hostSession(account, secondary);
+          assert.equal(failed.connected, false);
+          assert.match(failed.failure, /\S/);
+          assert.doesNotMatch(failed.failure, /sample|secondary-only/);
+          assert.equal(secondAuth, before + 1);
+          await api.hostSession(account, { ...secondary, password: secondaryPassword });
+          assert.deepEqual(await api.hostSession(account, secondary), { connected: true });
+          online = false;
+          const removed = await api.hostSignIn(account, { ...secondary, enabled: false });
+          assert.deepEqual(removed.automaticNodes, ['pve']);
+          online = true;
+          assert.deepEqual(make(fingerprint, env).automaticNodes(account), ['pve']);
+          assert.equal(secondAuth, before + 2);
+        } finally {
+          online = true;
+          secondaryPassword = 'sample';
+          account.expired = true;
+          api.prune();
+        }
+      });
     },
   );
   await t.test('logout while permissions are being checked cancels host authentication', async () => {

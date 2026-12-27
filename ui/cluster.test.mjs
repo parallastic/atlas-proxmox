@@ -55,6 +55,7 @@ globalThis.fetch = async (path, options = {}) => {
       atlas: true, nativeUrl: 'https://internal.invalid:8006', protectedIds: [], hostAccess: true, consoleEnabled: true,
       machineCreateEnabled: controls, powerEnabled: controls, nodeRestartEnabled: controls,
       persistWorkspace: false, configuredNodes: nodes.map(n => n.node),
+      hostSignInEnabled: true, automaticNodes: ['zeta'], primarySignInNode: 'zeta',
     });
     case '/api/idle':
     case '/api/activity': return json({ minutes: 0 });
@@ -413,6 +414,18 @@ test('Preferences opens file access setup for the selected node without changing
   await click('#fileSetup button[type=submit]');
   assert.match($('#modalTitle').textContent, /Manage file access · alpha/);
   assert.equal($('.op-command code').textContent, 'bash setup.sh --host-access');
+  await click('#overlay [data-action=close]');
+  expectScope('*');
+});
+
+test('Preferences distinguishes automatic and manual node sign-in without changing scope', async () => {
+  await signIn(2);
+  await click('aside [data-action=settings]');
+  await click('#overlay [data-action=hostSignIn]');
+  assert.match($('.op-sign-ins [data-node=zeta]').textContent, /Automatic.*Managed by setup/);
+  assert.ok($('.op-sign-ins [data-node=alpha] [data-connect-sign-in]'));
+  await click('#overlay [data-action=settings]');
+  assert.equal($('#modalTitle').textContent, 'Preferences');
   await click('#overlay [data-action=close]');
   expectScope('*');
 });

@@ -366,7 +366,8 @@ def plan(primary, raw, before, source=()):
         print('Connect at sign-in uses the verified Atlas password once for SSH to this node.')
         print('It requires the same PAM password on this host. Atlas saves no password.')
     else:
-        print('Connect manually in Atlas. Only the pinned Proxmox API host can reuse your login.')
+        print('Connect once in Atlas. If your PAM username and password match,')
+        print('choose Connect at Atlas sign-in for this node when offered.')
     quick = False
     if wizard and available and eligible:
         print('\n  A  All listed containers and connect at sign-in')
@@ -572,7 +573,8 @@ def next_steps(cfg, node):
     if cfg.get('FILE_SESSION_NODE') == node:
         print(f'Atlas will try {node} automatically at sign-in. If SSH fails, use Cluster → {node} → Host access.')
     else:
-        print(f'Open Cluster → {node} → Host access. Connect once for this Atlas session.')
+        print(f'Open Cluster → {node} → Host access to connect.')
+        print('To reconnect at future logins, see Preferences → Node sign-in in Atlas 4.9.9 or later.')
     print('In File explorer, choose the container and Via host.')
 
 

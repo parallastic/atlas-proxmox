@@ -202,7 +202,7 @@ button.metric > div:first-child:after {
   margin-left: auto;
 }
 .op-cap input,
-.op-host input {
+.op-host input[type='password'] {
   width: 100%;
   padding: 10px;
   border: 1px solid var(--line);
@@ -403,7 +403,46 @@ button.metric > div:first-child:after {
 }
 .op-links [data-setup-node]:hover { background: var(--tint); }
 .op-links [data-action='hostSession']:disabled { cursor: not-allowed; }
-.op-host + [data-manage-files] { margin-top: 12px; }
+.op-host + .op-links { margin-top: 14px; }
+.op-host form { padding-top: 8px; }
+.op-host form p, .op-host .op-sign-in-option p { margin: 0; }
+.op-sign-ins .op-line {
+  padding: 12px 0;
+  border-block-start: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.op-sign-ins .op-line:last-of-type { border-block-end: 1px solid var(--rule); }
+.op-host .op-sign-in-option {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 12px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.op-host label.op-sign-in-option {
+  grid-template-columns: auto 1fr;
+  font-weight: 550;
+  cursor: pointer;
+}
+.op-host input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--orange);
+  margin: 2px 0;
+  cursor: pointer;
+}
+.op-sign-ins small, .op-sign-in-option small {
+  display: block;
+  color: var(--dim);
+  margin-top: 4px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+.op-host .op-sign-in-failure { color: var(--orange); }
+:is(.op-host, .op-sign-ins) [role='alert'] { color: var(--red); }
+:is(.op-host, .op-sign-ins) [role='alert']:empty { display: none; }
 #fileSetup { gap: 8px; }
 #fileSetup .select { min-width: 0; max-width: 100%; margin-left: auto; }
 #fileSetup select { max-width: 100%; }

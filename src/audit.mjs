@@ -6,6 +6,7 @@ const events = new Map([
   ['/api/login', 'auth.login'],
   ['/api/logout', 'auth.logout'],
   ['/api/host-session', 'auth.host'],
+  ['/api/host-sign-in', 'policy.sign-in'],
   ['/api/host-access', 'policy.host'],
   ['/api/file-access', 'policy.files'],
   ['/api/manage/create-user', 'user.create'],
@@ -58,6 +59,7 @@ function target(record, body) {
   )
     record.target = String(vmid);
   if (event === 'policy.files' && ['read', 'write', 'default'].includes(body.mode)) record.mode = body.mode;
+  if (event === 'policy.sign-in' && typeof body.enabled === 'boolean') record.action = body.enabled ? 'enable' : 'disable';
   if (event === 'machine.power' && isPowerAction(body.action)) record.action = body.action;
   if (event === 'machine.recovery') record.action = body.action;
 }

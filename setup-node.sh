@@ -28,8 +28,8 @@ exec 9<certs
 flock -n 9 || die 'Another host setup is in progress.'
 cat <<'INFO'
 Add one trusted Proxmox node in this cluster. Atlas will verify its SSH host
-identity before using a separate password you provide in Cluster → Host access.
-The primary sign-in stays separate. No password is saved in this map.
+identity before using the password you provide in Cluster → Host access.
+Your account can opt in to automatic connections. Atlas saves no password.
 The selected Linux account needs password SSH on port 22 from Atlas.
 
 In the additional node's trusted Proxmox shell, run this read-only command.
@@ -148,6 +148,7 @@ for n in {1..15}; do
   if ready "$node" "$fingerprint"; then
     applied=no
     printf 'Map updated. Sign in with your eligible PAM account and choose Cluster → %s → Host access to connect.\n' "$node"
+    printf 'Same PAM username and password here? Choose Connect at Atlas sign-in to reconnect on future logins.\n'
     exit 0
   fi
   sleep 1

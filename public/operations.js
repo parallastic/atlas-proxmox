@@ -225,7 +225,7 @@ export function showNodeSetup(node, h, vmid) {
       </li>
       <li><h3>Choose containers and sign-in for ${name}</h3>
         <p>${scope}</p>
-        <p><strong>Connect at sign-in</strong> reuses your password only for the primary API host with a pinned SSH fingerprint. Other nodes use manual sign-in. Atlas never saves passwords.</p>
+        <p><strong>Connect at sign-in</strong> in setup covers the primary API host with a pinned SSH fingerprint. On other nodes with the same PAM login, choose <strong>Connect at Atlas sign-in</strong> during manual sign-in. Atlas never saves passwords.</p>
         <p>Verify the address, fingerprint and containers. <strong>${restart}</strong></p>
       </li>
       <li><h3>Connect in Atlas</h3>
@@ -235,7 +235,7 @@ export function showNodeSetup(node, h, vmid) {
   }
   function composeSteps() {
     if (mapped) return `<li><h3>Review the existing connection for ${name}</h3>
-        <p>Keep the existing file map. Follow the host access instructions in <code>docs/configuration.md</code> in your Compose project to change sign-in. Automatic sign-in is limited to the pinned primary API host.</p>
+        <p>Keep the existing file map. ${h.config().hostSignInEnabled ? 'Open <strong>Preferences → Node sign-in</strong> for personal connections. ' : ''}For sign-in managed by setup, see <code>docs/configuration.md</code> in your Compose project.</p>
       </li>
       <li><h3>Connect in Atlas</h3><p>${connect(name)}</p></li>`;
     const destination = additional ? name : 'the primary API host';
@@ -243,7 +243,7 @@ export function showNodeSetup(node, h, vmid) {
       ? `Enter the LAN IP or DNS name of <strong>${name}</strong> without a URL or port.`
       : `Compose sets up automatic sign-in on the primary host in <code>PVE_URL</code> first. If ${name} is a different node, finish setup on the primary first, then add ${name}.`;
     const finish = additional
-      ? `Select ${name} in <strong>Updates</strong> to check packages or in <strong>File explorer</strong> to browse files.`
+      ? `If your PAM credentials match, choose <strong>Connect at Atlas sign-in</strong> to connect automatically next time. Select ${name} in <strong>Updates</strong> to check packages or in <strong>File explorer</strong> to browse files.`
       : 'For another node, return to its setup guide and run <code>bash setup-node.sh</code> in the same project.';
     return `<li><h3>Start the helper on the Atlas machine</h3>
         <p>On the Docker host, open the Atlas project directory containing compose.yaml and .env. ${address}</p>
@@ -416,50 +416,154 @@ export async function showOperations(el, view, h) {
     if (active()) box.textContent = e.message;
   }
 }
+const signInHint = 'Only choose nodes where you use the same PAM username and password as in Atlas. At each sign-in, Atlas verifies each SSH host key and uses your password once per node. It never saves your password.';
+
+async function saveHostSignIn(h, node, enabled) {
+  const config = h.config();
+  const { automaticNodes } = await h.request('/api/host-sign-in', { node, enabled });
+  config.automaticNodes = automaticNodes;
+}
+
+export function showHostSignIn(h) {
+  const config = h.config(), account = h.user();
+  if (!config.hostSignInEnabled || !hasHostAccess(h)) return;
+  const { esc, overlay } = h;
+  const nodes = new Set([...(config.configuredNodes || []), ...(config.automaticNodes || [])]);
+  const rows = [...nodes].map(node => {
+    const primary = node === config.primarySignInNode;
+    const automatic = config.automaticNodes?.includes(node);
+    const action = automatic
+      ? `<button type="button" class="thin" data-disable-sign-in aria-label="Turn off automatic sign-in for ${esc(node)}">Turn off</button>`
+      : `<button type="button" class="thin" data-connect-sign-in aria-label="Set up automatic sign-in for ${esc(node)}">Set up</button>`;
+    return `<div class="op-line" data-node="${esc(node)}">
+      <div><strong>${esc(node)}</strong><small>${automatic ? 'Automatic' : 'Manual'}${primary ? ' · Managed by setup' : ''}</small></div>
+      ${primary ? '' : action}
+    </div>`;
+  }).join('');
+  h.modal('Node sign-in', `<section class="op-sign-ins">
+    <p>${signInHint}</p>
+    ${rows}
+    <p>Changes apply to your next sign-in as <strong>${esc(account)}</strong>. Current connections stay open.</p>
+    <p role="alert"></p>
+    ${h.btn('settings', 'Back to preferences', 'thin')}
+  </section>`);
+  const panel = overlay.querySelector('.op-sign-ins');
+  const active = () => modalActive(h, panel) && h.user() === account;
+  panel.onclick = async e => {
+    const button = e.target.closest('button');
+    const node = button?.closest('[data-node]')?.dataset.node;
+    if (!node || button.disabled || !active()) return;
+    if (button.hasAttribute('data-connect-sign-in')) return connectHost(node, h);
+    if (!button.hasAttribute('data-disable-sign-in')) return;
+    const controls = panel.querySelectorAll('[data-node] button');
+    for (const control of controls) control.disabled = true;
+    try {
+      await saveHostSignIn(h, node, false);
+      if (active()) showHostSignIn(h);
+    } catch (error) {
+      if (!active()) return;
+      panel.querySelector('[role=alert]').textContent = error.message;
+      for (const control of controls) control.disabled = false;
+    }
+  };
+}
+
 export async function connectHost(node, h, ready) {
   if (!h.config().configuredNodes?.includes(node) || !hasHostAccess(h)) return;
   const { overlay, esc } = h;
   const account = h.user(),
     name = hostName(h);
+  const { hostSignInEnabled, primarySignInNode } = h.config();
+  const personal = hostSignInEnabled && node !== primarySignInNode;
+  const unavailable = hostSignInEnabled === false && node !== primarySignInNode
+    ? '<p>Automatic sign-in is unavailable. An Atlas owner can check the pinned host mapping and writable sign-in storage. Manual access still works.</p>'
+    : '';
+  const automatic = () => h.config().automaticNodes?.includes(node);
   const manage = isOwner(h)
     ? '<button type="button" class="thin" data-manage-files>Manage file access</button>'
     : '';
-  h.modal('Host access · ' + esc(node), '<div class="op-host"><p>Checking this session…</p></div>' + manage);
+  const preferences = hostSignInEnabled ? h.btn('hostSignIn', 'Node sign-in', 'thin') : '';
+  h.modal('Host access · ' + esc(node), '<div class="op-host"><p>Checking this session…</p></div>' +
+    (preferences || manage ? `<div class="op-links">${preferences}${manage}</div>` : ''));
   const el = overlay.querySelector('.op-host');
   const post = (password) => h.request('/api/host-session', { node, password });
   const active = () => modalActive(h, el) && h.user() === account;
   if (manage) overlay.querySelector('[data-manage-files]').onclick = () => {
     if (active()) showNodeSetup(node, h);
   };
-  function connected() {
+  function connected(warning = '') {
     if (!active()) return;
-    if (ready) {
+    if (ready && !warning) {
       overlay.close();
-      ready();
-    } else el.textContent = 'Connected as ' + name + ' on ' + node + ' for this sign-in.';
+      return ready();
+    }
+    const enabled = automatic();
+    el.innerHTML = `<p>Connected as <strong>${esc(name)}</strong> on <strong>${esc(node)}</strong> for this sign-in.</p>
+      ${personal ? `<div class="op-sign-in-option">
+        <p>${enabled ? 'Automatic sign-in is on. Turning it off leaves this connection open.' : signInHint}</p>
+        <button type="button" class="thin" data-toggle-sign-in>${enabled ? 'Turn off automatic sign-in' : 'Connect at Atlas sign-in'}</button>
+      </div>` : enabled ? '<p>Automatic sign-in is managed by setup.</p>' : unavailable}
+      <p role="alert">${esc(warning)}</p>
+      ${ready ? '<button type="button" class="primary" data-continue>Continue</button>' : ''}`;
+    if (ready) el.querySelector('[data-continue]').onclick = () => connected();
+    const toggle = el.querySelector('[data-toggle-sign-in]');
+    if (toggle) toggle.onclick = async () => {
+      if (!active() || toggle.disabled) return;
+      toggle.disabled = true;
+      try {
+        await saveHostSignIn(h, node, !enabled);
+        connected();
+      } catch (error) {
+        if (active()) {
+          toggle.disabled = false;
+          el.querySelector('[role=alert]').textContent = error.message;
+        }
+      }
+    };
   }
   try {
     const state = await post();
     if (!active()) return;
     if (state.connected) return connected();
-    el.innerHTML = `<form><p>Enter the password for <strong>${esc(name)}</strong> on ${esc(node)}. The connection lasts until you sign out.${name !== 'root' && canUseSudo(h) ? ' Approved container actions use sudo.' : ''}</p><label>Host password<input type="password" autocomplete="off" required maxlength="4096"></label><button type="submit" class="primary">Connect</button><p role="alert"></p></form>`;
-    const input = el.querySelector('input'),
+    el.innerHTML = `<form>
+      ${state.failure ? `<p class="op-sign-in-failure" role="status">${esc(state.failure)} You can connect manually below.</p>` : ''}
+      <p>Connect as <strong>${esc(name)}</strong> on ${esc(node)} for this Atlas session.${name !== 'root' && canUseSudo(h) ? ' Approved container actions use sudo.' : ''}</p>
+      <label>Host password<input type="password" autocomplete="off" required maxlength="4096"></label>
+      ${personal && !automatic() ? `<label class="op-sign-in-option">
+        <input type="checkbox" name="automatic" autocomplete="off" aria-labelledby="nodeSignInLabel" aria-describedby="nodeSignInHint">
+        <span><span id="nodeSignInLabel">Connect at Atlas sign-in</span><small id="nodeSignInHint">${signInHint}</small></span>
+      </label>` : unavailable}
+      <button type="submit" class="primary">Connect</button><p role="alert"></p>
+    </form>`;
+    const input = el.querySelector('[type=password]'),
+      optIn = el.querySelector('[name=automatic]'),
       button = el.querySelector('button');
     input.focus();
     el.querySelector('form').onsubmit = async (e) => {
       e.preventDefault();
       if (button.disabled || !active()) return;
       button.disabled = true;
+      if (optIn) optIn.disabled = true;
+      const enroll = optIn?.checked;
+      el.querySelector('[role=alert]').textContent = '';
       try {
         const response = post(input.value);
         input.value = '';
         if (!(await response).connected) throw Error('Could not connect to this host.');
         if (h.user() !== account) return;
         h.hostConnected(node);
+        if (enroll && active()) {
+          try {
+            await saveHostSignIn(h, node, true);
+          } catch (error) {
+            return connected('Could not save automatic sign-in. ' + error.message);
+          }
+        }
         connected();
       } catch (error) {
         if (active()) {
           button.disabled = false;
+          if (optIn) optIn.disabled = false;
           el.querySelector('[role=alert]').textContent = error.message;
         }
       }

@@ -62,7 +62,17 @@ async function fixture(t) {
       },
     }),
   );
+  class Problem extends Error {
+    constructor(status, message) {
+      super(message);
+      this.status = status;
+    }
+  }
   const files = createFiles({
+    Problem,
+    check(ok, status = 400, message = 'Invalid request.') {
+      if (!ok) throw new Problem(status, message);
+    },
     env: {
       SFTP_TARGETS_FILE: file,
       FILE_SESSION_NODE: 'lab',

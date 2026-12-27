@@ -5,6 +5,8 @@ certs/
 targets.json
 file-access.json
 file-access.json.*
+host-access.json
+host-access.json.*
 *.pem
 *.crt
 *.key
