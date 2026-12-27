@@ -55,15 +55,23 @@ export function createWorkspace({
       (base === id || /^#([2-9]|1[0-3])$/.test(id.slice(base.length)))
     );
   };
-  function canDuplicate(g) {
+  const canDuplicate = (g) => g.type === 'node' || g.type === 'lxc';
+  // A second Proxmox console has the same ACLs as the first. Only the
+  // separately authorized host transport can request a root PTY.
+  function canUseHostPty(g) {
     return (
-      g.type === 'node' ||
-      (g.type === 'lxc' &&
-        config().independentShellEnabled &&
-        !config().protectedIds?.includes(Number(g.vmid)) &&
-        config().configuredNodes?.includes(g.node))
+      g.type === 'lxc' &&
+      config().independentShellEnabled &&
+      !config().protectedIds?.includes(Number(g.vmid)) &&
+      config().configuredNodes?.includes(g.node)
     );
   }
+  const newTerminalLabel = (g) =>
+    g.type === 'qemu'
+      ? 'Add terminal · choose a host or container'
+      : canUseHostPty(g)
+        ? 'Add terminal · independent root shell via ' + g.node
+        : 'Add terminal · Proxmox login on ' + name(g);
   const titleFor = (t) => name(t.g) + (t.shell ? ' #' + t.shell : '');
   const panelTarget = (t) => (t.shell ? { ...t.g, consoleId: t.id } : t.g);
   const hostRows = () =>
@@ -186,8 +194,7 @@ export function createWorkspace({
   function identify(t) {
     const meta = t.el.querySelector('.ac-meta');
     meta.querySelector('h2').textContent = titleFor(t);
-    const mode =
-      t.shell && t.g.type === 'lxc' ? 'Independent root shell via host' : t.native ? 'Terminal' : 'Display';
+    const mode = t.hostPty ? 'Independent root shell via host' : t.native ? 'Proxmox terminal' : 'Display';
     meta.title = titleFor(t) + ' · ' + label(t.g) + ' · ' + mode;
   }
 
@@ -303,7 +310,7 @@ export function createWorkspace({
           const reason = locked(g) ? 'Protected' : exists && !canDuplicate(g) ? 'Open' : '';
           return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" ${reason ? 'disabled' : ''}>
         <span class="type ${g.type}">${i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 16)}</span>
-        <span>${esc(name(g))}<small>${esc(label(g))}${exists && !reason ? ' · Independent root shell via host' : ''}</small></span>
+        <span>${esc(name(g))}<small>${esc(label(g))}${exists && !reason ? (canUseHostPty(g) ? ' · Independent root shell via host' : ' · Proxmox login') : ''}</small></span>
         ${reason ? `<small>${reason}</small>` : exists ? '<small class="ac-again">+ New shell</small>' : i('ChevronRight', 16)}</button>`;
         })
         .join('') || (htmlHosts ? '' : '<div class="empty">No online hosts or running machines match</div>');
@@ -324,7 +331,12 @@ export function createWorkspace({
     if (!desk) return;
     for (const [id, t] of tiles) {
       const next = find(id);
-      if (!available(next) || next.node !== t.g.node || next.type !== t.g.type) {
+      if (
+        !available(next) ||
+        next.node !== t.g.node ||
+        next.type !== t.g.type ||
+        (t.hostPty && !canUseHostPty(next))
+      ) {
         if (!canClosePanel(panelKey(id), true)) {
           if (!t.parked) {
             disconnect(t);
@@ -385,6 +397,7 @@ export function createWorkspace({
           standalone,
           filesOrder: entry?.filesOrder === 1 ? 1 : 0,
           primary: entry?.primary === true,
+          pveLogin: entry?.pveLogin === true,
         });
       }
       return [...saved.values()];
@@ -448,9 +461,14 @@ export function createWorkspace({
         t.panel.style.order = String(docked ? docked.indexOf('panel:' + t.id) : index * 2 + 1);
       }
       t.grip.hidden = count < 2 || !!visibleTile;
-      t.grip.setAttribute('aria-label', 'Move ' + titleFor(t) + ' using arrow keys');
-      const another = tileButton(t, 'new-shell');
-      if (another) another.disabled = t.parked || used >= limit || !canDuplicate(t.g);
+      t.grip.setAttribute('aria-label', 'Swap ' + titleFor(t) + ' using arrow keys');
+      const another = t.el.querySelector('.ac-new-shell');
+      another.disabled = !!t.parked || used >= limit || !enabled();
+      const hint = used >= limit ? 'All 12 slots are in use' : newTerminalLabel(t.g);
+      if (another.title !== hint) {
+        another.title = hint;
+        another.setAttribute('aria-label', hint);
+      }
       t.grip.setAttribute('aria-valuenow', index + 1);
       t.grip.setAttribute('aria-valuemax', count);
       t.grip.setAttribute('aria-valuetext', 'Position ' + (index + 1) + ' of ' + count);
@@ -541,8 +559,7 @@ export function createWorkspace({
     const animate = !!t.el.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const before = animate && nodes.map((el) => el.getBoundingClientRect());
     for (const el of nodes) moving.get(el)?.cancel();
-    order.splice(current, 1);
-    order.splice(position, 0, t);
+    [order[current], order[position]] = [order[position], order[current]];
     tiles.clear();
     for (const item of order) tiles.set(item.id, item);
     layout();
@@ -629,9 +646,8 @@ export function createWorkspace({
       mark(drag.target, 'ac-destination', false);
       drag.target = target;
       mark(target, 'ac-destination', true);
-      const before = Number(target?.el.style.order) < Number(drag.t.el.style.order);
       drag.preview.querySelector('small').textContent = target
-        ? (before ? 'Before ' : 'After ') + titleFor(target)
+        ? 'Swap with ' + titleFor(target)
         : 'Drop on another pane';
     }
   }
@@ -709,7 +725,7 @@ export function createWorkspace({
     setWall(!desk.classList.contains('wall-mode'));
   }
 
-  function add(g, { restore = false, duplicate = false, savedId, savedMain = false } = {}) {
+  function add(g, { restore = false, duplicate = false, savedId, savedMain = false, pveLogin = false } = {}) {
     if (!desk) return;
     g = g && find(g.vmid);
     if (!available(g))
@@ -746,7 +762,7 @@ export function createWorkspace({
     el.dataset.acId = id;
     el.dataset.machineId = base;
     el.innerHTML = `<div class="ac-bar">
-      <span class="ac-grip" tabindex="0" role="slider" aria-valuemin="1" title="Drag or use arrow keys to reorder"></span>
+      <span class="ac-grip" tabindex="0" role="slider" aria-valuemin="1" title="Drag onto a pane or use arrow keys to swap"></span>
       <span class="ac-indicator" role="status"></span><div class="ac-meta">
         <h2></h2><span class="ac-usage"><span>CPU <b>—</b></span><span>RAM <b>—</b></span></span>
       </div>
@@ -755,7 +771,7 @@ export function createWorkspace({
        ${button('copy', i('Copy', 14) + ' Copy', 'Copy selection or remote clipboard', 'ac-mini')}
        ${button('paste', i('ArrowDownToLine', 14) + ' Paste', 'Paste text', 'ac-mini')}
       </div>
-      ${canDuplicate(g) ? button('new-shell', i('Plus', 15) + '<span>New shell</span>', g.type === 'node' ? 'New shell on ' + g.node : 'New shell · independent root login via ' + g.node, 'ib ac-new-shell') : ''}
+      ${button(canDuplicate(g) ? 'new-shell' : 'add-terminal', i('Plus', 15) + '<span>Add terminal</span>', newTerminalLabel(g), 'ib ac-new-shell')}
       ${errorsAllowed(g) ? button('errors', i('TriangleAlert', 16), 'Errors for ' + label(g) + (g.type === 'qemu' ? ' · Proxmox tasks' : ' · Journal and Proxmox tasks'), 'ib ac-errors') : ''}
       ${g.type !== 'node' || config().hostAccess ? button('files', i('FolderOpen', 16), 'Open file explorer') : ''}
       <button type="button" class="ib ac-pin" data-action="dockOptions" aria-label="Pin console" title="Pin console">${i('Pin', 16)}</button>
@@ -770,6 +786,7 @@ export function createWorkspace({
     const t = {
       id,
       shell: Number(id.split('#')[1]) || null,
+      hostPty: id !== base && !pveLogin && !!canUseHostPty(g),
       primary: !main || (restore && (id === base || (savedMain && main.shell !== null))),
       g,
       el,
@@ -868,7 +885,7 @@ export function createWorkspace({
       state(t, 'Disconnected', msg);
       // Successful sessions need no extra host inventory request. Only offer
       // the host login if this shell failed and the host is disconnected.
-      if (type === 'lxc' && t.shell && connectNode) {
+      if (t.hostPty && connectNode) {
         const attempt = t.version;
         Promise.resolve(isNodeConnected?.(node))
           .catch(() => false)
@@ -960,7 +977,11 @@ export function createWorkspace({
     const b = e.target.closest('[data-desk]');
     if (!b || b.disabled) return;
     const t = tiles.get(b.closest('.ac-tile')?.dataset.acId);
-    if (t && docked?.includes(t.id) && ['files', 'errors', 'focus', 'new-shell'].includes(b.dataset.desk)) {
+    if (
+      t &&
+      docked?.includes(t.id) &&
+      ['files', 'errors', 'focus', 'new-shell', 'add-terminal'].includes(b.dataset.desk)
+    ) {
       returnToConsole(t.id);
       if (!t.el.isConnected || docked) return;
     }
@@ -979,6 +1000,7 @@ export function createWorkspace({
             const panel = t.panel?.dataset.kind;
             if (['files', 'errors'].includes(panel)) entry.panel = panel;
             if (t.primary && t.shell) entry.primary = true;
+            if (t.shell && t.g.type === 'lxc' && !t.hostPty) entry.pveLogin = true;
             if (pinned) {
               const store = (key, field, order) => {
                 const slot = pinned.ids.indexOf(key);
@@ -1007,7 +1029,8 @@ export function createWorkspace({
         if (tiles.size) return;
         const saved = savedLayout();
         const ready = saved.map((entry) => ({ ...entry, g: find(entry.id) })).filter(({ g }) => available(g));
-        for (const { g, id, primary } of ready) add(g, { restore: true, savedId: id, savedMain: primary });
+        for (const { g, id, primary, pveLogin } of ready)
+          add(g, { restore: true, savedId: id, savedMain: primary, pveLogin });
         const pins = saved
           .flatMap((e) => [
             [e.id, e.dock, e.order],
@@ -1045,9 +1068,11 @@ export function createWorkspace({
         if (tiles.has(String(id))) consoleSelected(id);
         break;
       }
+      case 'add-terminal':
       case 'new-shell': {
         if (document.fullscreenElement) await document.exitFullscreen();
-        if (!t?.el.isConnected || !canDuplicate(t.g)) return;
+        if (!t?.el.isConnected || t.parked) return;
+        if (!canDuplicate(t.g)) return openPicker();
         const id = add(t.g, { duplicate: true });
         if (tiles.has(String(id))) consoleSelected(id);
         break;
@@ -1082,7 +1107,7 @@ export function createWorkspace({
 
         break;
       case 'connect-node':
-        if (!t?.shell || t.g.type !== 'lxc' || !connectNode) return;
+        if (!t?.hostPty || !connectNode) return;
         try {
           if (document.fullscreenElement) await document.exitFullscreen();
           if (t.el.isConnected) await connectNode(t.g.node);

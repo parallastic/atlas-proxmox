@@ -52,7 +52,8 @@ const profiles = {
 };
 function effectiveProfile(key, link) {
   if (key !== 'auto' && Object.hasOwn(profiles, key)) return key;
-  if (link?.saveData || ['slow-2g', '2g'].includes(link?.effectiveType) || link?.downlink < 1.5) return 'limited';
+  if (link?.saveData || ['slow-2g', '2g'].includes(link?.effectiveType) || link?.downlink < 1.5)
+    return 'limited';
   if (link?.rtt >= 170 || link?.downlink < 4) return 'fast';
   return 'auto';
 }
@@ -66,7 +67,8 @@ function editingField() {
   const el = document.activeElement;
   return (
     el &&
-    (el.matches('input,textarea,select,[contenteditable]:not([contenteditable=false])') || el.isContentEditable) &&
+    (el.matches('input,textarea,select,[contenteditable]:not([contenteditable=false])') ||
+      el.isContentEditable) &&
     !el.closest('.ac-output,[hidden],dialog:not([open])')
   );
 }
@@ -96,7 +98,9 @@ function safePaste(value) {
     value.length <= pasteLimit &&
     !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(value) &&
     // UTF-8 needs at most three bytes per UTF-16 code unit.
-    (value.length <= pasteLimit / 3 || !/[^\x00-\x7f]/.test(value) || encoder.encode(value).length <= pasteLimit)
+    (value.length <= pasteLimit / 3 ||
+      !/[^\x00-\x7f]/.test(value) ||
+      encoder.encode(value).length <= pasteLimit)
   );
 }
 function displayPrefs(t, prefs) {
@@ -117,7 +121,13 @@ function watchPointer(t, prefs) {
   const hover = (e) => {
     if (e.pointerType !== 'mouse' || e.buttons || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
     t.inside = true;
-    if (!prefs.hover || el.hidden || t.typing || output.contains(document.activeElement) || !document.hasFocus())
+    if (
+      !prefs.hover ||
+      el.hidden ||
+      t.typing ||
+      output.contains(document.activeElement) ||
+      !document.hasFocus()
+    )
       return;
     if (e.target.closest('button, select, input, dialog, [contenteditable=true]')) return;
     focusConsole(t);
@@ -200,7 +210,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   t.observer.observe(box);
   const ticket = await request(
     '/api/terminal',
-    type === 'node' ? { type, node } : { type, node, vmid, ...(t.shell ? { independent: true } : {}) },
+    type === 'node' ? { type, node } : { type, node, vmid, ...(t.hostPty ? { independent: true } : {}) },
   );
   if (!valid()) return;
   const url = new URL('/api/terminal/ws', location.origin);
@@ -289,8 +299,10 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
     });
   };
   const retryHint =
-    type === 'lxc' && !t.shell
-      ? 'Reconnect or switch to the graphical console.'
+    type === 'lxc' && !t.hostPty
+      ? t.shell
+        ? 'Proxmox may have no free login terminals. Close an unused console for this container and reconnect.'
+        : 'Reconnect or switch to the graphical console.'
       : 'Reconnect to open a new shell.';
   ws.onerror = () => fail('Terminal unavailable. ' + retryHint);
   ws.onclose = () => fail('Terminal disconnected. ' + retryHint);
@@ -352,7 +364,7 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
       <p>Adaptive uses your connection speed when available. Original size lets you scroll a larger desktop.</p>
       <p>Ctrl+C copies inside the remote desktop. Use Ctrl+V to paste from this device, or Shift+Insert to paste the remote clipboard where supported. If sharing fails, choose Paste and type a short line directly.</p>`
       }
-      ${t.shell && t.g.type === 'lxc' ? '<p>Independent root shell via the host. Reconnecting opens a new session.</p>' : ''}
+      ${t.hostPty ? '<p>Independent root shell via the host. Reconnecting opens a new session.</p>' : t.shell && t.g.type === 'lxc' ? '<p>Proxmox login terminal. Availability depends on the container’s console mode and free TTYs.</p>' : ''}
       <div class="ac-commands">${t.g.type === 'lxc' && !t.shell ? `<button class="thin" data-switch>Use ${native ? 'graphical console' : 'text terminal'}</button>` : ''}
         <button class="thin" data-reconnect>Reconnect</button>${native ? '' : '<button class="thin" data-cad>Ctrl+Alt+Del</button>'}</div>`,
     );

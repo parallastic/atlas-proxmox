@@ -8,7 +8,7 @@ export function dismissContext() {
 
 // Only offer commands available on the current surface. Check the source
 // again when clicked, since a refresh may replace a row under an open menu.
-function available(el) {
+function available(el, fromTerminal = false) {
   if (
     !el?.isConnected ||
     el.closest('[hidden], [inert], [aria-disabled=true], .filebusy') ||
@@ -19,7 +19,9 @@ function available(el) {
   const style = window.getComputedStyle(el);
   if (style.visibility !== 'visible' || style.display === 'none') return false;
   const bar = el.closest('.ac-bar');
-  return !bar || window.getComputedStyle(bar).opacity !== '0';
+  // In full grid and full screen the terminal toolbar fades out. Its
+  // enabled actions are still reachable from the terminal surface.
+  return fromTerminal || !bar || window.getComputedStyle(bar).opacity !== '0';
 }
 
 export function pins(id, dock, kind) {
@@ -81,9 +83,10 @@ export function showDockOptions(trigger, tile, dock, pin, id = String(tile.vmid)
 }
 function commands(target, helpers) {
   const rows = [];
+  const terminal = target.closest('.ac-tile.ac-native .ac-screen');
   let heading = '';
   const add = (label, symbol, element, run = () => element.click(), allowed = () => true, tone = '') => {
-    const active = () => available(element) && allowed();
+    const active = () => available(element, !!terminal) && allowed();
     if (active()) rows.push({ label, symbol, active, run, tone });
   };
   const dockActions = (el, id) => {
@@ -201,20 +204,22 @@ function commands(target, helpers) {
   } else if (tile) {
     heading = tile.querySelector('h2')?.textContent;
     const button = (name) => tile.querySelector('[data-desk="' + name + '"]');
-    add(
-      tile.dataset.acId.startsWith('node:') ? 'New shell' : 'New root shell via host',
-      'Plus',
-      button('new-shell'),
-    );
+    const another = button('new-shell') || button('add-terminal');
+    const clipboard = () => {
+      add('Copy', 'Copy', button('copy'));
+      add(terminal ? 'Paste' : 'Paste…', 'ClipboardPaste', button('paste'));
+      add('Find in terminal', 'Search', button('find'));
+    };
+    if (terminal) clipboard();
+    add(another?.dataset.desk === 'add-terminal' ? 'Add terminal…' : 'Add terminal', 'Plus', another);
     dockActions(tile, tile.dataset.acId);
     add('Open files', 'FolderOpen', button('files'));
-    add('Find in terminal', 'Search', button('find'));
-    add('Copy', 'Copy', button('copy'));
-    add('Paste…', 'ClipboardPaste', button('paste'));
+    if (terminal) add('Error logs', 'TriangleAlert', button('errors'));
+    else clipboard();
     add('Console settings', 'SlidersHorizontal', button('options'));
     add(button('focus')?.getAttribute('aria-label') || 'Focus console', 'Monitor', button('focus'));
     add(button('full')?.getAttribute('aria-label') || 'Full screen', 'Scan', button('full'));
-    if (!tile.dataset.acId.startsWith('node:'))
+    if (!terminal && !tile.dataset.acId.startsWith('node:'))
       machineActions(tile, Number(tile.dataset.machineId || tile.dataset.acId));
     add('Close console', 'X', button('close'));
   } else if (boot || reportMachine) {
@@ -252,7 +257,7 @@ function commands(target, helpers) {
     const id = Number(machine.dataset.id || machine.dataset.machineId || machine.dataset.tile);
     if (side && helpers.canDuplicateShell?.(machine.dataset.tile)) {
       add(
-        machine.dataset.tile.startsWith('node:') ? 'New shell' : 'New root shell via host',
+        'Add terminal',
         'Plus',
         machine,
         () => helpers.duplicateShell(machine.dataset.tile),
@@ -455,17 +460,19 @@ export function installContext(helpers = {}) {
   installed = true;
   function open(e) {
     const t = e.target;
+    const terminal = t.closest?.('.ac-tile.ac-native .ac-screen');
     if (
       e.defaultPrevented ||
       !t.closest ||
-      t.closest('input,textarea,select,option,[contenteditable],a,canvas') ||
-      t.closest('.ac-output')?.querySelector('.xterm-selection > *') ||
+      (!terminal && t.closest('input,textarea,select,option,[contenteditable],a,canvas')) ||
+      t.closest('.ac-tile:not(.ac-native) .ac-output') ||
       (document.querySelector('dialog[open]') &&
         !t.closest('dialog[open] .op-line[data-id],dialog[open] #detail[data-machine-id]'))
     )
       return;
     const selection = window.getSelection();
     if (
+      !terminal &&
       selection &&
       !selection.isCollapsed &&
       (t.contains(selection.anchorNode) ||
@@ -477,11 +484,20 @@ export function installContext(helpers = {}) {
     if (!details) return;
     e.preventDefault();
     e.stopPropagation();
+    terminal?.querySelector('.ac-output textarea')?.focus({ preventScroll: true });
     const rect = t.getBoundingClientRect();
     showMenu(details, e.clientX || rect.left + 6, e.clientY || rect.bottom);
   }
-  // Before xterm selects the word under a right click. Existing selections
-  // and Shift+right-click still reach its normal clipboard handlers.
+  // Firefox's xterm handler selects a word and relocates a hidden textarea
+  // on mousedown, before contextmenu. Preserve the user's existing selection.
+  document.addEventListener(
+    'mousedown',
+    (e) => {
+      if (e.button === 2 && !e.shiftKey && e.target.closest?.('.ac-tile.ac-native .ac-screen'))
+        e.stopPropagation();
+    },
+    true,
+  );
   document.addEventListener(
     'contextmenu',
     (e) => {
@@ -489,7 +505,11 @@ export function installContext(helpers = {}) {
     },
     true,
   );
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) open(e);
-  });
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) open(e);
+    },
+    true,
+  );
 }

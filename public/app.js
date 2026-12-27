@@ -72,7 +72,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.6.0</small></span>`;
+const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.6.1</small></span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
   guests: ['Boxes', 'Containers & VMs'],
@@ -1634,7 +1634,7 @@ function settings() {
     <div class="setting">Power controls<span>${config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
     ${canReport() && config.filePermissionsEnabled ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
-    <p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.6.0</p>`,
+    <p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.6.1</p>`,
   );
   const idle = overlay.querySelector('#idleMinutes');
   idle.onchange = async () => {

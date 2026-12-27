@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -49,9 +49,19 @@ fi
 `, { mode: 0o700 });
   writeFileSync(join(bin, 'docker'), '#!/bin/bash\ntouch "$HOME/docker-called"\nexit 1\n', { mode: 0o700 });
   const run = (args, input = '') => {
-    const r = spawnSync('/bin/bash', ['update.sh', ...args], {
-      cwd: local, env, encoding: 'utf8', input, timeout: 5000,
-    });
+    // An invalid pin exits before reading stdin. Preload the answer so an
+    // early exit cannot race a pipe writer, while still testing a supplied yes.
+    const answer = join(home, 'response');
+    writeFileSync(answer, input);
+    const fd = openSync(answer, 'r');
+    let r;
+    try {
+      r = spawnSync('/bin/bash', ['update.sh', ...args], {
+        cwd: local, env, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'], timeout: 5000,
+      });
+    } finally {
+      closeSync(fd);
+    }
     assert.ifError(r.error);
     assert.equal(existsSync(join(home, 'docker-called')), false, 'Docker must not run');
     return { ...r, head: git(local, 'rev-parse', 'HEAD') };

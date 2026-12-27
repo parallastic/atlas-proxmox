@@ -4,9 +4,9 @@ Atlas runs on its own address alongside Proxmox VE. Use your Proxmox account to 
 
 For an existing installation, see [Feature settings](#feature-settings) and [Automatic host sign-in](#automatic-host-sign-in). For a fresh install, start with [Install on your own network](#install-on-your-own-network).
 
-## Version 4.6.0
+## Version 4.6.1
 
-**Move and pin panes.** On the Consoles grid, drag the empty part of a terminal, Files or Errors title bar. Drop it on the destination shown in the preview. A companion moves with its console. Escape cancels a drag. You can also focus the grip and use the arrow keys. Shells on the same machine group together and a remaining shell takes over as Main when the original closes.
+**Move and pin panes.** On the Consoles grid, drag the empty part of a terminal, Files or Errors title bar. Drop it on another console or companion to swap those two groups. Other groups keep their order. A companion moves with its console. Escape cancels a drag. You can also focus the grip and use the arrow keys. Shells on the same machine group together and a remaining shell takes over as Main when the original closes.
 
 Use the pin on a title bar or beside a shell in **Open consoles**. Choose a side and open a report. A terminal pin shows just that terminal. Choose **Pin console + files** to keep a pair together, or pin a second item to the same side with **Stack below**. Both the main File explorer and individual Files or Errors companions can be pinned. At two panes, choose which one to replace. An unpinned pane stays open in its original location. On smaller screens pinned panes are above the report. The Consoles page retains its normal grid. A file explorer shown at full size is hidden from the dock until you leave its page.
 
@@ -18,7 +18,11 @@ Drag the dividers to resize or use the arrow keys. Double-click to reset. Swap t
 
 **Access changes** include a separate service-container boundary, local audit events, a 24-hour session ceiling, per-source login throttling and [optional commit verification](#get-updates). Review [privacy and access](#privacy-and-access) before enabling any host integration.
 
-**Consoles** can open several independent shells on one host or eligible LXC. Choose **New shell** on the terminal or select the target again in **Add console**. Each shell has independent input, scrollback and its own optional Files or Errors panel. A graphical VM has one shared display. The first LXC terminal uses Proxmox. Additional LXC sessions use a separate PTY and `pct enter` as container root. They require an Atlas owner, a connected mapped host, a running unprotected writable LXC, `Sys.Console` and `VM.Console`. Named owners must upgrade their host helper with the same reviewed lists. Saved layouts restore fresh connections, not running shell processes.
+**Add terminal** opens a new session on the same host or container. A VM has one graphical desktop, so its button opens the console picker. Each terminal has its own input and scrollback. Right-click terminal text for Copy, Paste, Find and pane controls. Shift+right-click keeps the browser menu in Firefox. Right-click the title bar for machine actions. A graphical desktop receives its own right-clicks.
+
+The first LXC terminal uses Proxmox. Additional sessions on protected containers or installations without host shells also use Proxmox, with the same login and console permissions. The number of available logins depends on the container’s console mode and free TTYs. An extra window does not guarantee a separate shell in single-console mode.
+
+When enabled for a mapped, unprotected LXC, additional owner sessions use a separate PTY and `pct enter` as container root. They require a connected host, a running writable container, `Sys.Console` and `VM.Console`. Named owners must upgrade their host helper with the same reviewed lists. Restoring a layout opens fresh connections and keeps saved Proxmox logins on the Proxmox transport.
 
 **Network** shows links, addresses, DNS, active bridges and pending changes. Select a machine for its NICs. With changes enabled, edit the bridge, VLAN tag or firewall flag on an adapter. A new isolated bridge is staged without an uplink. Review pending node changes and apply them in Proxmox.
 
@@ -127,7 +131,7 @@ Compose keeps overrides in its local volume. Keep that volume when updating. For
 
 Open **Consoles → Add console** and select a running container, VM or **Host Shell** for an online node. You can also right-click a node and select **Host Shell**. Check the node name before typing. This uses the native Proxmox terminal with `Sys.Console` permission and works independently of Atlas SSH file access. Named users may see the node’s own Linux login prompt. Atlas does not automatically elevate the shell. On a wide screen, two panes fill the workspace side by side and four form a 2 × 2 grid. Additional rows scroll. Narrow screens stack the panes. The workspace has 12 slots. A console uses one slot and its optional Files or Errors panel uses one more. A pair fills a row. Other consoles share the next available row. Switching pages keeps the consoles connected. A refresh closes panes for machines that stop, move to another node or become unavailable. At the limit, close one before adding another. Choose **Full grid** to cover the page with the console grid. Your browser controls stay accessible. Move to the top center and select **Exit grid** to return. **Esc** goes to the focused terminal or VM. Outside the console, **Esc** exits the grid. Use a pane’s focus control for one machine, then **All consoles** to return to the grid.
 
-Drag a console title or its dotted grip to another console or panel. Its companion moves with it. With the grip focused, use the arrow keys to move it one place or Home and End to move to the top or bottom. The blue border shows the active pane.
+Drag a console title or its dotted grip to another console or panel. Its companion moves with it. With the grip focused, use the arrow keys to swap with an adjacent group or Home and End to swap with the first or last group. The blue border shows the active pane.
 
 Each title bar shows **CPU** and **RAM** usage for that machine. All panes share one request every five seconds (every second in Live mode) while the console page is visible. A dash means the reading is unavailable. Hover over the title to check the machine type, ID, node and console mode.
 
