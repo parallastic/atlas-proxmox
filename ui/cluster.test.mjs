@@ -203,6 +203,62 @@ test('narrow layout keeps node readings and actions available in the comparison 
   }
 });
 
+test('guest RAM and CPU sort by usage or percent independently, retaining direction and missing values last', async () => {
+  const saved = guests.slice();
+  const gib = 2 ** 30;
+  guests[0] = { ...guests[0], mem: gib, maxmem: 2 * gib, cpu: .85, maxcpu: 1 };
+  guests[1] = { ...guests[1], mem: 4 * gib, maxmem: 16 * gib, cpu: .30, maxcpu: 8 };
+  guests[2] = { ...guests[2], mem: 0, maxmem: 2 * gib, cpu: 0, maxcpu: 2 };
+  guests[3] = { ...guests[3], mem: 12 * gib, maxmem: 16 * gib, cpu: .98, maxcpu: 16 };
+  const ids = () => rows().map(r => Number(r.dataset.id));
+  const unit = (key, mode) => `.fleet-table [data-sort-key="${key}"][data-unit="${mode}"]`;
+  try {
+    await signIn(2);
+    for (const [key, text] of [['mem', '4 GiB'], ['cpu', '2.4 cores']]) {
+      const heading = '.fleet-table [data-order=' + key + ']';
+      await click(heading);
+      assert.deepEqual(ids(), [101, 102, 103, 104]);
+      await click(unit(key, 'amount'));
+      assert.equal(document.activeElement, $(unit(key, 'amount')));
+      assert.equal($(heading).closest('th').getAttribute('aria-sort'), 'descending');
+      assert.deepEqual(ids(), [102, 101, 103, 104]);
+      assert.equal(rows()[0].cells[$(heading).closest('th').cellIndex].querySelector('span').textContent, text);
+      await click(heading);
+      assert.deepEqual(ids(), [103, 101, 102, 104]);
+      await click(unit(key, 'percent'));
+      assert.deepEqual(ids(), [103, 102, 101, 104]);
+      await click(unit(key, 'amount'));
+      assert.deepEqual(ids(), [103, 101, 102, 104]);
+    }
+    assert.equal(all('.fleet-units [data-unit=amount][aria-pressed=true]').length, 2);
+    search('db');
+    expectFleet(102);
+    search('');
+    assert.deepEqual(ids(), [103, 101, 102, 104]);
+    assert.doesNotMatch($('.fleet-table').textContent, /NaN|Infinity|undefined/);
+  } finally {
+    guests.splice(0, guests.length, ...saved);
+  }
+});
+
+test('guest amount sorting uses exact memory bytes and handles missing CPU counts on a single host', async () => {
+  const saved = guests.slice();
+  try {
+    guests[0] = { ...guests[0], maxcpu: undefined };
+    guests[2] = { ...guests[2], mem: guests[0].mem + 1, maxmem: undefined };
+    await signIn(1);
+    await click('.fleet-table [data-sort-key=mem][data-unit=amount]');
+    assert.deepEqual(rows().map(r => r.dataset.id), ['103', '101']);
+    await click('.fleet-table [data-sort-key=cpu][data-unit=amount]');
+    assert.deepEqual(rows().map(r => r.dataset.id), ['103', '101']);
+    await click('.fleet-table [data-order=cpu]');
+    assert.deepEqual(rows().map(r => r.dataset.id), ['103', '101']);
+    assert.match(rows()[1].querySelector('.fleet-amount').title, /Core count unavailable/);
+  } finally {
+    guests.splice(0, guests.length, ...saved);
+  }
+});
+
 test('Overview sorts and searches all hosts by node, type, state, ID and IP', async () => {
   await signIn(2);
   expectPanel();
@@ -402,6 +458,13 @@ test('disabled installation switches lead to setup help with no privileged reque
   await click('#overlay [data-action=close]');
   await click('#main [data-feature=restart]');
   assert.match($('#overlay').textContent, /ENABLE_NODE_RESTART=1/);
+  await click('#overlay [data-action=close]');
+  await click('aside [data-action=settings]');
+  await click('#overlay .feature-options summary');
+  await click('#overlay [data-feature=services]');
+  assert.match($('#overlay').textContent, /ENABLE_SERVICE_ADMIN=1/);
+  assert.equal($('#overlay .op-command code').textContent, 'bash setup.sh --features');
+  assert.equal($('#overlay [data-action=copyFeatures]').textContent, 'Copy command');
   await click('#overlay [data-action=close]');
 });
 for (const count of [1, 2, 3]) {

@@ -177,7 +177,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     ATLAS_BIND_IP|ATLAS_PORT|PUBLIC_ORIGIN|PVE_URL|NATIVE_URL|PVE_CA_FILE) ;;
     ENABLE_*|PERSIST_WORKSPACE) [[ $value =~ ^[01]$ ]] || fail "Invalid $key." ;;
     UPLOAD_MAX_BYTES) [[ $value =~ ^[1-9][0-9]{0,11}$ ]] || fail "Invalid $key." ;;
-    PROTECTED_IDS|ATLAS_SERVICE_IDS|ATLAS_LOCAL_PROXY|ATLAS_SUDO_USERS|ATLAS_OWNERS|FILE_SESSION_NODE) ;;
+    PROTECTED_IDS|ATLAS_SERVICE_IDS|ATLAS_LOCAL_PROXY|ATLAS_TRUSTED_PROXY_IP|ATLAS_SUDO_USERS|ATLAS_OWNERS|FILE_SESSION_NODE) ;;
     SFTP_TARGETS_FILE) [[ $mode == --update && $value == ./certs/targets.json ]] || fail 'Unexpected host map.' ;;
     *) fail "Unexpected setting $key." ;;
   esac
@@ -254,6 +254,13 @@ done
 (
   cd "$release"
   umask 022
+  # Validate proxy trust in the staged runtime before switching a live service.
+  if [[ -n ${cfg[ATLAS_TRUSTED_PROXY_IP]:-} ]]; then
+    ./bin/node --input-type=module -e '
+      import { createLimit } from "./src/login-limit.mjs";
+      createLimit(process.argv[1] === "1", process.argv[2]);
+    ' -- "${cfg[ATLAS_LOCAL_PROXY]:-0}" "${cfg[ATLAS_TRUSTED_PROXY_IP]}"
+  fi
   env -i PATH="$PATH" HOME="$stage" npm ci --omit=optional --ignore-scripts --no-audit --no-fund
   ./bin/node --check server.mjs
   chmod -R a+rX node_modules
@@ -353,6 +360,9 @@ for attempt in {1..20}; do
       rotate_backup || echo 'Older release retained. Check /opt/atlas/releases for local changes.' >&2
     fi
     echo "Atlas is running at http://$bind:$port"
+    # setup.sh offers the guided host step after this process releases
+    # its installation lock. Keep the follow-up command for direct runs.
+    if [[ $mode != --update && ${ATLAS_GUIDED_ACCESS:-} == 1 ]]; then exit 0; fi
     echo 'Optional file access and automatic sign-in'
     if [[ ${ATLAS_INSTALL_CT:-} =~ ^[1-9][0-9]{2,8}$ ]]; then
       echo 'In this Proxmox shell after setup finishes, run'

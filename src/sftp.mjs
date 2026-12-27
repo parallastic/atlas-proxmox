@@ -9,6 +9,7 @@ import { SFTP } from 'ssh2/lib/protocol/SFTP.js';
 import { readProtected } from './lxc-read-only.mjs';
 import { createFolderReader } from './space.mjs';
 import { updateCommand, updateReport } from './updates.mjs';
+import { packageCommand, parsePackageResult } from './package-runner.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
@@ -372,15 +373,26 @@ export function createFiles({
     check(isActive(session) && hostAllowed(session), 403, 'Host access is disabled for this account.');
     check(fields(body, ['node', 'password']) && typeof body.node === 'string');
     const target = targets.get('node:' + body.node);
-    check(target && target.node === body.node, 403, 'Add this node to the local file map first.');
-    const list = await pve('/cluster/resources?type=node', session);
-    check(
-      list.some((n) => n.type === 'node' && n.node === body.node && n.status === 'online'),
-      409,
-      'This node is offline or no longer available.',
-    );
-    check(isActive(session) && (await permitted(session, '/nodes/' + body.node, 'Sys.Console')), 403);
-    if (body.password === undefined) return { connected: !!(await hostFor(session, body.node)?.ready) };
+    if (!target || target.node !== body.node)
+      throw connectionError('HOST_NOT_MAPPED', 'Set up this node in Host access before connecting.', 403);
+    // Use the same inventory as Overview. A running guest on this host must
+    // never be mistaken for an online node. Check the ACL in parallel.
+    const [list, allowed] = await Promise.all([
+      pve('/cluster/resources', session),
+      permitted(session, '/nodes/' + body.node, 'Sys.Console'),
+    ]);
+    check(isActive(session), 401, 'Session expired. Sign in again.');
+    check(Array.isArray(list), 502, 'Proxmox did not return a node inventory. Refresh and try again.');
+    const nodes = list.filter(n => n?.type === 'node' && n.node === body.node);
+    check(nodes.length === 1, 409, 'Proxmox could not identify this node. Refresh Overview and check node access.');
+    check(nodes[0].status === 'online', 409, 'This node is offline. Reconnect when it is online.');
+    check(allowed, 403, 'Proxmox requires Sys.Console on this node. Check the node permissions.');
+    if (body.password === undefined) {
+      const record = hostFor(session, body.node);
+      const ready = await record?.ready;
+      check(isActive(session), 401, 'Session expired. Sign in again.');
+      return { connected: !!ready && record === hostFor(session, body.node) };
+    }
     check(typeof body.password === 'string' && body.password.length > 0 && body.password.length <= 4096);
     const limitKey = session.username + ':node:' + body.node;
     prune();
@@ -388,11 +400,12 @@ export function createFiles({
     check(++limit.count <= 6, 429, 'Too many attempts. Wait a minute.');
     attempts.set(limitKey, limit);
     const pending = connectNode(session, body.password, target);
+    const record = hostFor(session, body.node);
     body.password = '';
     check(
-      (await pending) && isActive(session),
+      (await pending) && isActive(session) && record === hostFor(session, body.node),
       403,
-      'Could not connect. Check the node password and pinned host identity.',
+      record?.failure || 'Could not connect. Check the node password and pinned host identity.',
     );
     limit.count--;
     return { connected: true };
@@ -425,11 +438,17 @@ export function createFiles({
           isActive(session) &&
           hostFor(session, record.node) === record
         ) {
-          await authenticate(client, hostTarget, session.username.slice(0, -4), secret, true);
-          if (isActive(session) && hostFor(session, record.node) === record) return true;
+          const username = session.username.slice(0, -4);
+          await authenticate(client, hostTarget, username, secret, true);
+          if (isActive(session) && hostFor(session, record.node) === record) {
+            record.username = username;
+            return true;
+          }
         }
-      } catch {
+      } catch (error) {
         // The rest of Atlas must remain available if the node cannot open files.
+        // Only our local, public errors may be shown by a manual connect.
+        if (error instanceof Problem) record.failure = error.message;
       } finally {
         secret.fill(0);
       }
@@ -1300,30 +1319,38 @@ export function createFiles({
 
   // A serviceReadOnly entry authorizes only the SFTP reader. Keep it out of
   // all other container commands, including login shells on protected IDs.
-  async function containerAccess(session, requestedNode, id) {
-    const node = requestedNode;
-    if (!Number.isSafeInteger(id) || !authority.canTarget(session, id)) return null;
+  async function inspectContainerAccess(session, node, id) {
+    if (!isActive(session) || !hostAllowed(session))
+      return { reason: 'Sign in with an account approved for host access.' };
+    if (!Number.isSafeInteger(id) || !authority.canTarget(session, id))
+      return { reason: 'Owner access is required for this container.' };
     const target = targets.get('lxc:' + id);
+    if (target?.serviceReadOnly)
+      return { reason: 'This Atlas container only permits read-only file access. Service checks are disabled.' };
+    if (!target || target.node !== node || target.container !== id)
+      return { reason: 'Include this LXC in the file map for its current node in Host access.', access: 'setup' };
     const record = hostFor(session, node);
-    if (
-      !record ||
-      !hostAllowed(session) ||
-      !isActive(session) ||
-      !target ||
-      target.serviceReadOnly ||
-      target.node !== node ||
-      target.container !== id ||
-      !(await record.ready)
-    )
-      return null;
-    const rights = await Promise.all([
+    const disconnected = { reason: 'Connect to this node in Host access, then refresh.', access: 'connect' };
+    if (!record || !(await record.ready)) return disconnected;
+    const [hostRight, guestRight] = await Promise.all([
       permitted(session, '/nodes/' + node, 'Sys.Console'),
       permitted(session, '/vms/' + id, 'VM.Console'),
     ]);
-    if (!rights.every(Boolean) || !isActive(session) || hostFor(session, record.node) !== record) return null;
+    if (!hostRight) return { reason: 'Proxmox requires Sys.Console on this node. Check the node permissions.' };
+    if (!guestRight) return { reason: 'Proxmox requires VM.Console on this LXC. Check the container permissions.' };
+    if (!isActive(session) || hostFor(session, node) !== record) return disconnected;
     if (isRoot(session)) return { target, record };
-    const effective = bounded(session, target, await limits(session, record));
-    return effective ? { target: effective, record } : null;
+    if (!canSudo(session)) return { reason: 'This account needs Atlas sudo access for container checks.' };
+    const ceiling = await limits(session, record);
+    if (!isActive(session) || hostFor(session, node) !== record) return disconnected;
+    if (!ceiling) return { reason: 'Check that the Atlas sudo helper is installed and enabled for this account on the node.' };
+    const effective = bounded(session, target, ceiling);
+    return effective ? { target: effective, record } :
+      { reason: 'The Atlas sudo helper on the node does not allow this account to inspect this LXC.' };
+  }
+  async function containerAccess(session, node, id) {
+    const access = await inspectContainerAccess(session, node, id);
+    return access.target ? access : null;
   }
 
   // Independent terminals use one PTY per channel on the signed-in user's
@@ -1439,8 +1466,8 @@ export function createFiles({
   }
 
   async function runningServices(session, requestedNode, id) {
-    const access = await containerAccess(session, requestedNode, id);
-    if (!access) return null;
+    const access = await inspectContainerAccess(session, requestedNode, id);
+    if (!access.target) return { status: 'unavailable', services: [], ...access };
     const { target, record } = access;
     const units = await readJSON(
       record,
@@ -1450,8 +1477,10 @@ export function createFiles({
             target.container +
             ' --clear-env -- /usr/bin/systemctl list-units --state=running --type=service --no-pager -o json',
     );
-    if (!isActive(session) || hostFor(session, record.node) !== record) return null;
-    if (!Array.isArray(units)) return { status: 'unsupported', services: [] };
+    if (!isActive(session) || hostFor(session, record.node) !== record)
+      return { status: 'unavailable', services: [], access: 'connect', reason: 'The host connection ended. Reconnect and refresh.' };
+    if (!Array.isArray(units))
+      return { status: 'unsupported', services: [], reason: 'Could not list services. Check that this LXC runs systemd and systemctl responds.' };
     const services = units
       .filter((u) => typeof u?.unit === 'string' && u.unit.endsWith('.service') && u.sub === 'running')
       .slice(0, 1024)
@@ -1573,6 +1602,64 @@ export function createFiles({
     } finally {
       readingUpdates = false;
     }
+  }
+
+  // Package installs require an already authenticated, pinned host session.
+  // A file-only grant or the read-only sudo probe cannot authorize a write.
+  function packageBlockReason(session, target) {
+    if (!isRoot(session) || !isActive(session)) return 'Sign in as root@pam to update packages.';
+    if (env.ENABLE_PACKAGE_UPDATES === '0') return 'Package updates are disabled in Atlas.';
+    if (env.ENABLE_CONSOLE === '0' || !authority.shell) return 'Enable consoles and Host Shell to update packages.';
+    const { type, node, vmid: id } = target || {};
+    if (type !== 'node' && type !== 'lxc') return 'Only Proxmox hosts and Linux containers are supported.';
+    if (typeof node !== 'string' || !targets.has('node:' + node)) return 'Set up host access on this node first.';
+    if (type === 'lxc') {
+      if (!Number.isSafeInteger(id) || !vmid(id)) return 'Invalid LXC ID.';
+      if (authority.serviceIds.includes(id)) return 'This LXC runs Atlas. Update it separately.';
+      const mapped = targets.get('lxc:' + id);
+      if (mapped?.node !== node) return 'Add this LXC to the host access map on its current node.';
+      if (mapped.protected || mapped.fileOverride) return 'This LXC is protected. File access cannot override this restriction.';
+      if (mapped.readOnly || mapped.python || mapped.serviceReadOnly) return 'This LXC has read-only access.';
+    } else if (id !== undefined || target.name !== node) return 'The selected host changed. Review the machines again.';
+    if (hostFor(session, node)?.username !== 'root') return 'Connect to this node as root in Host access.';
+    return '';
+  }
+
+  async function packageStep(session, target, options) {
+    const reason = packageBlockReason(session, target);
+    check(!reason, 403, reason);
+    check(fields(options, ['action', 'mode', 'id']));
+    const { action, mode, id } = options;
+    check(['start', 'status'].includes(action) && ['refresh', 'upgrade'].includes(mode) &&
+      typeof id === 'string' && /^[a-f0-9]{32}$/.test(id));
+    const { node, vmid: cid, name } = target;
+    const record = hostFor(session, node);
+    const current = () => hostFor(session, node) === record && !packageBlockReason(session, target);
+    check(await permitted(session, '/nodes/' + node, 'Sys.Console'), 403, 'Host console permission is required.');
+    if (cid !== undefined)
+      check(await permitted(session, '/vms/' + cid, 'VM.Console'), 403, 'Container console permission is required.');
+    const inventory = await pve('/cluster/resources', session);
+    const hosts = inventory.filter(g => g.node === node && g.type === 'node');
+    check(hosts.length === 1 && hosts[0].status === 'online',
+      409, 'This host is offline or its inventory changed.');
+    if (cid !== undefined) {
+      const guests = inventory.filter(g => ['lxc', 'qemu'].includes(g.type) && Number(g.vmid) === cid);
+      const [guest] = guests;
+      check(
+        guests.length === 1 && guest.type === 'lxc' && guest.node === node && (guest.name ?? '') === name &&
+          !guest.template && guest.status === 'running' && (action !== 'start' || !guest.lock),
+        409, 'This LXC moved, changed, stopped or is locked. Review the machines again.',
+      );
+    }
+    // Do not yield between rechecking the mapping/transport and issuing the
+    // command. If SSH drops after dispatch, the detached job may still run.
+    check(current(), 409, 'Host access changed. Reconnect and review the machines again.');
+    const result = await readJSON(record, packageCommand({ vmid: cid, id, mode, action }), parsePackageResult, 15000);
+    if (result && current()) return result;
+    return {
+      state: 'unknown',
+      message: 'Could not verify the package job. Check this machine before retrying. The update may still be running.',
+    };
   }
 
   const readFolder = createFolderReader({ check, Problem });
@@ -1717,6 +1804,8 @@ export function createFiles({
     runningPorts,
     containerErrors,
     packageUpdates,
+    packageBlockReason,
+    packageStep,
     hasDirectTarget: (id) => targets.has(Number(id)),
     policyEnabled: policy.enabled,
     access: policy.handle,

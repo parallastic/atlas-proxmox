@@ -2,6 +2,7 @@ import { disabledProps } from './page-help.js';
 import { createElement as h, createRoot, flushSync, memo, useLayoutEffect, useMemo, useRef, useState } from './react.js';
 import { Icon } from './react-ui.js';
 import { reveal } from './motion.js';
+import { PackageBatch } from './package-batch.js';
 
 const now = () => Math.floor(Date.now() / 1000);
 const stamp = (t) => (t ? new Date(t * 1000).toLocaleString() : '—');
@@ -241,14 +242,15 @@ function ReportInfo({ model, report: r, title, checking, showCommands }) {
   ];
 }
 
-function Commands({ title, copy, commandRef }) {
+function Commands({ title, copy, commandRef, open }) {
   return h('details', { className: 'hr-commands', ref: commandRef },
     h('summary', null, icon('SquareTerminal'), 'Commands for ', h('span', null, title)),
-    h('p', null, 'Atlas only copies these commands. Run them on the selected machine. Refreshing package lists requires root access and a network connection. Then select “Check now”.'),
+    h('p', null, 'Atlas only copies these commands. Review and paste them in the selected machine’s console. Refreshing package lists requires root access and a network connection. Then select “Check now”.'),
     commands.map(([text, command]) => h('div', { key: command },
       h('span', null, text), h('code', null, command),
       action('copyCommand', null, e => copy(command, e.currentTarget.parentElement),
-        { 'aria-label': 'Copy ' + command }, icon('Copy')))));
+        { 'aria-label': 'Copy ' + command }, icon('Copy')),
+      open && action('copyAndOpen', 'Copy & open console', e => open(command, e.currentTarget), {}, icon('SquareTerminal')))));
 }
 
 function selectRows(all, { mode, filter, query: text, sort }) {
@@ -480,7 +482,8 @@ function Details({ model, selected, pending, report, filters, setFilters, check,
       : h('div', { className: 'hr-info' },
         h(ReportInfo, { model, report, title, checking: selected === pending, showCommands })),
     access === 'ready' && report && !report.error && h(Packages, { model, report, title, filters, setFilters, check }),
-    h(Commands, { title, copy, commandRef }));
+    h(Commands, { title, copy, commandRef,
+      open: terminal && helpers.copyToConsole && ((command, source) => helpers.copyToConsole(g, command, source)) }));
 }
 
 function Updates({ model }) {
@@ -532,7 +535,7 @@ function Updates({ model }) {
   const status = progress.text ||
     (visible.length < machines.length ? 'Showing ' + visible.length + ' of ' + machines.length + ' · ' : '') +
     (includeContainers ? 'Host and running LXCs' : 'Host only') +
-    ' · Local Debian and Ubuntu APT lists. No downloads or installations.';
+    ' · Checks only read local Debian and Ubuntu APT lists.';
   async function run(indices, connected = ready) {
     if (!connected) return;
     if (job.current || !active() || !indices.length) return;
@@ -574,14 +577,24 @@ function Updates({ model }) {
   },
     h('div', { className: 'panelhead' },
       h('div', { className: 'controls' }, h('h2', null, 'Package updates'), h('span', { className: 'hr-host' }, node)),
-      ready && h('div', { className: 'controls' },
+      h('div', { className: 'controls' },
         action('stop', 'Stop after this machine', stop, { hidden: pending == null, ...disabledProps(progress.stopping && 'Atlas will stop after this machine.') }),
-        action('checkRemaining', 'Check remaining', () => run(remaining), {
+        ready && action('checkRemaining', 'Check remaining', () => run(remaining), {
           hidden: pending != null || !remaining.length || !reports.some(Boolean),
         }),
-        action('checkAll', visible.length === machines.length ? 'Check all' : 'Check filtered',
-          () => run(visible), { className: 'primary', ...disabledProps(pending != null
-            ? 'A package check is already running.' : !visible.length && 'No machines match the current filters.') }, icon('RefreshCw')))),
+        ready && action('checkAll', visible.length === machines.length ? 'Check all' : 'Check filtered',
+          () => run(visible), disabledProps(pending != null
+            ? 'A package check is already running.' : !visible.length && 'No machines match the current filters.'), icon('RefreshCw')),
+        h(PackageBatch, { model, verify, machine: machines[displayed], checking: pending != null,
+          recheck: ready && pending == null && (targets => {
+            narrow('all', '');
+            run(machines.flatMap((machine, idx) => targets.some(t => t.node === node && t.type === machine.type &&
+              t.vmid === machine.vmid && ['succeeded', 'failed'].includes(t.state)) ? [idx] : []));
+          }),
+          invalidate: job => {
+            model.invalidateReports?.(job);
+            setProgress(current => ({ ...current }));
+          } }))),
     ready && h(Coverage, { reports, scope, narrow }),
     h('div', { className: 'hr-summary hr-check-status', role: 'status' },
       ready ? status : machines.length + (machines.length === 1 ? ' host' : ' machines') + ' on ' + node + ' · Package checks require host access.'),

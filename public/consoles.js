@@ -1,5 +1,6 @@
 import { pageHelp, disabledAttrs, setDisabled } from './page-help.js';
 import { capturePanes } from './motion.js';
+import { ask } from './dialogs.js';
 import { canReadErrors } from './access.js';
 import {
   getPrefs,
@@ -201,8 +202,90 @@ export function createWorkspace({
   function identify(t) {
     const meta = t.el.querySelector('.ac-meta');
     meta.querySelector('h2').textContent = titleFor(t);
+    t.target.setAttribute('aria-label', 'Switch console · ' + titleFor(t));
     const mode = t.hostPty ? ptyLabel(t.g) : t.native ? 'Proxmox terminal' : 'Display';
     meta.title = titleFor(t) + ' · ' + label(t.g) + ' · ' + mode;
+  }
+
+  const switchLabel = (g, shell = '') =>
+    g.type === 'node' ? g.node + shell + ' · Host' : name(g) + shell + ' · ' + label(g);
+
+  function switchOptions(open) {
+    const active = new Set(open.map(t => String(t.g.vmid)));
+    const group = (title, items) => items.length ? `<optgroup label="${title}">${items.join('')}</optgroup>` : '';
+    const option = (g, id, reason = '', shell = '') => {
+      const text = switchLabel(g, shell) + (reason ? ' · ' + reason : '');
+      return `<option value="${esc(id)}"${reason ? ' disabled' : ''}>${esc(text)}</option>`;
+    };
+    const running = open.map(t => option(t.g, t.id, t.parked ? 'Offline' : '', t.shell ? ' #' + t.shell : ''));
+    const hosts = [], containers = [], vms = [];
+    for (const n of nodes()) {
+      const id = 'node:' + n.node;
+      if (nodeKey(id) && !active.has(id))
+        hosts.push(option({ ...n, type: 'node' }, id, !enabled() || config().nodeShellEnabled === false
+          ? 'Host shell disabled' : n.status !== 'online' ? 'Offline' : ''));
+    }
+    for (const g of guests()) {
+      const id = String(g.vmid);
+      if (active.has(id) || !['lxc', 'qemu'].includes(g.type)) continue;
+      const reason = !enabled() ? 'Consoles disabled' : locked(g) ? 'Restricted' :
+        g.template ? 'Template' : g.status !== 'running' ? 'Not running' : '';
+      (g.type === 'lxc' ? containers : vms).push(option(g, id, reason));
+    }
+    return group('Open consoles', running) + group('Proxmox hosts', hosts) +
+      group('Containers', containers) + group('Virtual machines', vms);
+  }
+
+  // Swap the positions of two live consoles without changing either PTY.
+  // A new target instead takes the outgoing slot with entirely fresh state.
+  function exchange(source, target, replace) {
+    const order = [...tiles.values()].map(t => t === source ? target : t === target ? source : t);
+    const pinned = getDock();
+    if (focus === source) focus = target;
+    if (replace) remove(source);
+    tiles.clear();
+    for (const t of order) tiles.set(t.id, t);
+    if (pinned?.ids.includes(source.id)) {
+      const ids = pinned.ids.map(id => id === source.id ? target.id : id === target.id ? source.id : id);
+      restoreDock(ids, pinned.side);
+    }
+  }
+
+  async function switchConsole(t) {
+    const option = t.target.selectedOptions[0];
+    t.target.value = t.id;
+    if (!option || option.disabled || option.value === t.id || tiles.get(t.id) !== t) return;
+    const id = option.value;
+    const existing = tiles.get(id);
+    if (existing) {
+      const settle = capturePanes(grid);
+      if (document.fullscreenElement === t.el) document.exitFullscreen();
+      exchange(t, existing, false);
+      layout();
+      t.target.blur();
+      focusConsole(existing);
+      settle?.();
+    } else {
+      const canLeave = () => {
+        if (t.editor?.input?.value) {
+          toast('Send or discard your command draft before switching consoles.');
+          return false;
+        }
+        return canClosePanel(panelKey(t.id));
+      };
+      if (!canLeave()) return;
+      if (t.panel || ['Connected', 'Connecting'].includes(t.el.dataset.state)) {
+        const message = `Disconnect ${titleFor(t)} and open ${option.label} in its place? Running commands may stop.` +
+          (t.panel ? ' Its companion panel will also close.' : '');
+        if (!await ask(message, { title: 'Switch console?', confirmLabel: 'Switch console' })) return;
+        if (tiles.get(t.id) !== t || !canLeave()) return;
+      }
+      const next = find(id);
+      if (!available(next) || primaryFor(id) || switchLabel(next) !== option.textContent)
+        return toast('That machine changed or is already open. Choose a console again.');
+      add(next, { replace: t });
+    }
+    consoleSelected(panelKey(id));
   }
 
   // Only update text and meter widths. Never touch a terminal or its focus.
@@ -476,8 +559,14 @@ export function createWorkspace({
     // Preserve terminal nodes and focus. CSS order places each companion
     // immediately beside its console, even if it opened after other rows.
     const ordered = [...tiles.values()];
+    const options = count && switchOptions(ordered);
     let half = false;
     for (const [index, t] of ordered.entries()) {
+      if (options !== t.options) {
+        t.options = options;
+        t.target.innerHTML = options;
+        t.target.value = t.id;
+      }
       t.el.hidden = docked ? !docked.includes(t.id) : !!focus && focus !== t;
       t.el.style.order = String(docked ? docked.indexOf(t.id) : index * 2);
       const next = visibleTile ? null : ordered[index + 1];
@@ -743,7 +832,7 @@ export function createWorkspace({
     setWall(!desk.classList.contains('wall-mode'));
   }
 
-  function add(g, { restore = false, duplicate = false, savedId, savedMain = false } = {}) {
+  function add(g, { restore = false, duplicate = false, savedId, savedMain = false, replace } = {}) {
     if (!desk) return;
     g = g && find(g.vmid);
     if (!available(g))
@@ -773,8 +862,8 @@ export function createWorkspace({
       focusConsole(existing);
       return panelKey(id);
     }
-    if (slots() >= limit) return full();
-    focus = null;
+    if (!replace && slots() >= limit) return full();
+    if (!replace) focus = null;
     const el = document.createElement('article');
     el.className = 'card ac-tile';
     el.dataset.acId = id;
@@ -782,7 +871,8 @@ export function createWorkspace({
     el.innerHTML = `<div class="ac-bar">
       <span class="ac-grip" tabindex="0" role="slider" aria-valuemin="1" title="Drag onto a pane or use arrow keys to swap"></span>
       <span class="ac-indicator" role="status"></span><div class="ac-meta">
-        <h2></h2><span class="ac-usage"><span>CPU <b>—</b></span><span>RAM <b>—</b></span></span>
+        <div class="select ac-switch"><h2></h2><select class="ac-target"></select>${i('ChevronDown', 14)}</div>
+        <span class="ac-usage"><span>CPU <b>—</b></span><span>RAM <b>—</b></span></span>
       </div>
 <div class="ac-quick">
        ${button('edit-command', i('SquareTerminal', 15) + '<span>Edit command</span>', 'Edit command', 'ib ac-edit')}
@@ -812,6 +902,7 @@ export function createWorkspace({
       g,
       el,
       grip: el.querySelector('.ac-grip'),
+      target: el.querySelector('.ac-target'),
       panel: null,
       native: g.type !== 'qemu',
       actual: false,
@@ -822,6 +913,7 @@ export function createWorkspace({
       dialog: el.querySelector('dialog'),
       version: 0,
     };
+    t.target.onchange = () => switchConsole(t);
     t.dialog.addEventListener('close', () => {
       if (!t.dialog.open) t.dialog.replaceChildren();
     });
@@ -855,10 +947,18 @@ export function createWorkspace({
     updateUsage(t, monitor?.data?.get(base));
     if (t.primary && main) main.primary = false;
     const settle = restore ? null : capturePanes(grid);
-    tiles.set(id, t);
     grid.append(el);
+    if (replace) exchange(replace, t, true);
+    else tiles.set(id, t);
     layout();
     updateFullscreen();
+    // The confirmation can leave the pointer above a different terminal.
+    // Keep focus on the new selector while connecting so hover cannot send
+    // keyboard input to that other session when the dialog disappears.
+    if (replace) {
+      t.target.focus({ preventScroll: true });
+      t.focusOnConnect = true;
+    }
     connect(t);
     if (!restore) el.scrollIntoView({ block: 'nearest' });
     settle?.();
@@ -884,7 +984,13 @@ export function createWorkspace({
     t.message.innerHTML = msg
       ? `${i(busy ? 'Cable' : 'WifiOff', 24)}<p>${esc(msg)}</p>${busy ? '' : button('retry', 'Reconnect', 'Reconnect', 'thin')}`
       : '';
-    if (live && prefs.hover && t.inside && t.el.matches(':hover') && document.hasFocus()) focusConsole(t);
+    if (!busy && t.focusOnConnect) {
+      t.focusOnConnect = false;
+      if (live && document.activeElement === t.target) {
+        t.target.blur();
+        focusConsole(t);
+      }
+    } else if (live && prefs.hover && t.inside && t.el.matches(':hover') && document.hasFocus()) focusConsole(t);
   }
 
   function disconnect(t) {

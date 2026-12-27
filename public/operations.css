@@ -505,6 +505,7 @@ dialog.op-setup-dialog { width: min(680px, calc(100vw - 24px)); }
 .op-setup details + details { margin-top: 5px; }
 .op-command {
   display: flex;
+  flex-wrap: wrap;
   align-items: start;
   gap: 8px;
   border: 1px solid var(--line);
@@ -514,7 +515,8 @@ dialog.op-setup-dialog { width: min(680px, calc(100vw - 24px)); }
   border-radius: 9px;
 }
 .op-command code {
-  flex: 1 1 auto;
+  flex: 1 1 230px;
+  overflow-wrap: anywhere;
   min-width: 0;
   padding: 6px 3px;
   font: .78rem / 1.5 'Atlas Mono', monospace;
@@ -541,6 +543,6 @@ dialog.op-setup-dialog { width: min(680px, calc(100vw - 24px)); }
 @media (max-width: 500px) {
   .op-setup-dialog .modalbody { padding-inline: 14px; }
   .op-command { flex-direction: column; }
-  .op-command code { width: 100%; }
+  .op-command code { width: 100%; flex-basis: auto; }
   .op-command button { align-self: end; }
 }

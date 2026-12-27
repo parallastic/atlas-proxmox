@@ -563,6 +563,37 @@
   letter-spacing: 0;
   min-width: 0;
 }
+.ac-meta .ac-switch {
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  background: transparent;
+  width: fit-content;
+  gap: 4px;
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.ac-meta .ac-switch:hover,
+.ac-meta .ac-switch:focus-within {
+  background: var(--hover);
+  border-color: var(--line);
+}
+.ac-switch:has(select:focus-visible) {
+  border-color: var(--orange);
+}
+.ac-switch > svg {
+  position: static;
+  flex: none;
+}
+.ac-switch .ac-target {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  padding: 0;
+  opacity: 0;
+}
 .ac-usage {
   display: flex;
   flex: none;
@@ -587,7 +618,7 @@
   color: var(--accent);
   min-width: 4.3ch;
 }
-@container pane (min-width: 680px) {
+@container pane (min-width: 770px) {
   .ac-usage b::after {
     content: '';
     display: inline-block;
@@ -716,7 +747,7 @@
 #desk.wall-mode .ac-tile.panel-current {
   box-shadow: 0 0 12px #51a9ff36;
 }
-@container pane (max-width: 679px) {
+@container pane (max-width: 769px) {
   .ac-bar {
     height: 43px;
   }
@@ -749,7 +780,8 @@
     padding-right: 2px;
   }
 }
-@container pane (max-width: 380px) {
+/* Keep the machine picker and usage readable above the action buttons. */
+@container pane (max-width: 560px) {
   .ac-bar {
     height: auto;
     flex-wrap: wrap;
@@ -918,7 +950,7 @@
 .ac-bar .ac-edit span {
   display: none;
 }
-@container pane (min-width: 900px) {
+@container pane (min-width: 980px) {
   .ac-bar .ac-edit {
     width: auto;
     gap: 5px;
@@ -980,7 +1012,7 @@
     from { transform: translateY(4px); opacity: 0; }
   }
 }
-@container pane (min-width: 820px) {
+@container pane (min-width: 880px) {
   .ac-bar .ac-new-shell {
     width: auto;
     gap: 4px;

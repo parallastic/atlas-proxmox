@@ -50,7 +50,9 @@
 
   /* Keep ordinary dashboard sections at their natural size. The inner
      dashboard scrolls as a unit, so its layout switch remains available. */
-  #main > * { flex: none; min-width: 0; }
+  /* On narrow screens .grid uses display: contents, so its children
+     become flex items and must keep their full chart and task heights. */
+  #main > *, #main > .grid > * { flex: none; min-width: 0; }
   #main > :is(.title, .oo-header) { flex-wrap: wrap; }
   #main :is(.oo-choices, .oo-sub) { flex-wrap: wrap; }
   #main > .oo-body {

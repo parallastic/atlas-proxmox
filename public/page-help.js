@@ -1,15 +1,15 @@
 import { icon } from './icons.js';
 
 const help = {
-  overview: 'Compare node health, usage and recent tasks. Filter containers and virtual machines by node, type or state. Open a machine for its console, files and power controls.',
-  consoles: 'Open host shells, container terminals and VM displays. Drag a title bar to swap positions or pin a console alongside another page.',
+  overview: 'Compare node health, usage and recent tasks. Sort CPU and memory by percentage or by cores and GiB used. Filter containers and virtual machines by node, type or state and open one for its console, files and power controls.',
+  consoles: 'Open host shells, container terminals and VM displays. Use the machine name to switch targets in place. Drag a title bar to swap positions or pin a console alongside another page.',
   files: 'Browse files on a host, container or VM. Add a second explorer to transfer files between machines, even on different nodes.',
   services: 'Inspect services inside Linux containers, including their status, logs and listening ports when available. Host services are under Node services.',
   startup: 'Review which machines start with the host, their boot order and delays. Select a node to see its startup sequence.',
   storage: 'Check storage capacity and view volumes on this node. Manage ISO images and container templates when uploads and deletion are enabled.',
   health: 'Check root disk space, backup jobs, the latest visible backups and VM guest access. A listed backup does not confirm that it can be restored.',
   errors: 'Review recent errors reported by the node and its machines. Filter the log to investigate one machine or time period.',
-  updates: 'Compare installed packages with local APT lists on this host and its running Linux containers. Checks need host access and never install packages. Use the Atlas version in the sidebar for Atlas updates.',
+  updates: 'Check local APT lists without installing anything. Update all lets root@pam review machines across nodes, refresh lists or install upgrades and follow the output. Use the sidebar version to update Atlas itself.',
   tasks: 'Review Proxmox jobs such as backups, starts and shutdowns. Open a task to see its outcome and log.',
   users: 'Review Proxmox accounts, groups and permissions for the cluster. Account changes depend on your role and installation settings.',
   cluster: 'See which hosts belong to this Proxmox cluster, review cluster jobs and set up host access for files and package checks.',

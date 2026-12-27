@@ -159,6 +159,31 @@ class Native(unittest.TestCase):
         self.assertEqual(json.loads(host.MAP.read_bytes())['node:peer']['containers'], [200])
         self.assertNotIn(b'FILE_SESSION_NODE', host.ENV.read_bytes())
 
+    def test_direct_install_requires_local_identity_and_keeps_service_out_of_all(self):
+        host.ENV.write_bytes(raw.replace(b'ATLAS_SERVICE_IDS=119\n', b''))
+        original = host.snapshot()
+        with self.assertRaises(SystemExit):
+            self.wizard('pve ' + key, source=('install',))
+        with self.assertRaises(host.Cancelled):
+            self.wizard(first, '', '999', 'q', source=('install',))
+        self.assertEqual(host.snapshot(), original)
+        host.restart.assert_not_called()
+        self.wizard(first, '', '119', 'a', '', 'y', source=('install',))
+        self.assertIn(b'ATLAS_SERVICE_IDS=119\n', host.ENV.read_bytes())
+        self.assertIn(b'FILE_SESSION_NODE=pve\n', host.ENV.read_bytes())
+        self.assertEqual(json.loads(host.MAP.read_bytes())['node:pve'],
+                         dict(host='pve.test', port=22, hostKey=key, containers=[100, 101]))
+
+    def test_direct_install_defaults_do_not_connect_or_save_credentials(self):
+        self.wizard(first, '', '', '', '', '', source=('install',))
+        self.assertFalse(host.MAP.exists())
+        self.assertEqual(host.ENV.read_bytes(), raw)
+        host.restart.assert_not_called()
+        self.wizard(first, '', '', '', '', 'y', source=('install',))
+        self.assertEqual(host.ENV.read_bytes(), raw + b'SFTP_TARGETS_FILE=./certs/targets.json\n')
+        self.assertEqual(json.loads(host.MAP.read_bytes())['node:pve'],
+                         dict(host='pve.test', port=22, hostKey=key, containers=[]))
+
     def test_mismatch_preserves_saved_pins_and_service_permissions(self):
         self.wizard('a', 'y', 'y')
         saved = host.snapshot()

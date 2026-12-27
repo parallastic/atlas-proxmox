@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import { test, after, afterEach } from 'node:test';
+import { setImmediate as turn } from 'node:timers/promises';
+import { JSDOM } from 'jsdom';
+
+const { window } = new JSDOM('<main></main>', { url: 'https://atlas.invalid/', pretendToBeVisual: true });
+const { document, Event } = window;
+Object.assign(globalThis, { window, document, requestAnimationFrame: window.requestAnimationFrame.bind(window),
+  cancelAnimationFrame: window.cancelAnimationFrame.bind(window) });
+window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+const { mountUpdates } = await import('../public/updates-ui.js');
+const { flushSync } = await import('../public/react.js');
+const errors = [];
+window.addEventListener('error', e => errors.push(e.error || e.message));
+const find = selector => document.querySelector(selector);
+const all = selector => [...document.querySelectorAll(selector)];
+const control = key => find('[data-batch="' + key + '"]');
+const target = key => find('[data-target="' + key + '"]');
+const selected = () => all('[data-target]:checked').map(el => el.dataset.target);
+const settle = async () => { await turn(); await turn(); };
+async function click(el) {
+  const b = typeof el === 'string' ? control(el) : el;
+  assert.ok(b && !b.disabled && !b.hidden, 'Unavailable control ' + el);
+  flushSync(() => b.click());
+  await settle();
+}
+const host = node => ({ key: 'node:' + node, type: 'node', name: node, node });
+const machine = (node, vmid) => ({ key: 'lxc:' + vmid, vmid, node, type: 'lxc', name: 'app-' + vmid });
+const inventory = [host('alpha'), machine('alpha', 101), { ...machine('alpha', 102), reason: 'Protected machine' },
+  host('beta'), machine('beta', 201), { ...machine('beta', 202), type: 'qemu', key: 'qemu:202', reason: 'Open the VM console.' }];
+const makeJob = (items, state = 'running') => ({
+  id: 'job', mode: 'upgrade', state,
+  targets: items.map((t, i) => ({ ...t, state: state === 'finished' ? 'succeeded' : i ? 'queued' : 'running' })),
+});
+let view;
+afterEach(() => {
+  view?.unmount();
+  view = undefined;
+  assert.equal(find('dialog'), null);
+  assert.deepEqual(errors.splice(0), []);
+});
+after(() => window.close());
+
+async function fixture(user = 'root@pam', config = { packageBatchEnabled: true }) {
+  const f = { user, config, inventory, calls: [], job: {}, invalidations: [], shells: [], scans: [] };
+  const model = {
+    node: 'alpha', active: () => true, owner: true, mapped: false, machines: [host('alpha')],
+    label: t => t.name, invalidateReports: job => f.invalidations.push(job.id), results: () => null,
+    scan: indices => f.scans.push(indices),
+    openPackageShell: t => f.shells.push([t.key]), openAllPackageShells: rows => f.shells.push(rows.map(t => t.key)),
+    helpers: {
+      user: () => f.user, config: () => f.config,
+      async request(path, body) {
+        const action = path.slice('/api/updates/'.length);
+        f.calls.push([action, body]);
+        if (action === 'plan') return f.plan ? f.plan() : { review: 'review', targets: f.inventory };
+        if (action === 'status') return f.job;
+        if (action === 'stop') return f.job = { ...f.job, state: 'stopping' };
+        assert.equal(action, 'start');
+        f.job = makeJob(f.inventory.filter(t => body.targets.includes(t.key)));
+        if (f.start) return f.start();
+        return f.job;
+      },
+    },
+  };
+  f.model = model;
+  f.open = async () => {
+    view?.unmount();
+    view = mountUpdates(find('main'), model);
+    await settle();
+  };
+  await f.open();
+  return f;
+}
+
+test('connect a missing host in the chooser and keep the original selection and mode', async () => {
+  const f = await fixture();
+  f.inventory = inventory.map(t => t.node === 'beta'
+    ? { ...t, reason: 'Connect first', access: t.type === 'node' ? 'connect' : undefined } : t);
+  f.model.helpers.connectNode = (name, ready) => {
+    assert.equal(name, 'beta');
+    f.inventory = inventory;
+    ready();
+  };
+  await click('open');
+  await click(find('input[value="refresh"]'));
+  await click(target('node:alpha'));
+  await click('access');
+  assert.ok(find('input[value="refresh"]').checked);
+  assert.deepEqual(selected(), ['node:alpha', 'lxc:101']);
+  assert.ok(!target('lxc:201').disabled);
+  assert.deepEqual(f.calls.map(([op]) => op), ['status', 'plan', 'plan']);
+});
+
+test('review spans nodes, excludes disabled machines and requires explicit host selection and final confirmation', async () => {
+  const f = await fixture();
+  assert.ok(find('[data-access=setup]'), 'a missing host on the current page must not hide other nodes');
+  await click('open');
+  assert.deepEqual(selected(), ['lxc:101', 'lxc:201']);
+  assert.ok(target('lxc:102').disabled && target('qemu:202').disabled);
+  assert.match(find('dialog').textContent, /Protected machine/);
+  await click('containers');
+  assert.ok(control('review').disabled);
+  await click('containers');
+  await click(target('node:alpha'));
+  await click('review');
+  assert.match(find('dialog').textContent, /3 machines across 2 nodes/);
+  assert.match(find('dialog').textContent, /Services may restart/);
+  await click('back');
+  await click('review');
+  assert.deepEqual(f.calls, [['status', {}], ['plan', {}]]);
+  await click('start');
+  assert.deepEqual(f.calls[2], ['start', { review: 'review', targets: ['node:alpha', 'lxc:101', 'lxc:201'], mode: 'upgrade', confirm: true }]);
+  assert.equal(all('.ub-output').length, 3);
+  await click('done');
+  assert.equal(find('dialog'), null);
+  assert.equal(control('open'), null);
+  await click('output');
+  await click('stop');
+  assert.deepEqual(f.calls[3], ['stop', { id: 'job' }]);
+  assert.ok(control('stop').disabled);
+});
+
+test('changing scope removes hidden targets and deselects hosts, refresh-only is distinct from upgrade', async () => {
+  const f = await fixture();
+  await click('open');
+  await click(target('node:alpha'));
+  await click(target('node:beta'));
+  const scope = find('dialog select');
+  scope.value = 'beta';
+  flushSync(() => scope.dispatchEvent(new Event('change', { bubbles: true })));
+  assert.deepEqual(selected(), ['lxc:201']);
+  await click(find('input[value=refresh]'));
+  await click('review');
+  assert.match(find('dialog').textContent, /No packages will be installed/);
+  assert.doesNotMatch(find('dialog').textContent, /alpha/);
+  await click('start');
+  assert.deepEqual(f.calls[2][1], { review: 'review', targets: ['lxc:201'], mode: 'refresh', confirm: true });
+  await click('shell');
+  assert.equal(find('dialog'), null);
+  assert.deepEqual(f.shells, [['lxc:201']]);
+});
+
+test('owner and capability checks explain disabled controls without network requests', async () => {
+  const f = await fixture('operator@pam');
+  assert.ok(control('open').disabled);
+  assert.match(control('open').getAttribute('aria-description'), /root@pam/);
+  f.user = 'root@pam';
+  f.config = { packageBatchEnabled: false, packageBatchReason: 'Disabled on this server.' };
+  await f.open();
+  assert.ok(control('open').disabled);
+  assert.match(control('open').getAttribute('aria-description'), /Disabled on this server/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('a lost start response checks the existing job without resubmitting or executing a second start', async () => {
+  const f = await fixture();
+  const post = Promise.withResolvers();
+  f.start = () => post.promise;
+  await click('open');
+  await click('review');
+  const start = control('start');
+  flushSync(() => { start.click(); start.click(); });
+  post.reject(Error('Gateway timeout'));
+  await settle();
+  assert.match(find('[role=alert]').textContent, /Gateway timeout/);
+  assert.equal(control('start'), null);
+  await click('status');
+  assert.equal(all('.ub-output').length, 2);
+  assert.deepEqual(f.calls.map(c => c[0]), ['status', 'plan', 'start', 'status']);
+});
+
+test('a failed inventory can be retried and dismissing a pending review ignores its late result', async () => {
+  const f = await fixture();
+  f.plan = () => { throw Error('Inventory unavailable'); };
+  await click('open');
+  assert.match(find('[role=alert]').textContent, /Inventory unavailable/);
+  const post = Promise.withResolvers();
+  f.plan = () => post.promise;
+  await click('retry');
+  await click('close');
+  f.plan = null;
+  await click('open');
+  post.reject(Error('Late failure'));
+  await settle();
+  assert.deepEqual(selected(), ['lxc:101', 'lxc:201']);
+  assert.equal(find('[role=alert]'), null);
+  assert.deepEqual(f.calls.map(c => c[0]), ['status', 'plan', 'plan', 'plan']);
+});
+
+test('a restored job preserves independent logs, exit codes, restart notices and shell targets', async () => {
+  const f = await fixture();
+  f.job = makeJob([machine('east', 101), machine('west', 201)], 'finished');
+  Object.assign(f.job.targets[0], { log: '<img src=x onerror=alert(1)>', exitCode: 0, rebootRequired: true });
+  Object.assign(f.job.targets[1], { log: 'Package lock held', exitCode: 100, state: 'failed', message: 'APT failed.' });
+  await f.open();
+  assert.deepEqual(f.invalidations, ['job']);
+  await click('output');
+  assert.equal(find('dialog img'), null);
+  assert.match(all('.ub-output')[0].textContent, /Reboot required/);
+  assert.match(all('.ub-output')[1].textContent, /Exit 100/);
+  await click(all('[data-batch=focus]')[1]);
+  assert.equal(all('.ub-output').length, 1);
+  assert.equal(find('pre').textContent, 'Package lock held');
+  const focused = find('.ub-list [aria-pressed=true]');
+  focused.focus();
+  flushSync(() => focused.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })));
+  assert.equal(document.activeElement, find('.ub-list button'));
+  assert.match(find('pre').textContent, /img src=x/);
+  await click('layout');
+  await click('shells');
+  assert.deepEqual(f.shells, [['lxc:101', 'lxc:201']]);
+});
+
+test('live status follows the current job while hidden, stops polling on completion and clears cached reports', async () => {
+  const f = await fixture();
+  f.start = () => {
+    f.job.targets[0] = { ...f.job.targets[0], state: 'succeeded', log: 'Finished earlier.' };
+    f.job.targets[1].state = 'running';
+    return f.job;
+  };
+  await click('open');
+  await click('review');
+  await click('start');
+  await click('done');
+  f.job = makeJob([machine('alpha', 101), machine('beta', 201)], 'finished');
+  f.job.targets[1].state = 'skipped';
+  for (let attempts = 0; !control('open') && attempts < 60; attempts++)
+    await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepEqual(f.invalidations, ['job']);
+  assert.deepEqual(f.calls.map(c => c[0]), ['status', 'plan', 'start', 'status']);
+  assert.deepEqual(f.calls.at(-1)[1], { id: 'job', completed: 1 });
+  assert.ok(control('open'));
+  await click('output');
+  assert.match(find('dialog').textContent, /1 skipped/);
+  assert.match(find('dialog').textContent, /Finished earlier/);
+  assert.equal(control('stop'), null);
+});
+
+test('single-machine shortcut and post-update recheck use the exact target on this node', async () => {
+  const f = await fixture();
+  f.model.mapped = undefined;
+  f.model.machines.push(machine('alpha', 101));
+  await f.open();
+  await click('open');
+  await click('only');
+  assert.deepEqual(selected(), ['node:alpha']);
+  await click('review');
+  await click('start');
+  assert.deepEqual(f.calls.at(-1)[1].targets, ['node:alpha']);
+  f.job = makeJob([host('alpha'), host('beta')], 'finished');
+  await f.open();
+  await click('output');
+  await click('recheck');
+  assert.equal(find('dialog'), null);
+  assert.deepEqual(f.scans, [[0]]);
+});
+
+test('large selections enforce server and shell limits separately from the output grid', async () => {
+  const f = await fixture();
+  f.inventory = Array.from({ length: 129 }, (_, i) => machine('east', i + 100));
+  await click('open');
+  assert.ok(control('review').disabled);
+  await click(target('lxc:101'));
+  await click('review');
+  await click('start');
+  assert.equal(all('.ub-output').length, 1);
+  assert.ok(control('shells').disabled);
+  assert.match(control('shells').getAttribute('aria-description'), /12 consoles/);
+  await click('layout');
+  assert.equal(all('.ub-output').length, 128);
+});

@@ -1,19 +1,43 @@
-import { isIP } from 'node:net';
+import { isIP, SocketAddress } from 'node:net';
 
-// Trust only an explicitly enabled, same-host proxy which APPENDS its peer.
-// The left side of X-Forwarded-For may have been supplied by the caller.
-export function loginSource(req, localProxy) {
-  const peer = req.socket.remoteAddress;
-  if (!localProxy || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer)) return peer;
-  const value = req.headers['x-forwarded-for']?.split(',').at(-1)?.trim();
-  return value && isIP(value) ? value : peer;
+// Use one bucket for equivalent IPv6 spellings and mapped IPv4 sockets.
+function address(value) {
+  if (typeof value !== 'string' || value.includes('%')) return;
+  const family = isIP(value);
+  if (family === 4) return value;
+  if (family === 6) {
+    const ip = new SocketAddress({ address: value, family: 'ipv6' }).address;
+    return ip.startsWith('::ffff:') && ip.includes('.') ? ip.slice(7) : ip;
+  }
 }
 
-export function createLimit(localProxy) {
+function proxyAddress(localProxy, value = '') {
+  if (value === '') return '';
+  const ip = address(value);
+  if (!ip || /^(?:0\.|127\.|22[4-9]\.|2[3-5]\d\.|ff[\da-f]{2}:|::1?$)/.test(ip))
+    throw Error('ATLAS_TRUSTED_PROXY_IP requires one non-loopback unicast IPv4 or IPv6 address.');
+  if (localProxy) throw Error('Choose either ATLAS_LOCAL_PROXY=1 or ATLAS_TRUSTED_PROXY_IP.');
+  return ip;
+}
+
+// Trust exactly one directly connected proxy which appends its client IP.
+// Only the last entry comes from that proxy. Never scan left on bad input.
+export function loginSource(req, localProxy, trustedProxy = '') {
+  const peer = address(req.socket.remoteAddress);
+  if (!peer) return req.socket.remoteAddress;
+  const trusted = localProxy ? peer === '127.0.0.1' || peer === '::1' : peer === trustedProxy;
+  if (!trusted) return peer;
+  const list = req.headers['x-forwarded-for'];
+  if (typeof list !== 'string') return peer;
+  return address(list.slice(list.lastIndexOf(',') + 1).trim()) || peer;
+}
+
+export function createLimit(localProxy, trustedProxyIP) {
+  const proxy = proxyAddress(localProxy, trustedProxyIP);
   const attempts = new Map();
   return (req, username) => {
     const now = Date.now();
-    const source = loginSource(req, localProxy);
+    const source = loginSource(req, localProxy, proxy);
     const user = username.toLowerCase();
     for (const [key, budget] of attempts) if (budget.until <= now) attempts.delete(key);
     // Leave room for someone at a different address to sign in while retaining

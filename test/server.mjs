@@ -41,8 +41,11 @@ test('the sign-in page serves its styles and complete local module graph before 
   assert.match(page.headers.get('cache-control'), /no-store/);
   const html = await page.text();
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
-  const prefix = '/assets/' + version + '/';
-  assert.ok(html.includes(`data-atlas-version="${version}"`));
+  const prefix = '/assets/login/';
+  assert.ok(!html.includes(version) && !html.includes('data-atlas-version'));
+  const current = await fetch(root + '/assets/' + version + '/app.js', { redirect: 'manual' });
+  assert.equal(current.status, 307);
+  assert.equal(current.headers.get('location'), prefix + 'app.js');
   assert.ok(html.includes(`src="${prefix}app.js"`));
   assert.equal(await (await fetch(root + '/index.html?atlasRefresh=test')).text(), html);
   const assets = html.matchAll(/<(?:link|script)\b[^>]*?\b(?:href|src)=['"]([^'"]+)['"]/g);
@@ -71,7 +74,7 @@ test('the sign-in page serves its styles and complete local module graph before 
     'app.js', 'nav.js', 'react.js', 'react-ui.js',
     'explorers.js', 'explorer-picker.js', 'explorers.css',
     'overview-nodes.js', 'overview-nodes.css', 'cluster.js',
-    'viewport.js', 'viewport.css', 'updates-ui.js', 'updates.css',
+    'viewport.js', 'viewport.css', 'updates-ui.js', 'package-batch.js', 'updates.css',
   ];
   for (const file of required)
     assert.ok(visited.has(prefix + file), 'not reachable from index.html: ' + file);
@@ -191,7 +194,8 @@ test('constrained Proxmox gateway', async (t) => {
       req.headers.csrfpreventiontoken === 'sample-csrf'
     )
       return send(null);
-    if (req.url === '/api2/json/cluster/resources') return send([{ type: 'lxc', vmid: 105, user }]);
+    if (req.url === '/api2/json/cluster/resources')
+      return send([{ type: 'lxc', vmid: 105, user }, { type: 'node', node: 'pve', status: 'online' }]);
     if (req.url === '/api2/json/cluster/tasks') return send([{ type: 'vzstart', id: '105' }]);
     if (req.url.includes('/rrddata?')) return send([{ time: 123456 }]);
     if (req.url.endsWith('/status/current')) return send(powerState);
@@ -507,15 +511,25 @@ test('constrained Proxmox gateway', async (t) => {
         assert.deepEqual(response.data, { cwd: '/root' });
         assert.equal((await browser('sftp/connect', { cookie, body: { vmid: 105 } })).status, 400);
         const service = (vmid, node = 'pve') => browser('services', { cookie, body: { node, vmid } });
+        const hostStatus = (node) => browser('host-session', { cookie, body: { node } });
+        assert.deepEqual((await hostStatus('pve')).data, { connected: true });
+        assert.equal((await hostStatus('lab')).data.code, 'HOST_NOT_MAPPED');
         for (const vmid of [106, 107, 108, 109]) {
           const result = await service(vmid);
           assert.equal(result.data.status, vmid === 106 ? 'stopped' : 'unavailable');
           assert.deepEqual(result.data.services, []);
+          if (vmid === 107) assert.match(result.data.reason, /VM\.Console/);
+          if (vmid === 108) assert.match(result.data.reason, /Templates/);
+          assert.equal(result.data.access, vmid === 109 ? 'setup' : undefined);
         }
         assert.equal((await service(105, 'lab')).data.status, 'unavailable');
         hostConsole = false;
         try {
-          assert.equal((await service(105)).data.status, 'unavailable');
+          assert.match((await hostStatus('pve')).data.error, /Sys\.Console/);
+          const denied = (await service(105)).data;
+          assert.equal(denied.status, 'unavailable');
+          assert.match(denied.reason, /Sys\.Console/);
+          assert.equal(denied.access, undefined);
         } finally {
           hostConsole = true;
         }
@@ -876,7 +890,8 @@ test('constrained Proxmox gateway', async (t) => {
       assert.ok((await app('services', { cookie, body: { ...body, ...override } })).status >= 400);
     assert.equal(calls.length, before);
     for (const [vmid, expected] of [
-      [105, { onboot: true, order: 0, up: 15, down: 90, status: 'unavailable', services: [] }],
+      [105, { onboot: true, order: 0, up: 15, down: 90, status: 'unavailable', services: [],
+        access: 'setup', reason: 'Include this LXC in the file map for its current node in Host access.' }],
       [106, { onboot: false, order: null, up: null, down: null, status: 'stopped', services: [] }],
     ]) {
       const count = calls.length;
@@ -916,6 +931,12 @@ test('constrained Proxmox gateway', async (t) => {
     });
     assert.equal(owner.status, 200);
     const cookie = owner.headers.get('set-cookie').split(';')[0];
+    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
+    const signedIn = await (await fetch(root, { headers: { cookie } })).text();
+    assert.ok(signedIn.includes(`data-atlas-version="${version}"`));
+    assert.ok(signedIn.includes(`src="/assets/${version}/app.js"`));
+    const stale = await fetch(root + '/assets/0.0.1/app.js', { headers: { cookie }, redirect: 'manual' });
+    assert.equal(stale.headers.get('location'), `/assets/${version}/app.js`);
     const pending = [url],
       seen = new Set();
     while (pending.length) {

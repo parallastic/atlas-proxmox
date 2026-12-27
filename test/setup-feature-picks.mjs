@@ -32,6 +32,20 @@ function menu(answers, existing = false) {
 const defaults = ['ENABLE_CONSOLE=1', 'ENABLE_NODE_SHELL=1'];
 const management = ['ENABLE_POWER=1', 'ENABLE_MACHINE_SETTINGS=1', 'ENABLE_MACHINE_CREATE=1'];
 
+test('Admin controls is an editable opt-in without changing separate privileged controls', () => {
+  const { flags, output } = menu(['A', 'a', '']);
+  assert.match(output, /\[A\] +Admin controls/);
+  assert.match(output, /Network or firewall changes can block access/);
+  assert.deepEqual(flags, [
+    ...defaults, 'ENABLE_POWER=1', 'ENABLE_SNAPSHOT=1', 'ENABLE_BACKUP=1', 'ENABLE_MACHINE_SETTINGS=1',
+    'ENABLE_UPLOAD=1', 'ENABLE_NETWORK_ADMIN=1', 'ENABLE_FIREWALL_ADMIN=1', 'ENABLE_SERVICE_ADMIN=1',
+    'ENABLE_MACHINE_CREATE=1',
+  ]);
+  assert.deepEqual(menu(['A', 'f', '4', '10,12', '', '']).flags,
+    flags.filter(k => !k.includes('ADMIN')));
+  assert.deepEqual(menu(['A', 'Q']).flags, []);
+});
+
 test('Manage machines is opt-in, idempotent and editable with the existing shortcuts and menu', () => {
   const initial = menu(['']);
   assert.deepEqual(initial.flags, defaults);

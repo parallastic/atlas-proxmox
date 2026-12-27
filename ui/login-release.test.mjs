@@ -52,7 +52,13 @@ test('a packaged release opens Overview after sign-in and reload and bounds stal
     const page = await getPage(`http://127.0.0.1:${server.address().port}${url.pathname}${url.search}`);
     assert.equal(page.status, 200);
     const virtualConsole = new VirtualConsole().on('jsdomError', error => errors.push(error.message));
-    const { window } = new JSDOM(await page.text(), { url: url.href, pretendToBeVisual: true, virtualConsole });
+    const entry = await page.text();
+    assert.ok(!entry.includes(version));
+    // The mock login has no real server cookie. Model the signed-in document
+    // verified against an actual session in test/server.mjs.
+    const html = signedIn ? entry.replace('<html ', `<html data-atlas-version="${version}" `)
+      .replaceAll('/assets/login/', '/assets/' + version + '/') : entry;
+    const { window } = new JSDOM(html, { url: url.href, pretendToBeVisual: true, virtualConsole });
     try {
       window.matchMedia = query => Object.assign(new window.EventTarget(), { matches: query.includes(': reduce') });
       window.ResizeObserver = class { observe() {} disconnect() {} };
@@ -68,12 +74,14 @@ test('a packaged release opens Overview after sign-in and reload and bounds stal
         globalThis[key] = window[key].bind(window);
       localStorage.setItem('atlas.refresh', '0');
       Object.assign(sessionStorage, storage);
-      assert.equal(document.documentElement.dataset.atlasVersion, version);
-      assert.equal(document.querySelector('script[type=module]').src, origin + '/assets/' + version + '/app.js');
+      assert.equal(document.documentElement.dataset.atlasVersion, signedIn ? version : undefined);
+      assert.equal(document.querySelector('script[type=module]').src, origin + '/assets/' + (signedIn ? version : 'login') + '/app.js');
       // Run the production entry point again with the same server session.
       await import('../public/app.js?' + phase);
       await nextTurn();
       if (phase === 'login') {
+        assert.equal(document.querySelector('.authhead .brand')?.textContent, 'Atlas');
+        assert.equal(document.querySelector('.atlas-version'), null);
         const form = document.querySelector('#sign');
         assert.ok(form, document.body.textContent.trim());
         form.elements.username.value = username;

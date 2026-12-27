@@ -13,6 +13,7 @@ import { SFTP } from 'ssh2/lib/protocol/SFTP.js';
 import { createServer } from 'node:https';
 import { createAtlas } from '../server.mjs';
 import { createFiles } from '../src/sftp.mjs';
+import { packageCommand } from '../src/package-runner.mjs';
 import { readerProgram } from '../src/lxc-read-only.mjs';
 
 const { Server, Client, utils } = ssh2;
@@ -1007,7 +1008,10 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
           await assert.rejects(run(action, { ...body, path }), { status: 403 });
         await assert.rejects(app.extraShell(user, 'pve', vmid, true), { status: 403 });
         await assert.rejects(app.packageUpdates(user, { node: 'pve', type: 'lxc', vmid }), { status: 403 });
-        assert.equal(await app.runningServices(user, 'pve', vmid), null);
+        const services = await app.runningServices(user, 'pve', vmid);
+        assert.equal(services.status, 'unavailable');
+        assert.match(services.reason, /read-only/);
+        assert.equal(services.access, undefined);
         assert.equal(commands.length, before);
       }
       guestAllowed = false;
@@ -1025,7 +1029,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       ...hostOptions,
       env,
       async pve(url) {
-        if (url === '/cluster/resources?type=node') return [{ node: 'pve', type: 'node', status: 'online' }];
+        if (url === '/cluster/resources') return [{ node: 'pve', type: 'node', status: 'online' }];
         return hostOptions.pve(url);
       },
     });
@@ -1341,8 +1345,9 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
           ...autoOptions,
           env: { ...autoOptions.env, SFTP_TARGETS_FILE: map },
           async pve(url) {
-            if (url === '/cluster/resources?type=node')
+            if (url === '/cluster/resources')
               return [
+                { node: 'other', type: 'lxc', vmid: 103, status: 'running' },
                 { node: 'pve', type: 'node', status: 'online' },
                 { node: 'other', type: 'node', status: online ? 'online' : 'offline' },
               ];
@@ -1372,21 +1377,23 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         const original = await read(primary);
         assert.notEqual(original, 'second');
         assert.equal((await run('targets')).hosts[1].session, undefined);
-        assert.equal(await app.runningServices(user, 'other', 103), null);
+        assert.equal((await app.runningServices(user, 'other', 103)).access, 'connect');
         assert.equal(secondAuth, 0);
         await assert.rejects(app.hostSession(operator, secondary), { status: 403 });
-        await assert.rejects(app.hostSession(user, { node: 'unknown', password: 'sample' }), { status: 403 });
+        await assert.rejects(app.hostSession(user, { node: 'unknown', password: 'sample' }), {
+          status: 403, publicCode: 'HOST_NOT_MAPPED',
+        });
         await assert.rejects(app.hostSession(user, { ...secondary, host: 'elsewhere' }), { status: 400 });
         await assert.rejects(app.hostSession(user, { ...secondary, password: 'PVE:ticket' }), { status: 403 });
         online = false;
-        await assert.rejects(connect(), { status: 409 });
+        await assert.rejects(connect(), { status: 409, message: /offline/ });
         online = true;
         allowed = false;
-        await assert.rejects(connect(), { status: 403 });
+        await assert.rejects(connect(), { status: 403, message: /Sys\.Console/ });
         allowed = true;
         const wrong = make(hostKey);
         await assert.rejects(wrong.hostSession(user, { ...secondary, password: 'secondary-only' }), {
-          status: 403,
+          status: 403, message: /identity/,
         });
         assert.equal(secondAuth, 0, 'never submit passwords before verifying the pinned node');
         const body = { ...secondary, password: 'secondary-only' };
@@ -1406,16 +1413,16 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         assert.equal(await read(extra), 'second');
         assert.equal(await read(primary), original);
         await assert.rejects(run('read', { ...extra, vmid: primary.vmid, path }), { status: 409 });
-        assert.equal(await app.runningServices(user, 'other', 101), null);
-        assert.equal(await app.runningServices(user, 'pve', 103), null);
-        assert.equal(await app.runningServices(other, 'other', 103), null);
+        assert.equal((await app.runningServices(user, 'other', 101)).access, 'setup');
+        assert.equal((await app.runningServices(user, 'pve', 103)).access, 'setup');
+        assert.equal((await app.runningServices(other, 'other', 103)).access, 'connect');
         assert.deepEqual(
           (await app.runningServices(user, 'other', 103)).services.map((v) => v.name),
           ['second.service'],
         );
         assert.match(remoteCommands[0], /lxc-attach -n 103 /);
         allowed = false;
-        assert.equal(await app.runningServices(user, 'other', 103), null);
+        assert.match((await app.runningServices(user, 'other', 103)).reason, /Sys\.Console/);
         await assert.rejects(read(extra), { status: 403 });
         assert.equal(await read(primary), original);
         allowed = true;
@@ -1433,7 +1440,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         app.prune();
         await logout;
         await assert.rejects(status(), { status: 403 });
-        assert.equal(await app.runningServices(user, 'other', 103), null);
+        assert.match((await app.runningServices(user, 'other', 103)).reason, /Sign in/);
         await assert.rejects(read(primary), { status: 401 });
         user.expired = false;
         assert.equal((await status()).connected, false);
@@ -1828,6 +1835,135 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       delete gate.disk;
       user.expired = true;
       auto.prune();
+    }
+  });
+  await t.test('package jobs require a pinned root session and writable, non-service targets', async () => {
+    const map = join(tmp, 'package-targets.json');
+    const env = {
+      SFTP_TARGETS_FILE: map, ATLAS_SERVICE_IDS: '111,112', PROTECTED_IDS: '102,113',
+      ATLAS_FILE_POLICY: join(tmp, 'package-policy.json'),
+    };
+    writeFileSync(map, JSON.stringify({
+      'node:pve': { ...target, containers: [101, 102, 111], writableProtected: [102], serviceReadOnly: [112], pythonReadOnly: [113] },
+      'node:other': { ...target, containers: [103] },
+    }));
+    const online = { type: 'node', node: 'pve', status: 'online' };
+    const options = {
+      ...hostOptions, env,
+      async pve(path) {
+        if (path === '/cluster/resources') return [online, ...guestList];
+        if (path === '/access/permissions?path=%2Fnodes%2Fother') return {};
+        return hostOptions.pve(path);
+      },
+    };
+    const app = createFiles(options);
+    const user = { ...root };
+    const host = { type: 'node', node: 'pve', name: 'pve' };
+    const lxc = { type: 'lxc', node: 'pve', name: '', vmid: 101 };
+    const start = { id: 'a'.repeat(32), action: 'start', mode: 'upgrade' };
+    const count = commands.length;
+    const blocked = (g, account = user) => app.packageBlockReason(account, g);
+    try {
+      for (const flag of ['ENABLE_PACKAGE_UPDATES', 'ENABLE_CONSOLE', 'ENABLE_NODE_SHELL']) {
+        const off = createFiles({ ...options, env: { ...env, [flag]: '0' } });
+        assert.match(off.packageBlockReason(user, host), /disabled|Enable consoles/);
+      }
+      assert.match(blocked(host), /Connect/);
+      await assert.rejects(app.packageStep(user, host, start), { status: 403 });
+      assert.equal((await app.hostSession(user, { node: 'pve', password: 'sample' })).connected, true);
+      assert.equal(blocked(host), '');
+      assert.equal(blocked(lxc), '');
+      assert.match(blocked(host, { username: 'tester@pam', hostAccess: true, atlasOwner: true }), /root@pam/);
+      assert.match(blocked(host, { ...root }), /Connect/);
+      assert.match(blocked({ ...lxc, node: 'other', vmid: 103 }), /Connect/);
+      for (const vmid of [102, 103, 111, 112, 113, 999, '101']) {
+        const guest = { ...lxc, vmid };
+        assert.ok(blocked(guest));
+        await assert.rejects(app.packageStep(user, guest, start), { status: 403 });
+      }
+      for (const g of [{ ...host, vmid: 101 }, { ...host, name: 'other' }, { ...lxc, type: 'qemu' }])
+        await assert.rejects(app.packageStep(user, g, start), { status: 403 });
+      for (const extra of [{ command: 'extra' }, { id: 'bad' }, { action: 'bad' }, { mode: 'bad' }])
+        await assert.rejects(app.packageStep(user, lxc, { ...start, ...extra }), { status: 400 });
+      const { revision } = await app.access(user, {});
+      await app.access(user, { node: 'pve', vmid: 101, mode: 'read', revision, confirm: true });
+      assert.match(blocked(lxc), /read-only/);
+      await assert.rejects(app.packageStep(user, lxc, start), { status: 403 });
+      assert.equal(commands.length, count);
+    } finally {
+      user.expired = true;
+      app.prune();
+    }
+  });
+  await t.test('package jobs bind each dispatch to fresh PVE placement, permissions and fixed commands', async () => {
+    const host = { type: 'node', node: 'pve', name: 'pve' };
+    const lxc = { type: 'lxc', node: 'pve', name: 'app', vmid: 101 };
+    const start = { id: 'f'.repeat(32), action: 'start', mode: 'upgrade' };
+    const status = { ...start, action: 'status' };
+    const user = { ...root };
+    let guest = { ...lxc, status: 'running' }, online = true, expire = false, extra = [];
+    const app = createFiles({
+      ...autoOptions,
+      async pve(path) {
+        if (path !== '/cluster/resources') return hostOptions.pve(path);
+        if (expire) user.expired = true;
+        return [{ ...host, status: online ? 'online' : 'offline' }, guest, ...extra];
+      },
+    });
+    const count = commands.length;
+    try {
+      assert.equal(await app.signIn(user, 'sample'), true);
+      nodeAllowed = false;
+      await assert.rejects(app.packageStep(user, host, start), { status: 403 });
+      await assert.rejects(app.packageStep(user, lxc, start), { status: 403 });
+      nodeAllowed = true;
+      guestAllowed = false;
+      await assert.rejects(app.packageStep(user, lxc, start), { status: 403 });
+      guestAllowed = true;
+      online = false;
+      await assert.rejects(app.packageStep(user, host, start), { status: 409 });
+      online = true;
+      for (const change of [{ node: 'other' }, { name: 'renamed' }, { lock: 'migrate' }, { template: 1 }, { status: 'stopped' }, { type: 'qemu' }]) {
+        guest = { ...lxc, status: 'running', ...change };
+        await assert.rejects(app.packageStep(user, lxc, start), { status: 409 });
+      }
+      guest = { ...lxc, status: 'running' };
+      for (const duplicate of [{ ...guest, node: 'other' }, { ...guest, type: 'qemu' }, { ...host, status: 'online' }]) {
+        extra = [duplicate];
+        await assert.rejects(app.packageStep(user, lxc, start), { status: 409 });
+      }
+      extra = [];
+      assert.equal(commands.length, count);
+      const running = { state: 'running', phase: 'starting', log: '' };
+      const done = { state: 'succeeded', phase: 'complete', log: 'done', exitCode: 0, rebootRequired: true };
+      gate.report = JSON.stringify(running);
+      assert.deepEqual(await app.packageStep(user, lxc, start), running);
+      assert.equal(commands.at(-1), packageCommand({ ...start, vmid: 101 }));
+      guestAllowed = false;
+      await assert.rejects(app.packageStep(user, lxc, status), { status: 403 });
+      guestAllowed = true;
+      gate.report = JSON.stringify(done);
+      assert.deepEqual(await app.packageStep(user, lxc, status), done);
+      assert.equal(commands.at(-1), packageCommand({ ...status, vmid: 101 }));
+      const refresh = { ...start, mode: 'refresh', id: 'b'.repeat(32) };
+      assert.deepEqual(await app.packageStep(user, host, refresh), done);
+      assert.equal(commands.at(-1), packageCommand(refresh));
+      gate.report = 'private response';
+      const uncertain = await app.packageStep(user, host, status);
+      assert.equal(uncertain.state, 'unknown');
+      assert.doesNotMatch(JSON.stringify(uncertain), /private/);
+      delete gate.report;
+      gate.fail = true;
+      assert.equal((await app.packageStep(user, lxc, start)).state, 'unknown');
+      expire = true;
+      await assert.rejects(app.packageStep(user, lxc, start), { status: 409 });
+      assert.equal(commands.length, count + 5);
+    } finally {
+      delete gate.report;
+      delete gate.fail;
+      nodeAllowed = guestAllowed = true;
+      user.expired = true;
+      app.prune();
     }
   });
   await t.test('package inspection requires a pinned node and an active, authorized, running target', async () => {

@@ -139,6 +139,32 @@ function wizard(t, commands, input) {
   return result.stdout;
 }
 
+test('native host review offers Enter on PVE and direct installs, with a safe skip and retry path', t => {
+  const fresh = `
+    operation=install
+    atlas_host_access() { echo "PVE:$*"; }
+    atlas_access_inside() { echo "LXC:$*"; }
+  `;
+  const pve = wizard(t, fresh + 'atlas_offer_host_access 119', 'typo\n\n');
+  assert.match(pve, /Choose 1 to review or S to skip/);
+  assert.match(pve, /PVE:119 install/);
+  assert.match(pve, /bash setup.sh --host-access 119/);
+  assert.doesNotMatch(pve, /LXC:/);
+  const direct = wizard(t, fresh + 'atlas_offer_host_access', '\n');
+  assert.match(direct, /LXC:install/);
+  assert.match(direct, /bash \/opt\/atlas\/current\/setup.sh --host-access/);
+  const skipped = wizard(t, fresh + 'atlas_offer_host_access 119', 's\n');
+  assert.match(skipped, /Host access skipped/);
+  assert.doesNotMatch(skipped, /PVE:|LXC:/);
+  const failed = wizard(t, fresh + 'atlas_host_access() { return 1; }; atlas_offer_host_access 119', '\n');
+  assert.match(failed, /Atlas was installed.*did not finish/);
+  assert.match(failed, /continued/);
+  for (const setup of ['operation=update', 'atlas_tty=no']) {
+    const output = wizard(t, fresh + setup + '; atlas_offer_host_access 119', '1\n');
+    assert.doesNotMatch(output, /PVE:|LXC:|Review access/);
+  }
+});
+
 for (const action of ['install', 'update']) {
   test(`existing LXC ${action} retries invalid IDs and confirmations at the same step`, t => {
     const commands = `operation=${action}; atlas_existing_lxc; [[ $atlas_ctid == 119 ]]`;
@@ -328,6 +354,7 @@ test('installer prefers loopback, registers the service container and rejects ma
  assert.match(read('.env'),/^ATLAS_SERVICE_IDS=120$/m);
  assert.match(read('.env'),/^ATLAS_BIND_IP=127\.0\.0\.1$/m);
  assert.match(read('.env'),/^ATLAS_LOCAL_PROXY=0$/m);
+ assert.match(read('.env'),/^ATLAS_TRUSTED_PROXY_IP=$/m);
 });
 
 test('PVE file setup reads the local public fingerprint and uses a trusted helper in the selected LXC', () => {
@@ -374,10 +401,18 @@ test('PVE file setup reads the local public fingerprint and uses a trusted helpe
     }
     [[ "$MODE" != badkey && "$MODE" != standalone ]] || ask() { answer=1; }
     [[ "$MODE" != interactive ]] || ask() { IFS= read -r answer || exit 4; }
-    atlas_host_access "$ID"
+    if [[ $MODE == install ]]; then
+      ask() { exit 9; }
+      atlas_host_access "$ID" install
+    else
+      atlas_host_access "$ID"
+    fi
   `], { cwd: root, env: { PATH: '/usr/bin:/bin', MODE: mode, ID: id }, input, encoding: 'utf8', timeout: 5000 });
   const local = probe('1');
   assert.equal(local.status, 0, local.stderr);
+  const fresh = probe('install');
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(fresh.stdout, local.stdout);
   assert.equal(local.stdout, '119\npve\nSHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n100 media\n119 atlas\n200 -\n');
   assert.equal(probe('2').stdout, 'remote\n');
   const retry = probe('interactive', '', 'typo\n100\n119\n3\n2\n');

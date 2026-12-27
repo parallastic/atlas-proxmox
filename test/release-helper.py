@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import pty
+import select
 from pathlib import Path
 import sys
 import subprocess
@@ -386,6 +388,33 @@ class TestRelease(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'inside the Atlas LXC'):
                 release.main(['--expect', SHA])
 
+    def test_enter_before_prompt_does_not_approve_a_restart(self):
+        # Preload a real terminal line before starting the confirmation routine.
+        for answer, approved in ((b'\n', True), (b'q\n', False)):
+            master, slave = pty.openpty()
+            with os.fdopen(master, 'rb+', buffering=0) as terminal, os.fdopen(slave, 'rb') as tty:
+                terminal.write(b'\n')
+                script = 'import runpy, sys; confirm = runpy.run_path(sys.argv[1])["confirm_update"]; sys.exit(0 if confirm("4.9.8") else 1)'
+                with subprocess.Popen([sys.executable, '-IBc', script, release.__file__],
+                                      stdin=tty, stdout=tty, stderr=tty) as proc:
+                    try:
+                        output = b''
+                        while b'Q to cancel' not in output:
+                            self.assertTrue(select.select([terminal], [], [], 5)[0], output)
+                            output += terminal.read(4096)
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            proc.wait(timeout=0.2)
+                        terminal.write(answer)
+                        self.assertEqual(proc.wait(timeout=5), 0 if approved else 1)
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+
+    def test_unavailable_input_flush_requires_exact_confirmation(self):
+        with patch.object(sys.stdin, 'isatty', return_value=True), patch.object(sys.stdout, 'isatty', return_value=True), \
+             patch.object(release.termios, 'tcflush', side_effect=OSError), patch('builtins.input', return_value=''):
+            self.assertFalse(release.confirm_update(LATEST))
+
     def check_confirmation(self, run, mode):
         exact = 'UPDATE ' + LATEST
         cases = [
@@ -404,8 +433,14 @@ class TestRelease(unittest.TestCase):
                 release.lookup.reset_mock()
                 with self.subTest(answers=answers), patch('builtins.input', side_effect=answers) as prompt, \
                      patch.object(sys.stdin, 'isatty', return_value=terminal_in), \
-                     patch.object(sys.stdout, 'isatty', return_value=terminal_out):
+                     patch.object(sys.stdout, 'isatty', return_value=terminal_out), \
+                     patch.object(release.termios, 'tcflush') as flush:
                     release.main(['--expect', SHA])
+                    if terminal_in and terminal_out:
+                        self.assertEqual(flush.call_count, len(answers))
+                        flush.assert_called_with(sys.stdin, release.termios.TCIFLUSH)
+                    else:
+                        flush.assert_not_called()
                     release.lookup.assert_called_once()
                     self.assertEqual(prompt.call_count, len(answers))
                     self.assertIn('Press Enter to update' if terminal_in and terminal_out else 'Type ' + exact,

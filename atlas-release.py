@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import termios
 import time
 from pathlib import Path
 
@@ -429,10 +430,16 @@ def confirm_update(latest):
     # exact versioned answer for existing scripts and redirected terminals.
     interactive = sys.stdin.isatty() and sys.stdout.isatty()
     expected = 'UPDATE ' + latest
-    prompt = (f'Press Enter to update to {latest} or Q to cancel: ' if interactive
-              else f'Type {expected} to proceed, or press Enter to cancel: ')
     while True:
         try:
+            if interactive:
+                try:
+                    termios.tcflush(sys.stdin, termios.TCIFLUSH)
+                except (termios.error, OSError, ValueError):
+                    # Never allow a buffered newline to approve a restart.
+                    interactive = False
+            prompt = (f'Press Enter to update to {latest} or Q to cancel: ' if interactive
+                      else f'Type {expected} to proceed, or press Enter to cancel: ')
             answer = input(prompt)
         except (EOFError, KeyboardInterrupt):
             print()

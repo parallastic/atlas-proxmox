@@ -3,6 +3,7 @@ import { after, beforeEach, test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { icon } from '../public/icons.js';
+import { copyToConsole } from '../public/access.js';
 import { dismissContext, installContext } from '../public/context.js';
 import { connectHost, showNodeSetup, showOperations } from '../public/operations.js';
 
@@ -207,9 +208,50 @@ test('the guide keeps the selected LXC in view and reserves read-only Atlas acce
   showNodeSetup('alpha', guide, 111);
   assert.match(overlay.textContent, /read-only access to Atlas LXC 111.*Only Atlas owners/);
   await copy('helper');
-  assert.deepEqual(copied, [native]);
+  assert.deepEqual(copied, [native + ' 111']);
   showNodeSetup('beta', guide, 111);
-  assert.doesNotMatch(overlay.textContent, /LXC 111/);
+  assert.doesNotMatch(overlay.textContent, /Include LXC 111|read-only access to Atlas LXC 111/);
+});
+
+function accessGuide() {
+  const opened = [];
+  const atlas = { type: 'lxc', vmid: 119, node: 'alpha', status: 'running', name: 'atlas' };
+  const h = {
+    ...helpers, guests: () => [atlas],
+    config: () => ({ ...helpers.config(), atlasServiceIds: [119], nativeLxc: true }),
+    canHostShell: () => true, hostShell: node => opened.push(node),
+    openMachine: (id, op) => opened.push([id, op]), toast: () => {},
+    copyToConsole: (...args) => copyToConsole(h, ...args),
+  };
+  return { opened, show: () => showNodeSetup('beta', h) };
+}
+
+test('copy and open uses the Atlas host, the requested node and the registered container separately', async () => {
+  const { opened, show } = accessGuide();
+  for (const key of ['helper', 'summary', 'installed']) {
+    show();
+    $('[data-open-setup=' + key + ']').click();
+    await Promise.resolve();
+    assert.equal(overlay.open, false);
+  }
+  assert.deepEqual(opened, ['alpha', 'beta', [119, 'console']]);
+  assert.deepEqual(copied, [native + ' 119', summary, 'bash /opt/atlas/current/setup.sh --host-access']);
+});
+
+test('clipboard denial or a replaced guide never opens a console', async () => {
+  const { opened, show } = accessGuide();
+  show();
+  clipboard.writeText = async () => { throw Error('Denied'); };
+  $('[data-open-setup=helper]').click();
+  await Promise.resolve();
+  assert.equal(window.getSelection().toString(), native + ' 119');
+  assert.match($('.op-setup-status').textContent, /Ctrl\+C/);
+  clipboard.writeText = async line => copied.push(line);
+  $('[data-open-setup=summary]').click();
+  show();
+  await Promise.resolve();
+  assert.deepEqual(opened, []);
+  assert.equal(overlay.open, true);
 });
 
 test('only owners can open guidance, and only for known nodes', async () => {

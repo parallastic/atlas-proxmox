@@ -1,5 +1,5 @@
 import { showInfrastructure } from './infrastructure.js';
-import { isOwner, hasHostAccess, hostName, canUseSudo } from './access.js';
+import { isOwner, hasHostAccess, hostName, canUseSudo, atlasContainer, consoleReason } from './access.js';
 const inspect = (h, view, node = h.currentNode(), extra = {}) =>
   h.request('/api/operations', { view, node, ...extra });
 const modalActive = (h, el) => h.overlay.open && h.overlay.contains(el);
@@ -156,13 +156,24 @@ export function showNodeSetup(node, h, vmid) {
   const { i, esc, overlay } = h;
   const name = esc(node);
   const mapped = configuredNodes.includes(node);
+  const atlas = atlasContainer(h);
+  const home = atlas ? h.nodes().find(n => n.node === atlas.node) : h.nodes().length === 1 ? host : null;
+  const hostTarget = n => n && { type: 'node', node: n.node };
+  const actions = new Map();
   const additional = configuredNodes.length > 0;
   const target = vmid && h.guests().find(g => g.type === 'lxc' && g.node === node && g.vmid === vmid);
   const method = (key, label) =>
     `<button type="button" data-install="${key}" aria-pressed="${key === 'native'}">${label}</button>`;
-  const command = (key, label, code) =>
-    `<div class="op-command"><code tabindex="0">${esc(code)}</code>
-      <button type="button" class="thin" data-copy-setup="${key}" aria-label="Copy ${label}">${i('Copy', 14)}Copy</button></div>`;
+  const command = (key, label, code, destination) => {
+    const reason = destination && consoleReason(h, destination);
+    const where = destination?.vmid ? 'LXC ' + destination.vmid : destination?.node;
+    const open = destination && !reason && h.copyToConsole;
+    if (open) actions.set(key, { code, destination });
+    return `<div class="op-command"><code tabindex="0">${esc(code)}</code>
+      <button type="button" class="thin" data-copy-setup="${key}" aria-label="Copy ${label}">${i('Copy', 14)}Copy</button>
+      ${open ? `<button type="button" class="thin" data-open-setup="${key}">${i('SquareTerminal', 14)}Copy &amp; open ${esc(where)}</button>` : ''}</div>
+      ${reason && h.copyToConsole ? '<p>' + esc(reason) + '</p>' : ''}`;
+  };
   h.modal(
     (mapped ? 'Manage file access · ' : 'Set up host access · ') + name,
     `<section class="op-setup">
@@ -181,7 +192,7 @@ export function showNodeSetup(node, h, vmid) {
   const panel = overlay.querySelector('.op-setup');
   const steps = panel.querySelector('ol');
   const status = panel.querySelector('[role=status]');
-  const summary = command('summary', 'read-only host summary command', publicSummary);
+  const summary = () => command('summary', 'read-only host summary command', publicSummary, hostTarget(host));
   const restart = 'Saving restarts Atlas, disconnects consoles and signs everyone out.';
   const connect = destination => `Sign back in with your PAM account and open <strong>Cluster → ${destination} → Host access</strong>. If prompted, enter that host’s password for this session.`;
   function nativeSteps() {
@@ -189,23 +200,26 @@ export function showNodeSetup(node, h, vmid) {
       ? `Choose read-only access to <strong>Atlas LXC ${esc(vmid)}</strong>. Only Atlas owners can browse it.`
       : (target ? `Include <strong>LXC ${esc(vmid)}</strong> in the container list.` : 'Allow only the containers you need.') +
         ' Files may be edited or deleted. Optional access to the Atlas LXC is read-only and limited to owners.';
-    return `<li><h3>Open the Proxmox shell on the node running Atlas</h3>
-        <p>As root, run this in your trusted, updated Atlas project folder.</p>
-        ${command('helper', 'Atlas setup command', 'bash setup.sh --host-access')}
-        <p>Select the Atlas container. Choose <strong>1</strong> for this node or <strong>2</strong> for another. Setup finds the local SSH fingerprint and containers automatically.</p>
+    const choice = home ? (home.node === node ? '1' : '2') : '';
+    return `<li><h3>Open the Proxmox shell on the node running Atlas${home ? ' · ' + esc(home.node) : ''}</h3>
+        <p>As root, run this in your trusted, updated Atlas project folder. Copy &amp; open leaves the command on your clipboard for you to paste.</p>
+        ${command('helper', 'Atlas setup command', 'bash setup.sh --host-access' + (atlas ? ' ' + atlas.vmid : ''), hostTarget(home))}
+        <p>${atlas ? 'This opens setup for Atlas LXC ' + atlas.vmid + '.' : 'Select the Atlas container.'}
+          ${choice ? 'Choose <strong>' + choice + '</strong> for ' + name + '.' : 'Choose <strong>1</strong> for this node or <strong>2</strong> for another.'}
+          Setup finds the local SSH fingerprint and containers automatically.${choice === '2' ? ' For this remote node, use the summary below.' : ''}</p>
         <details>
           <summary>${standaloneLxc ? 'Standalone install · Run inside the Atlas LXC' : 'No project folder? Run inside the Atlas LXC'}</summary>
           <p>${standaloneLxc
             ? 'This standalone updater installs only the dashboard. As root, use an updated, trusted Atlas source folder inside the container.'
             : 'After updating Atlas, run this instead as root in the Atlas container.'}</p>
           ${command('installed', 'Atlas LXC setup command', standaloneLxc
-            ? 'bash setup.sh --host-access' : 'bash /opt/atlas/current/setup.sh --host-access')}
+            ? 'bash setup.sh --host-access' : 'bash /opt/atlas/current/setup.sh --host-access', atlas)}
           ${mapped ? '<p>Select the existing node to change sign-in or enable Atlas file access without a new node summary. Choose <strong>N</strong> to find more containers.</p>' : ''}
         </details>
-        <details data-summary-help>
+        <details data-summary-help ${choice === '2' ? 'open' : ''}>
           <summary>Asked for a node summary?</summary>
           <p>To add another node or find containers from inside Atlas, run this read-only command as root in the trusted Proxmox shell on <strong>${name}</strong>.</p>
-          ${summary}
+          ${summary()}
           <p>Paste only the output line into setup. It contains the node name, public SSH fingerprint and container IDs. Never paste passwords, tickets or private keys.</p>
         </details>
       </li>
@@ -237,7 +251,7 @@ export function showNodeSetup(node, h, vmid) {
       </li>
       <li><h3>Verify ${destination} in its own Proxmox shell</h3>
         <p>Use a trusted console on ${destination}. Run this read-only command as root.</p>
-        ${summary}
+        ${summary()}
         <p>Check the node name and public SSH fingerprint. Paste only the output line at <strong>Node summary</strong> in the Atlas helper. Keep only the LXC IDs you want to include, or omit them all for host checks alone. Never paste a password, ticket or private key.</p>
       </li>
       <li><h3>Review and restart Atlas</h3>
@@ -249,6 +263,7 @@ export function showNodeSetup(node, h, vmid) {
       </li>`;
   }
   function instructions(mode) {
+    actions.clear();
     status.textContent = '';
     steps.innerHTML = mode === 'native' ? nativeSteps() : composeSteps();
   }
@@ -260,6 +275,11 @@ export function showNodeSetup(node, h, vmid) {
       for (const option of panel.querySelectorAll('[data-install]'))
         option.setAttribute('aria-pressed', String(option === button));
       instructions(button.dataset.install);
+      return;
+    }
+    if (button.dataset.openSetup) {
+      const item = actions.get(button.dataset.openSetup);
+      if (item && modalActive(h, button)) return h.copyToConsole(item.destination, item.code, button);
       return;
     }
     if (!button.dataset.copySetup) return;

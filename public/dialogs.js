@@ -138,9 +138,10 @@ function labelOf(select) {
 
 function openMenu(select, initial = '', key = '') {
   if (question || menu || select.matches(':disabled')) return;
-  const machine = select.dataset.part === 'fileGuest' || select.id === 'fileGuest';
-  const pane = machine ? select.closest('.xf-pane') : null;
-  const grid = pane?.closest('.xf-grid');
+  const terminal = select.classList.contains('ac-target');
+  const machine = terminal || select.dataset.part === 'fileGuest' || select.id === 'fileGuest';
+  const pane = machine ? select.closest(terminal ? '.ac-tile' : '.xf-pane') : null;
+  const grid = pane?.closest(terminal ? '.ac-grid' : '.xf-grid');
   const search = machine || select.options.length >= 8;
   const dialog = document.createElement('dialog');
   dialog.className = 'atlas-menu';

@@ -52,7 +52,7 @@ atlas_access_inside() {
   /usr/bin/python3 -ISB -c 'import http.client, ipaddress, tempfile' 2>/dev/null ||
     fail 'Install the python3 package inside the Atlas LXC first.'
   [[ -f scripts/setup-host.py && ! -L scripts/setup-host.py ]] || fail 'Missing file access helper. Update Atlas first.'
-  exec /usr/bin/python3 -ISB ./scripts/setup-host.py access
+  exec /usr/bin/python3 -ISB ./scripts/setup-host.py access "$@"
 }
 if [[ $operation == access && $placement != proxmox ]]; then atlas_access_inside; fi
 if [[ $operation == features ]]; then
@@ -205,7 +205,9 @@ ln -T "$stage/env" .env || fail 'Unable to create .env. Existing settings were l
 target=http://$bind:$listen
 atlas_ok 'Configuration saved in .env.'
 if [[ $runtime == native && $prepare == no ]]; then
-  bash ./scripts/setup-native.sh
+  ATLAS_GUIDED_ACCESS=1 bash ./scripts/setup-native.sh
+  # A host-launched installation returns to PVE for a trusted local inventory.
+  if [[ -z $service_id ]]; then atlas_offer_host_access; fi
   atlas_next
   exit 0
 fi

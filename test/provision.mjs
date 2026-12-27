@@ -236,6 +236,9 @@ test('containers are always unprivileged, accept DHCP or static IPv4 and never r
     { ip: '192.0.2.100/24', gateway: '192.0.2.1', dns: '' },
     { ip: '192.0.2.100/24', gateway: '192.0.2.1', dns: '192.0.2.53' },
     { ip: '192.0.2.100/24', gateway: '', dns: '192.0.2.53' },
+    { ip: '192.0.2.100/24', gateway: '192.0.2.1', dns: '192.0.2.1' },
+    { ip: '192.0.2.100/26', gateway: '192.0.2.65', dns: '1.1.1.1' },
+    { ip: '192.0.2.100/31', gateway: '', dns: '192.0.2.101' },
   ]) {
     const f = fixture();
     const result = await f.submit({ ...ct, ...values, start: true });
@@ -279,9 +282,13 @@ test('DNS is limited to one IPv4 resolver on a static container network', async 
   for (const invalid of [
     null, 53, [dns], 'resolver.example', '::1', '192.0.2.256', '192.0.2.53/24',
     '192.0.2.53 192.0.2.54', '192.0.2.53,tag=50', '192.0.2.53\n',
+    '0.0.0.0', '0.1.2.3', '127.0.0.53', '169.254.1.1', '224.0.0.1', '239.255.255.250',
+    '240.0.0.1', '255.255.255.255', '192.0.2.100', '192.0.2.0', '192.0.2.255',
   ]) {
     await assert.rejects(f.submit({ ...ct, ip: '192.0.2.100/24', dns: invalid }), { status: 400 });
   }
+  for (const dns of ['192.0.2.64', '192.0.2.127'])
+    await assert.rejects(f.submit({ ...ct, ip: '192.0.2.100/26', dns }), { status: 400, message: /broadcast/ });
   assert.deepEqual(f.calls, []);
 });
 

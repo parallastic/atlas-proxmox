@@ -1,5 +1,5 @@
 import { pageHelp } from './page-help.js';
-import { hasHostAccess, hostName, isOwner, canUseSudo } from './access.js';
+import { hasHostAccess, hostName, isOwner, canUseSudo, featureShortcut } from './access.js';
 import { directoryState, makeExplorer } from './explorer.js';
 import { buildArchive } from './archive.js';
 import { archiveJob, archiveOptions, readArchiveStream } from './packing.js';
@@ -244,7 +244,7 @@ function createTools(helpers) {
   function vmInstructions(g) {
     const setup = config().vmExplorerEnabled ? '' :
       '<p>In the Atlas LXC, run <code>bash setup.sh --features</code> as root from the Atlas repository. Turn on <strong>Browse VM</strong> (<code>ENABLE_VM_EXPLORER</code>), save and sign back in after Atlas restarts. For Docker Compose, set <code>ENABLE_VM_EXPLORER=1</code> in <code>.env</code> and recreate the Atlas service.</p>';
-    return setup + `<p>Enable the QEMU guest agent in Proxmox for VM ${esc(g.vmid)} and start its service inside the VM. Browsing requires Python 3 on Linux or PowerShell on Windows. File operations run with the agent’s permissions, often root or SYSTEM.</p>`;
+    return setup + (setup ? featureShortcut(helpers) : '') + `<p>Enable the QEMU guest agent in Proxmox for VM ${esc(g.vmid)} and start its service inside the VM. Browsing requires Python 3 on Linux or PowerShell on Windows. File operations run with the agent’s permissions, often root or SYSTEM.</p>`;
   }
   const vmBrowseHelp = () => isOwner(helpers) && !vmBrowser(current) && !ids?.includes(current.vmid)
     ? `<details class="card ex-help"><summary>How to browse files on this VM</summary>${vmInstructions(current)}</details>`

@@ -2,7 +2,10 @@
 # Shell-only presentation for the install helpers. No terminal modes to reset.
 ask() {
   printf '%s%s> %s%s%s ' "$atlas_indent" "$atlas_orange" "$atlas_bold" "$1" "$atlas_reset" >&2
-  IFS= read -r answer || fail 'Input ended before setup was complete.'
+  if ! IFS= read -r answer; then
+    if [[ ${2:-} == optional ]]; then answer=q; return; fi
+    fail 'Input ended before setup was complete.'
+  fi
   answer=${answer%$'\r'}
 }
 # Only a terminal can accept the default. Keep existing typed confirmations
@@ -250,7 +253,7 @@ atlas_features() {
       atlas_note 'Only selected flags change. Q cancels. SSH and sudo stay unchanged.'
       atlas_note 'Node reboot affects the whole host and its guests. It requires Power.'
     else
-      atlas_note 'Host SSH, sudo and node restarts stay off during setup.'
+      atlas_note 'Host access is a separate step. Sudo and host restarts stay off.'
     fi
     printf '\n'
     for i in "${!atlas_keys[@]}"; do
@@ -306,7 +309,7 @@ atlas_control() {
 }
 atlas_review() {
   local i selected pick key
-  local power=${atlas_index[ENABLE_POWER]} firewall=${atlas_index[ENABLE_FIREWALL_ADMIN]}
+  local power=${atlas_index[ENABLE_POWER]} firewall=${atlas_index[ENABLE_FIREWALL_ADMIN]} network=${atlas_index[ENABLE_NETWORK_ADMIN]}
   while true; do
     selected=''
     for i in "${!atlas_keys[@]}"; do
@@ -319,15 +322,21 @@ atlas_review() {
     atlas_text "Original UI       ${native:-$pve}"
     atlas_text "Certificate       ${ca:-System trust store}"
     atlas_text "Enabled           ${selected:-None of the optional features}"
-    atlas_note 'Host SSH, sudo and node restart stay off.'
+    atlas_note 'Sudo and node restart stay off. Host access is separate.'
+    if [[ $runtime == native && $prepare == no ]]; then
+      atlas_note 'After startup you can connect the host for package updates and files.'
+    fi
     atlas_title 'Optional controls'
     atlas_option M 'Manage machines' 'Enable power, settings and VM/LXC creation'
+    atlas_option A 'Admin controls' 'Manage machines plus snapshots, backups and uploads'
+    atlas_note 'A also enables consoles, Host Shell, network, firewall and service changes.'
+    atlas_note 'Use 4 to adjust individual features before saving.'
     atlas_note 'Power + Machine settings allow owners to delete stopped guests.'
     atlas_control 'VM and LXC power' P "$power" 'Start, stop and restart unavailable'
     atlas_control 'Firewall editing' F "$firewall" 'Owners can view rules only'
     atlas_note 'Power follows Proxmox permissions. Only owners can edit rules.'
-    if [[ ${atlas_flags[firewall]} == 1 ]]; then
-      atlas_note 'Applying firewall changes can block access. Keep a recovery console.'
+    if [[ ${atlas_flags[firewall]} == 1 || ${atlas_flags[network]} == 1 ]]; then
+      atlas_note 'Network or firewall changes can block access. Keep a recovery console.'
     fi
     printf '\n'
     if [[ $prepare == no ]]; then
@@ -351,10 +360,16 @@ atlas_review() {
       2) if [[ $runtime != native ]]; then prepare=yes; return; fi ;;
       3) edit=yes; return ;;
       4) atlas_features ;;
-      m|M)
+      m|M|a|A)
         for key in ENABLE_POWER ENABLE_MACHINE_SETTINGS ENABLE_MACHINE_CREATE; do
           atlas_flags[${atlas_index[$key]}]=1
-        done ;;
+        done
+        if [[ ${answer,,} == a ]]; then
+          for key in ENABLE_CONSOLE ENABLE_NODE_SHELL ENABLE_SNAPSHOT ENABLE_BACKUP ENABLE_UPLOAD \
+            ENABLE_NETWORK_ADMIN ENABLE_FIREWALL_ADMIN ENABLE_SERVICE_ADMIN; do
+            atlas_flags[${atlas_index[$key]}]=1
+          done
+        fi ;;
       p|P) atlas_flags[power]=$((1-atlas_flags[power])) ;;
       f|F) atlas_flags[firewall]=$((1-atlas_flags[firewall])) ;;
       q|Q) atlas_text 'Cancelled. No settings saved.'; exit 0 ;;

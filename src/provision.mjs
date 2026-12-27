@@ -1,4 +1,5 @@
 import { isIPv4 } from 'node:net';
+import { dnsIssue } from '../public/ipv4.js';
 import { mediaStore } from './media.mjs';
 import { isOwner } from './authority.mjs';
 
@@ -125,15 +126,14 @@ export function createProvision({ check, only, guestPath, pve, isActive, config,
       400,
       'Use an 8–128 character root password without control characters.',
     );
-    if (b.dns !== undefined && b.dns !== '') {
-      check(b.bridge && b.ip !== 'dhcp', 400, 'A DNS server can only be set with a static IPv4 address.');
-      check(typeof b.dns === 'string' && isIPv4(b.dns), 400, 'Enter one IPv4 DNS server address.');
-    }
     if (!b.bridge || b.ip === 'dhcp') {
+      check(b.dns === undefined || b.dns === '', 400, 'A DNS server can only be set with a static IPv4 address.');
       check(b.gateway === '' && (b.bridge || b.ip === ''), 400, 'Clear unused IP and gateway settings.');
     } else {
       const address = typeof b.ip === 'string' && /^([\d.]+)\/(?:[0-9]|[12]\d|3[0-2])$/.exec(b.ip);
       check(address && isIPv4(address[1]), 400, 'Enter a static IPv4 address with prefix length.');
+      const issue = dnsIssue(b.dns, b.ip);
+      check(!issue, 400, issue);
       check(
         b.gateway === '' || (typeof b.gateway === 'string' && isIPv4(b.gateway)),
         400,

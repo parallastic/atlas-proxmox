@@ -16,6 +16,8 @@ const events = new Map([
   ['/api/manage/write', 'file.agent.write'],
   ['/api/upload/finish', 'storage.upload'],
   ['/api/node/reboot', 'node.reboot'],
+  ['/api/updates/start', 'packages.start'],
+  ['/api/updates/stop', 'packages.stop'],
   ['/api/power', 'machine.power'],
   ['/api/library/remove', 'storage.remove'],
   ['/api/provision/create', 'machine.create'],
@@ -129,5 +131,14 @@ export function createAudit(write = (line) => console.log(line)) {
       );
     } catch {}
   }
-  return { begin, fields, login, finish };
+  function packageResult(session, machine, mode) {
+    const record = { event: 'packages.result', actor: account(session.username) };
+    target(record, machine);
+    if (['refresh', 'upgrade'].includes(mode)) record.mode = mode;
+    const outcome = ['succeeded', 'failed'].includes(machine.state) ? machine.state : 'unknown';
+    try {
+      write(JSON.stringify({ source: 'atlas-audit', time: new Date().toISOString(), ...record, outcome }));
+    } catch {}
+  }
+  return { begin, fields, login, finish, packageResult };
 }

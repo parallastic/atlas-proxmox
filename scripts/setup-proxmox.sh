@@ -74,6 +74,7 @@ atlas_send_lxc() (
     src/file-access.mjs src/file-attributes.mjs src/health.mjs src/host-bridge.mjs
     src/idle.mjs src/infrastructure.mjs src/live.mjs src/lxc-read-only.mjs src/machine.mjs src/manage.mjs src/media.mjs src/operations.mjs src/power.mjs src/provision.mjs src/recovery.mjs src/release.mjs
     server.mjs src/sftp.mjs src/space.mjs src/storage.mjs src/terminal.mjs src/transfers.mjs src/updates.mjs
+    src/package-batch.mjs src/package-runner.mjs
     src/vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
   [[ ! -L scripts && ! -L src && ! -L public ]] || fail 'Unsafe release directory.'
   for f in "${files[@]}"; do
@@ -110,10 +111,51 @@ atlas_send_lxc() (
     /bin/bash "$work/$script" "$arg"
 )
 
+# Offer a review only after a successful native install. Saving the SSH map
+# and reusing a PAM login both require separate, explicit choices.
+atlas_offer_host_access() {
+  local id=${1:-} answer retry='bash /opt/atlas/current/setup.sh --host-access' incomplete=no
+  [[ $atlas_tty == yes && $operation == install ]] || return 0
+  atlas_title 'Host access  ·  Optional'
+  atlas_text 'Connect Proxmox for package updates, services and file access.'
+  if [[ -n $id ]]; then
+    retry="bash setup.sh --host-access $id"
+    atlas_note "Atlas LXC $id will use this node’s public SSH fingerprint and container list."
+  else
+    atlas_note 'Get the public fingerprint and container list from the host running Atlas.'
+  fi
+  atlas_note 'Choose containers and review sign-in before saving. No passwords are stored.'
+  atlas_option 1 'Review access' 'Recommended for managing this host'
+  atlas_option S 'Skip for now' 'Keep Atlas running without host access'
+  while true; do
+    ask 'Press Enter to review or S to skip' optional
+    case ${answer,,} in
+      ''|1|y|yes)
+        if [[ -n $id ]]; then
+          atlas_host_access "$id" install || incomplete=yes
+        else
+          (atlas_access_inside install) || incomplete=yes
+        fi
+        break ;;
+      s|skip|n|no|q|quit|cancel) atlas_text 'Host access skipped.'; break ;;
+      *) atlas_text 'Choose 1 to review or S to skip.' ;;
+    esac
+  done
+  if [[ $incomplete == yes ]]; then
+    atlas_note 'Atlas was installed. Host access setup did not finish.'
+    atlas_note 'Check systemctl status atlas in the Atlas LXC before retrying.'
+  fi
+  atlas_note 'To set up or change host access later in this shell, run'
+  atlas_text "  $retry"
+}
+
 # Read the public key on the trusted host. Nothing from the container runs on PVE.
 atlas_host_access() (
   local id=${1:-} list node key guests native=no
   local -a cmd
+  if [[ ${2:-} == install ]]; then
+    fail() { printf 'Host access unavailable. %s\n' "$*" >&2; exit 1; }
+  fi
   atlas_title 'File access and sign-in'
   list=$(pct list) || fail 'Could not list local containers.'
   if [[ -z $id ]]; then printf '%s\n' "$list"; fi
@@ -138,6 +180,7 @@ atlas_host_access() (
   if [[ $native == yes ]]; then
     "${cmd[@]}" test -f "$helper" || fail 'Update the native Atlas installation to 4.9.3 or later first.'
   else
+    [[ ${2:-} != install ]] || fail 'Expected a native Atlas installation.'
     # A standalone upgrade intentionally installs runtime files only. Stage just
     # the reviewed helper from this checkout for the duration of the wizard.
     [[ -f scripts/setup-host.py && ! -L scripts/setup-host.py ]] || fail 'Missing trusted file setup helper.'
@@ -155,14 +198,18 @@ atlas_host_access() (
   node=$(hostname -s)
   [[ $node =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] || fail 'Check the Proxmox node name.'
   atlas_text "Atlas LXC $id  ·  $node"
-  while true; do
-    ask "Set up [1] $node or [2] another node? [1]"
-    case ${answer,,} in
-      ''|1|2) break ;;
-      n|no|q|quit|cancel) return 0 ;;
-      *) atlas_text 'Choose 1 for this host, 2 for another node or Q to cancel.' ;;
-    esac
-  done
+  if [[ ${2:-} == install ]]; then
+    answer=1
+  else
+    while true; do
+      ask "Set up [1] $node or [2] another node? [1]"
+      case ${answer,,} in
+        ''|1|2) break ;;
+        n|no|q|quit|cancel) return 0 ;;
+        *) atlas_text 'Choose 1 for this host, 2 for another node or Q to cancel.' ;;
+      esac
+    done
+  fi
   case $answer in
     ''|1)
       key=$(ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub | awk 'NR==1 {print $2}') ||
@@ -216,6 +263,10 @@ atlas_host_setup() {
   fi
   [[ $atlas_ctid =~ ^[1-9][0-9]{2,8}$ ]] || fail 'No valid LXC ID was selected.'
   atlas_send_lxc "$atlas_ctid"
+  # Cancelling the wizard is a successful exit too, but creates no marker.
+  if [[ $operation == install ]] && pct exec "$atlas_ctid" --keep-env 0 -- test -f /opt/atlas/.atlas-native-v1; then
+    atlas_offer_host_access "$atlas_ctid"
+  fi
 }
 
 atlas_lxc_menu() {

@@ -1,12 +1,10 @@
+import { assignable, ipv4, numeric } from './ipv4.js';
+export { ipv4 };
+
 // Report only what Proxmox knows. Bridge names are local to a node.
 export const addressLabel = (r) => (r.address ? r.address + (r.prefix == null ? '' : '/' + r.prefix) : 'Unknown');
 export const networkLabel = (r) =>
   r.bridge ? r.bridge + (r.tag ? ' · VLAN ' + r.tag : ' · Untagged') : 'Unknown bridge';
-export const ipv4 = (value) => {
-  const parts = String(value).split('.');
-  return parts.length === 4 && parts.every((p) => /^(0|[1-9]\d{0,2})$/.test(p) && +p <= 255);
-};
-const numeric = (ip) => ip.split('.').reduce((n, b) => n * 256 + Number(b), 0);
 const dotted = (n) => [24, 16, 8, 0].map((b) => (n >>> b) & 255).join('.');
 const matchSegment = (r, s) => !!s.bridge && s.bridge === r.bridge && +(r.tag || 0) === +(s.vlan || 0);
 
@@ -24,10 +22,6 @@ export function addressConflicts(rows) {
     }
   }
   return dup;
-}
-
-function assignable(ip) {
-  return ipv4(ip) && !/^(?:0[.]|127[.]|169[.]254[.]|22[4-9][.]|23\d[.]|24\d[.]|25\d[.])/.test(ip);
 }
 
 // Stay within one observed subnet on this node. Refuse to choose between

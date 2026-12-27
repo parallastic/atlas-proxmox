@@ -24,6 +24,8 @@ PROTECTED_IDS=100,101
 
 ## Proxy and sessions
 
+- The login limiter uses the connecting peer by default. To count clients separately behind one reverse proxy, first verify that the proxy appends the actual client IP to `X-Forwarded-For` on every request. Restrict Atlas to that proxy. Leave both trust settings at their defaults if other machines can use the same source address, including through a shared NAT or Docker gateway.
+- For a trusted loopback proxy, set `ATLAS_LOCAL_PROXY=1`. For a directly connected remote proxy, set `ATLAS_TRUSTED_PROXY_IP` to the fixed source IP Atlas sees, for example `ATLAS_TRUSTED_PROXY_IP=192.0.2.42`. Use only one setting. Supply one IPv4 or IPv6 address without a port, brackets, interface name, hostname or subnet. Atlas rejects an invalid proxy setting at startup. Use `/etc/atlas.env` for native installs or `.env` for Compose, then restart Atlas or recreate the container. This setting affects [login throttling](access.md#privacy-and-access) only.
 - Preserve the browser's `Origin` and `X-Atlas-Account` headers, cookies and query strings. Forward long-lived WebSocket upgrades for both `/api/terminal/ws` (xterm.js) and `/api/console/ws` (noVNC). Allow the authenticated `/terminal/` and `/novnc/` assets through the same proxy. Disable caching and avoid logging request bodies, cookies and query strings. Allow request bodies up to 12 MiB for file transfers and timeouts of at least 105 seconds for slow chunk transfers.
 - Atlas checks permissions using the signed-in account's Proxmox ticket. The server keeps session state in memory. Use one instance. Pending TOTP prompts last two minutes. Restarting Atlas signs everyone out. The native Proxmox UI has its own sign-in session. Use it for WebAuthn or OpenID Connect.
 - Interactive consoles can send keystrokes to a machine. Leave them off for monitoring-only deployments. Host the gateway only on a machine you trust with credentials and file data.
@@ -42,9 +44,11 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | --- | --- | --- |
 | `ATLAS_SERVICE_IDS` | Empty unless the host wizard sets it | Comma-separated IDs of containers that run Atlas. Restricts their direct controls to owners. See [Privacy and access](access.md#privacy-and-access). |
 | `ATLAS_LOCAL_PROXY` | 0 | Trust the last forwarded address only for a trusted proxy on the same loopback interface. Keep disabled for remote proxies. |
+| `ATLAS_TRUSTED_PROXY_IP` | Empty | Trust the last forwarded client address only when the peer matches this single remote proxy IP. Requires `ATLAS_LOCAL_PROXY=0`. |
 | `PERSIST_WORKSPACE` | 0 in Compose | Remember paths, pins and saved layouts in this browser. A direct Node process defaults to persistence when the setting is absent. |
 | `ATLAS_RELEASE_FILE` | `/var/cache/atlas-release/status.json` | For a manually managed process, set an absolute path to the local release report or use `off` to disable reading it. The timer runs separately. |
 | `ENABLE_NODE_SHELL` | 1 | Show native Host Shell for nodes. Requires `ENABLE_CONSOLE=1` and `Sys.Console` on the node. |
+| `ENABLE_PACKAGE_UPDATES` | 1 | Allow `root@pam` to review and run [APT updates](guide.md#package-updates) on connected hosts and writable, mapped LXCs. Requires consoles, Host Shell and a verified root SSH session on each host. Set to `0` to keep package checks read-only. |
 | `ATLAS_SUDO_USERS` | Unset | Comma-separated local PAM names eligible for named access, such as `operator@pam`. |
 | `ATLAS_OWNERS` | Unset | Subset of those names eligible for owner features. Reserve for fully trusted administrators. |
 | `ATLAS_ACCESS_POLICY` | Unset | Absolute file path for switches. Compose sets `/var/lib/atlas/uploads/host-access.json`. For a manual install use a private, writable state directory. |

@@ -1318,11 +1318,30 @@ export function showSpace(g, h) {
 }
 
 const lastUpdates = new Map();
+let lastCompletedBatch;
 export function clearUpdates(node) {
   if (node) lastUpdates.delete(node);
-  else lastUpdates.clear();
+  else {
+    lastUpdates.clear();
+    lastCompletedBatch = undefined;
+  }
 }
 
+function invalidateReports(job) {
+  if (lastCompletedBatch === job.id || job.state !== 'finished') return;
+  lastCompletedBatch = job.id;
+  const changed = new Map();
+  for (const t of job.targets) {
+    if (t.state === 'skipped' || !lastUpdates.has(t.node)) continue;
+    if (!changed.has(t.node)) changed.set(t.node, new Set());
+    changed.get(t.node).add(t.vmid ?? null);
+  }
+  for (const [node, ids] of changed) {
+    // Replace the map so a pending check cannot restore an outdated report.
+    const keep = [...lastUpdates.get(node)].filter(([key]) => !ids.has(JSON.parse(key)[1]));
+    lastUpdates.set(node, new Map(keep));
+  }
+}
 
 // Invalidate outstanding checks before React tears down the report.
 let mountedUpdates;
@@ -1389,6 +1408,9 @@ function updatePage(root, h, active) {
   root.onclick = null;
   const view = mountUpdates(root, {
     helpers: h, node, machines, includeContainers, active, results, scan, label,
+    invalidateReports,
+    openPackageShell: h.openPackageConsoles && (t => h.openPackageConsoles([t])),
+    openAllPackageShells: h.openPackageConsoles,
     mapped, connection, owner: isOwner(h),
     copy: (text, where = root) => copy(text, h, where),
   });

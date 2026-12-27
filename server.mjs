@@ -10,6 +10,7 @@ import { createOperations } from './src/operations.mjs';
 import { createRecovery } from './src/recovery.mjs';
 import { readAtlasRelease, requestAtlasReleaseCheck } from './src/release.mjs';
 import { createHealth } from './src/health.mjs';
+import { createPackageBatch, packageBatchReason } from './src/package-batch.mjs';
 import { createMediaLibrary } from './src/media.mjs';
 import { createProvision } from './src/provision.mjs';
 import { createMachineSettings, readStartup } from './src/machine.mjs';
@@ -32,6 +33,7 @@ const audit = createAudit();
 const atlasVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 if (!/^\d+\.\d+\.\d+$/.test(atlasVersion)) throw Error('Invalid Atlas package version.');
 const assetRoot = '/assets/' + atlasVersion + '/';
+const loginAssets = '/assets/login/';
 const assets = new Map([
   ['index.html', 'text/html; charset=utf-8'],
   ...[
@@ -69,6 +71,7 @@ const assets = new Map([
     'cluster.js',
     'provision.js',
     'addresses.js',
+    'ipv4.js',
     'motion.js',
     'nav.js',
     'react.js',
@@ -77,6 +80,7 @@ const assets = new Map([
     'explorer-picker.js',
     'viewport.js',
     'updates-ui.js',
+    'package-batch.js',
     'dock.js',
     'console-tree.js',
     'access.js',
@@ -295,7 +299,7 @@ export function createAtlas(env = process.env) {
   const ca = env.PVE_CA_FILE ? readFileSync(env.PVE_CA_FILE) : undefined;
   const pve = client(base, ca);
   const sessions = new Map();
-  const throttle = createLimit(env.ATLAS_LOCAL_PROXY === '1');
+  const throttle = createLimit(env.ATLAS_LOCAL_PROXY === '1', env.ATLAS_TRUSTED_PROXY_IP);
   const cookie = secure ? '__Host-atlas' : 'atlas-dev';
 
   const getId = (req) =>
@@ -337,6 +341,7 @@ export function createAtlas(env = process.env) {
   };
   const consoles = createConsole({ ...options, protectedIds: [] });
   const files = createFiles(options);
+  const packageBatch = createPackageBatch({ ...options, files, audit });
   const terminals = createTerminal({ ...options, files });
   const infrastructure = createInfrastructure(options);
   const addresses = createAddresses(options);
@@ -365,7 +370,13 @@ export function createAtlas(env = process.env) {
       const [cfg, live] = await Promise.all([
         pve(path + '/config', session),
         pve(path + '/status/current', session),
-      ]);
+      ]).catch(error => {
+        if (error.status === 403)
+          throw new Problem(403, 'Check Proxmox VM.Audit access to this container’s configuration and status.');
+        if (error.status === 404)
+          throw new Problem(404, 'Proxmox could not find this LXC on this node. Refresh Overview to check its location.');
+        throw error;
+      });
       check(isActive(session), 401);
       if (ports) {
         check(live.status === 'running' && !Number(cfg.template), 409, 'Choose a running container.');
@@ -374,17 +385,20 @@ export function createAtlas(env = process.env) {
         return result || { status: 'unavailable', ports: [] };
       }
       const boot = readStartup(cfg.startup);
-      const services =
-        live.status === 'running' && !Number(cfg.template)
-          ? await files.runningServices(session, body.node, Number(body.vmid))
-          : null;
+      const services = Number(cfg.template)
+        ? { status: 'unavailable', services: [], reason: 'Templates do not run services.' }
+        : live.status === 'stopped'
+          ? { status: 'stopped', services: [] }
+          : live.status === 'running'
+            ? await files.runningServices(session, body.node, Number(body.vmid))
+            : { status: 'unavailable', services: [], reason: 'Wait for the container to be running, then refresh.' };
       check(isActive(session), 401);
       return {
         onboot: [true, 1, '1'].includes(cfg.onboot),
         order: boot?.startupOrder ?? null,
         up: boot?.startupDelay ?? null,
         down: boot?.shutdownTimeout ?? null,
-        ...(services ?? { status: live.status === 'stopped' ? 'stopped' : 'unavailable', services: [] }),
+        ...services,
       };
     } finally {
       scans.set(session, scans.get(session) - 1);
@@ -452,9 +466,12 @@ export function createAtlas(env = process.env) {
     if (route === 'GET /api/config') {
       const viewer = getSession(req);
       if (!viewer) return { atlas: true, fileSessionEnabled: config.fileSessionEnabled };
+      const batchReason = packageBatchReason(viewer, config, env);
       return {
         ...config,
         atlasVersion,
+        packageBatchEnabled: !batchReason,
+        packageBatchReason: batchReason,
         consoleBlockedIds: isOwner(viewer)
           ? config.consoleBlockedIds
           : [...config.consoleBlockedIds, ...authority.serviceIds],
@@ -467,6 +484,7 @@ export function createAtlas(env = process.env) {
         ...(isOwner(viewer) ? {
           atlasServiceIds: authority.serviceIds,
           standaloneLxc: import.meta.url === 'file:///opt/atlas/server.mjs',
+          nativeLxc: import.meta.url.startsWith('file:///opt/atlas/releases/'),
         } : {}),
         mediaDeleteEnabled: config.mediaDeleteEnabled && isOwner(viewer),
         machineCreateEnabled: config.machineCreateEnabled && isOwner(viewer),
@@ -630,6 +648,8 @@ export function createAtlas(env = process.env) {
         return await machineSettings(session, path, await jsonBody(req, 65536));
       if (method === 'POST' && path === '/api/updates')
         return await files.packageUpdates(session, await jsonBody(req));
+      if (method === 'POST' && path.startsWith('/api/updates/'))
+        return await packageBatch(session, path.slice('/api/updates/'.length), await jsonBody(req, 36 * 1024));
       if (method === 'POST' && path === '/api/space')
         return await files.diskUsage(session, await jsonBody(req));
       if (
@@ -773,20 +793,21 @@ export function createAtlas(env = process.env) {
       }
       // Prefix the whole module graph, including relative imports loaded later.
       // Preserve the old top-level URLs for browsers holding a pre-upgrade index.
-      const asset = /^\/assets\/\d+\.\d+\.\d+\/([\w.-]+)$/.exec(path);
+      const asset = /^\/assets\/(?:login|\d+\.\d+\.\d+)\/([\w.-]+)$/.exec(path);
       const name = asset ? asset[1] : path === '/' ? 'index.html' : path.slice(1);
       const type = assets.get(name) || (/^[\w.-]+\.woff2$/.test(name) && 'font/woff2');
       check(path.startsWith('/') && type && !(asset && name === 'index.html'), 404, 'Not found.');
-      if (asset && !path.startsWith(assetRoot)) {
+      const prefix = getSession(req) ? assetRoot : loginAssets;
+      if (asset && !path.startsWith(loginAssets) && !path.startsWith(prefix)) {
         // An old page can still request a module during a server restart.
-        res.writeHead(307, { ...headers, Location: assetRoot + name });
+        res.writeHead(307, { ...headers, Location: prefix + name });
         return res.end();
       }
       const bytes = await readFile(new URL('./public/' + name, import.meta.url));
       if (name === 'index.html') {
         const html = bytes.toString('utf8')
-          .replace('<html ', `<html data-atlas-version="${atlasVersion}" `)
-          .replace(/\b(href|src)="\.\//g, `$1="${assetRoot}`);
+          .replace('<html ', prefix === loginAssets ? '<html ' : `<html data-atlas-version="${atlasVersion}" `)
+          .replace(/\b(href|src)="\.\//g, `$1="${prefix}`);
         return send(200, html, type);
       }
       send(200, bytes, type);

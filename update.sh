@@ -86,6 +86,7 @@ main() {
         echo '  --expect       Require the full commit ID obtained from a trusted independent source.'
         echo '  --source-only  Fast-forward the checkout for a native install. Requires --expect.'
         echo 'Without --expect the updater trusts GitHub. It does not verify release signatures.'
+        echo 'For a signed update on a supported Atlas LXC, use atlas-upgrade.'
         return ;;
       *) fail 'Use bash update.sh --help for options.' ;;
     esac

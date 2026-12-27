@@ -1,11 +1,11 @@
 import { pageHelp, installPageHelp, disabledAttrs, setDisabled } from './page-help.js';
-import { createNodeOverview } from './overview-nodes.js';
+import { createNodeOverview, usageAmountLabel } from './overview-nodes.js';
 import { summarize, clusterHistory } from './cluster.js';
 import { savePosition, restorePosition, cancelRestore } from './viewport.js';
 import { reveal, captureSize, pageMotion, settlePage, switchPage, stopPageSwitch } from './motion.js';
 import { trackActivity } from './activity.js';
 import { createReleaseNotice } from './release.js';
-import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo } from './access.js';
+import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo, atlasContainer, featureCommand, featureShortcut, copyToConsole } from './access.js';
 import { showDiskGrowth } from './disk-growth.js';
 import { recoveryRestriction, showRecovery } from './recovery.js';
 import { showOperations, showMetric, showCapacity, connectHost, showNodeSetup } from './operations.js';
@@ -84,9 +84,6 @@ function save(k, v) {
   } catch {}
 }
 const atlasVersion = document.documentElement.dataset.atlasVersion;
-const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${canReport()
-  ? btn('atlasRelease', 'v' + atlasVersion, 'atlas-version', 'aria-label="Atlas ' + atlasVersion + ' · Check for updates" title="Atlas updates"')
-  : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
   consoles: ['SquareTerminal', 'Consoles'],
@@ -259,8 +256,38 @@ const helpers = {
     go('consoles', { node: name, tile: desk.primaryId(id) ?? id });
     desk.add({ vmid: id });
   },
+  openPackageConsoles(targets) {
+    const machines = [];
+    for (const t of targets) {
+      if (!helpers.canHostShell(t.node)) return toast('Host Shell is unavailable on ' + t.node + '.');
+      if (t.type === 'node') {
+        machines.push({ vmid: 'node:' + t.node, node: t.node });
+        continue;
+      }
+      const g = guestsById(t.vmid);
+      if (!g || g.type !== 'lxc' || g.node !== t.node || (g.name ?? '') !== t.name)
+        return toast('The container changed. Refresh the inventory before opening its console.');
+      const reason = machineRestriction(t.vmid, 'console');
+      if (reason) return toast(reason);
+      machines.push(g);
+    }
+    const needed = machines.filter(g => desk.primaryId(g.vmid) == null).length;
+    if (desk.slots() + needed > 12)
+      return toast('The workspace fits 12 consoles. Close unused panes or open individual shells.');
+    if (!machines.length) return;
+    const first = machines[0];
+    const tile = machines.length === 1 ? desk.primaryId(first.vmid) ?? first.vmid : undefined;
+    go('consoles', { node: first.node, tile });
+    for (const g of machines) desk.add(g);
+    if (machines.length > 1) desk.grid();
+  },
   connectNode: (name, ready) => connectHost(name, helpers, ready),
   setupNode: (name, vmid) => showNodeSetup(name, helpers, vmid),
+  copyToConsole: (g, command, source) => copyToConsole(helpers, g, command, source),
+  consoleCapacityReason(g) {
+    const id = g.type === 'node' ? 'node:' + g.node : g.vmid;
+    return desk.primaryId(id) == null && desk.slots() >= 12 ? 'All 12 console slots are in use. Close a pane first.' : '';
+  },
   isNodeConnected: async (node) => !!(await request('/api/host-session', { node })).connected,
   infrastructureFocus: () => trail[position]?.infrastructureFocus,
   setInfrastructureFocus: (focus) => {
@@ -867,7 +894,7 @@ function login(error = '', two = false) {
   confirmBox.replaceChildren();
   document.title = 'Sign in · Atlas';
   root.innerHTML = `<main class="signin">
-    <div class="authhead">${brand()}${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}</div>
+    <div class="authhead"><span class="brand"><img src="./logo.svg" alt="">Atlas</span>${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}</div>
     <section class="authbody"><div class="loginbox">
     <p class="eyebrow">${i(two ? 'ShieldCheck' : 'Server', 15)} PROXMOX VE</p>
     <h1>${two ? 'Verify your login' : 'Sign in to Atlas'}</h1>
@@ -1318,18 +1345,47 @@ function nodePicker() {
 }
 const creationNode = () => combined() && !canCreate(currentNode)
   ? nodes().find(n => canCreate(n.node))?.node : currentNode;
-function featureHelp(key) {
-  if (!canReport()) return;
-  const names = {
-    create: ['Machine creation', 'ENABLE_MACHINE_CREATE=1'],
-    restart: ['Node reboot', 'ENABLE_POWER=1 and ENABLE_NODE_RESTART=1'],
-    power: ['Power controls', 'ENABLE_POWER=1'],
-    firewall: ['Firewall changes', 'ENABLE_FIREWALL_ADMIN=1'],
+const featureOptions = {
+  create: ['Create VMs and LXCs', 'machineCreateEnabled', 'ENABLE_MACHINE_CREATE=1'],
+  power: ['Power controls', 'powerEnabled', 'ENABLE_POWER=1'],
+  restart: ['Node reboot', 'nodeRestartEnabled', 'ENABLE_POWER=1 and ENABLE_NODE_RESTART=1'],
+  firewall: ['Firewall changes', 'firewallAdminEnabled', 'ENABLE_FIREWALL_ADMIN=1'],
+  consoles: ['Consoles', 'consoleEnabled', 'ENABLE_CONSOLE=1'],
+  shell: ['Host Shell', 'nodeShellEnabled', 'ENABLE_NODE_SHELL=1'],
+  machines: ['Machine settings', 'machineSettingsEnabled', 'ENABLE_MACHINE_SETTINGS=1'],
+  snapshots: ['Snapshots', 'snapshotEnabled', 'ENABLE_SNAPSHOT=1'],
+  backups: ['Backups', 'backupEnabled', 'ENABLE_BACKUP=1'],
+  uploads: ['Uploads', 'uploadEnabled', 'ENABLE_UPLOAD=1'],
+  network: ['Network changes', 'networkAdminEnabled', 'ENABLE_NETWORK_ADMIN=1'],
+  services: ['Service actions', 'serviceAdminEnabled', 'ENABLE_SERVICE_ADMIN=1'],
+  accounts: ['User accounts', 'userAdminEnabled', 'ENABLE_USER_ADMIN=1'],
+  browse: ['Browse VM', 'vmExplorerEnabled', 'ENABLE_VM_EXPLORER=1'],
+  extra: ['Extra LXC shells', 'independentShellEnabled', 'ENABLE_EXTRA_SHELLS=1'],
+  media: ['Delete media', 'mediaDeleteEnabled', 'ENABLE_MEDIA_DELETE=1'],
+};
+function featureSettings() {
+  const primary = ['create', 'power', 'restart', 'firewall'];
+  const render = key => {
+    const [label, state] = featureOptions[key];
+    return `<div class="setting">${label}${config[state] ? '<span>Enabled</span>' :
+      btn('featureHelp', i('LockKeyhole', 14) + 'Disabled · Setup', 'thin', `data-feature="${key}"`)}</div>`;
   };
-  if (!Object.hasOwn(names, key)) return;
-  const [name, flags] = names[key];
-  modal(name + ' is disabled', `<p>This installation has ${name.toLowerCase()} turned off. The setting applies to every node.</p>
-    <h3>Native LXC</h3><p>From the updated Atlas source directory inside the Atlas container, run <code>bash setup.sh --features</code> as root. Review the change before confirming.</p>
+  return primary.map(render).join('') + `<details class="feature-options"><summary>More setup options</summary>
+    ${Object.keys(featureOptions).filter(k => !primary.includes(k)).map(render).join('')}</details>`;
+}
+function featureHelp(key) {
+  if (!canReport() || !Object.hasOwn(featureOptions, key)) return;
+  const [name, , flags] = featureOptions[key];
+  const notes = {
+    shell: 'Enable Consoles too. Ask root to check Allow Proxmox node shells under Preferences → Host access.',
+    extra: 'Extra shells require a mapped container and an active root connection to its host.',
+    browse: 'Enable Consoles and the QEMU guest agent and start the agent inside the VM.',
+    restart: 'Enable Power controls too. Restarting the node interrupts all of its guests.',
+    machines: 'Combined with Power controls this lets owners delete eligible stopped machines after confirmation.',
+  };
+  modal('Set up ' + name, `<p>This option applies to every node. ${notes[key] || ''}</p>
+    <h3>Native LXC</h3><p>${config.nativeLxc ? 'Inside the Atlas container' : 'From an updated Atlas source directory inside the Atlas container'}, run the command as root. Select <strong>${name}</strong> and review the change before confirming.</p>
+    ${featureShortcut(helpers)}
     <h3>Docker Compose</h3><p>In the project’s <code>.env</code>, set <code>${flags}</code> and recreate the Atlas service.</p>
     <p>Restarting Atlas disconnects open consoles. Proxmox permissions and machine protections still apply.</p>`);
 }
@@ -1801,6 +1857,16 @@ function fleetUsage(g, field) {
   return Number.isFinite(value) && value >= 0 && Number.isFinite(total) && total > 0 ? pct(value, total) : null;
 }
 
+// Sort on the original sample, never the rounded strings shown in a row.
+// Proxmox reports guest CPU as a fraction of the assigned logical CPUs.
+function fleetAmount(g, field) {
+  if (g.status !== 'running' || g.template) return null;
+  if (field === 'mem') return Number.isFinite(g.mem) && g.mem >= 0 ? g.mem : null;
+  if (field !== 'cpu' || !Number.isFinite(g.maxcpu) || g.maxcpu <= 0) return null;
+  const cores = g.cpu * g.maxcpu;
+  return Number.isFinite(g.cpu) && Number.isFinite(cores) && cores >= 0 ? cores : null;
+}
+
 // A configuration belongs to one sign-in. Record at most one CPU sample per
 // inventory refresh, even when the same rows are sorted or filtered repeatedly.
 const fleetHistory = new WeakMap();
@@ -1830,7 +1896,9 @@ function fleetSpark(points) {
 function listed() {
   const { state, kind, search, order, dir } = filters;
   const metric = ['cpu', 'mem', 'disk'].includes(order);
-  const value = (g) => (metric ? fleetUsage(g, order) : order === 'name' ? displayName(g) : g[order]);
+  const amount = filters[order + 'Unit'] === 'amount';
+  const value = (g) => metric ? (amount ? fleetAmount(g, order) : fleetUsage(g, order))
+    : order === 'name' ? displayName(g) : g[order];
   return guests()
     .filter(
       (g) =>
@@ -1847,24 +1915,41 @@ function listed() {
       return dir * (typeof x === 'number' ? x - y : String(x).localeCompare(y));
     });
 }
-function guestTable() {
-  const cluster = nodes().length > 1;
-  const hint = cluster ? (showFleetIps() ? 'Name, ID, IP or node' : 'Name, ID or node')
-    : showFleetIps() ? 'Name, ID or IP' : 'Filter by name or ID';
+function fleetHeader(cluster) {
   const sort = (key, label) => {
     const selected = filters.order === key;
     const order = selected ? (filters.dir === 1 ? 'ascending' : 'descending') : 'none';
-    return `<th scope="col" aria-sort="${order}">${btn(
+    const direction = btn(
       'sort',
       label + i(selected ? (filters.dir === 1 ? 'ArrowUp' : 'ArrowDown') : 'ArrowUpDown', 13),
       '',
       `data-order="${key}"`,
-    )}</th>`;
+    );
+    let content = direction;
+    if (key === 'cpu' || key === 'mem') {
+      const choice = filters[key + 'Unit'] || 'percent';
+      const unit = (id, text, hint) => btn('sort', text, '',
+        `data-sort-key="${key}" data-unit="${id}" aria-pressed="${choice === id}" title="${hint}" aria-label="${hint}"`);
+      content = `<div class="fleet-sort">${direction}<span class="fleet-units" role="group" aria-label="${label} sort units">
+        ${unit('percent', '%', 'Sort by ' + label + ' percentage')}
+        ${key === 'cpu' ? unit('amount', 'Cores', 'Sort by estimated CPU cores in use')
+          : unit('amount', 'GiB', 'Sort by amount of memory in use')}
+      </span></div>`;
+    }
+    return `<th scope="col" aria-sort="${order}">${content}</th>`;
   };
+  return sort('name', 'Machine') + sort('vmid', 'ID') + (cluster ? sort('node', 'Node') : '') +
+    sort('status', 'State') + sort('cpu', 'CPU') + sort('mem', 'Memory') +
+    sort('disk', 'Root disk') + sort('uptime', 'Uptime') + '<th scope="col">Actions</th>';
+}
+function guestTable() {
+  const cluster = nodes().length > 1;
+  const hint = cluster ? (showFleetIps() ? 'Name, ID, IP or node' : 'Name, ID or node')
+    : showFleetIps() ? 'Name, ID or IP' : 'Filter by name or ID';
   const list = listed();
   return `<section class="card guests fleet"><div class="panelhead"><h2 tabindex="-1">Containers &amp; VMs <span class="total">${list.length}</span></h2><div class="controls">${canReport()?btn('toggleIps',i('Network',15)+' IPs','thin ip-toggle',`aria-pressed="${overviewIps}" title="Show machine IPs"`):''}<label class="filter">${i('Search', 16)}<input id="filter" aria-label="${hint}" value="${esc(filters.search)}" placeholder="${hint}…" type="search"></label>
   ${select('kind', 'All types', { qemu: 'VMs', lxc: 'Containers' }, filters.kind)}${select('state', 'All states', { running: 'Running', stopped: 'Stopped', pinned: 'Pinned' }, filters.state)}</div></div>
-  <div class="scroll"><table class="fleet-table${cluster ? ' fleet-cluster' : ''}" aria-label="Containers and VMs on ${combined() ? 'all nodes' : esc(currentNode)}"><thead><tr>${sort('name', 'Machine')}${sort('vmid', 'ID')}${cluster ? sort('node', 'Node') : ''}${sort('status', 'State')}${sort('cpu', 'CPU')}${sort('mem', 'Memory')}${sort('disk', 'Root disk')}${sort('uptime', 'Uptime')}<th scope="col">Actions</th></tr></thead>
+  <div class="scroll"><table class="fleet-table${cluster ? ' fleet-cluster' : ''}" aria-label="Containers and VMs on ${combined() ? 'all nodes' : esc(currentNode)}"><thead><tr>${fleetHeader(cluster)}</tr></thead>
   <tbody>${rows(list)}</tbody></table></div></section>`;
 }
 function updateFleet(table) {
@@ -1907,6 +1992,8 @@ function rows(list = listed()) {
   const trends = fleetTrends();
   function reading(g, field, label, color) {
     const value = fleetUsage(g, field);
+    const amount = filters[field + 'Unit'] === 'amount';
+    const used = fleetAmount(g, field);
     const usage = field === 'cpu' ? '' : bytes(g[field]) + ' / ' + bytes(g['max' + field]);
     if (value === null) {
       const reason =
@@ -1915,17 +2002,21 @@ function rows(list = listed()) {
           : g.status !== 'running'
             ? 'No live reading while offline.'
             : 'No measurement available.';
-      const known = field === 'mem' && g.status === 'running' ? bytes(g.mem) : '—';
-      return `<td><div class="fleet-missing" title="${reason}">${known}</div></td>`;
+      const known = field === 'mem' && used != null ? (amount ? usageAmountLabel(field, used) : bytes(used)) : '—';
+      return `<td><div class="fleet-missing" title="${reason}">${esc(known)}</div></td>`;
     }
     const points = field === 'cpu' && trends.get(g.vmid)?.points;
     const trend = points?.length >= 2;
     const info = trend ? ' · Last ' + points.length + ' readings, peak ' + fmtPct(Math.max(...points)) : '';
-    const title = label + ' ' + fmtPct(value) + (usage ? ' · ' + usage : '') + info +
+    const cores = field === 'cpu' ? (used == null ? 'Core count unavailable' : 'Estimated ' + usageAmountLabel(field, used) + ' of ' + g.maxcpu) : '';
+    const title = label + ' ' + fmtPct(value) + ' · ' + (cores || usage) + info +
       (interval===1 ? (field!=='disk' && g.live?' · Live host reading':' · Proxmox sample'):'');
-    return `<td><div class="fleet-load" title="${title}" aria-label="${title}">
+    const primary = amount ? usageAmountLabel(field, used) : fmtPct(value);
+    const secondary = !amount ? usage : fmtPct(value) + (field === 'mem' ? ' of ' + bytes(g.maxmem)
+      : used == null ? '' : ' of ' + g.maxcpu + ' vCPU' + (g.maxcpu === 1 ? '' : 's'));
+    return `<td><div class="fleet-load${amount ? ' fleet-amount' : ''}" title="${esc(title)}" aria-label="${esc(title)}">
       ${trend ? fleetSpark(points) : meter(value, color)}
-      <span>${fmtPct(value)}</span>${usage ? '<small>' + usage + '</small>' : ''}
+      <span>${esc(primary)}</span>${secondary ? '<small>' + esc(secondary) + '</small>' : ''}
     </div></td>`;
   }
   return (
@@ -2095,11 +2186,7 @@ function settings() {
       </select>${i('ChevronDown', 14)}</div>
       <button type="submit" class="thin">Setup guide</button>
     </form>` : ''}
-    ${canReport() ? [['create', 'Create VMs and LXCs', config.machineCreateEnabled],
-        ['power', 'Power controls', config.powerEnabled], ['restart', 'Node reboot', config.nodeRestartEnabled],
-        ['firewall', 'Firewall changes', config.firewallAdminEnabled]].map(([key, label, enabled]) =>
-        `<div class="setting">${label}${enabled ? '<span>Enabled</span>' :
-          btn('featureHelp', i('LockKeyhole', 14) + 'Disabled · Setup', 'thin', `data-feature="${key}"`)}</div>`).join('')
+    ${canReport() ? featureSettings()
       : `<div class="setting">Power controls<span>${config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>`}
     ${canReport() && config.filePermissionsEnabled ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
@@ -3101,6 +3188,12 @@ document.addEventListener('click', async (e) => {
     case 'refresh':
       await refresh(true);
       break;
+    case 'copyFeatures': {
+      if (!canReport()) return;
+      const atlas = atlasContainer(helpers);
+      if (d.ct && atlas?.vmid !== Number(d.ct)) return toast('The Atlas container changed. Reopen the setup guide.');
+      return helpers.copyToConsole(d.ct ? atlas : null, featureCommand(helpers), b);
+    }
     case 'featureHelp':
       return featureHelp(d.feature);
     case 'restartOverview':
@@ -3227,18 +3320,24 @@ document.addEventListener('click', async (e) => {
       filters = defaults();
       render();
       break;
-    case 'sort':
-      filters.dir =
-        filters.order === d.order
-          ? -filters.dir
-          : ['cpu', 'mem', 'disk', 'uptime'].includes(d.order)
-            ? -1
-            : 1;
-      filters.order = d.order;
-      render();
-      $('.fleet-table [data-order="' + d.order + '"]')?.focus({ preventScroll: true });
-      reveal($('.fleet-table tbody'));
+    case 'sort': {
+      const key = d.order || d.sortKey;
+      const unit = key + 'Unit';
+      if (filters.order !== key) filters.dir = ['cpu', 'mem', 'disk', 'uptime'].includes(key) ? -1 : 1;
+      else if (!d.unit) filters.dir = -filters.dir;
+      if (d.unit) filters[unit] = d.unit;
+      filters.order = key;
+      const head = $('.fleet-table thead tr');
+      const offset = head.scrollLeft;
+      head.innerHTML = fleetHeader(nodes().length > 1);
+      const body = $('.fleet-table tbody');
+      body.innerHTML = rows();
+      head.scrollLeft = offset;
+      const selector = d.unit ? `[data-sort-key="${key}"][data-unit="${d.unit}"]` : `[data-order="${key}"]`;
+      head.querySelector(selector)?.focus({ preventScroll: true });
+      reveal(body);
       break;
+    }
     case 'search':
       search();
       break;

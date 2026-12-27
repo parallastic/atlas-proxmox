@@ -13,6 +13,41 @@ test('only the local proxy can supply the final network hop when explicitly enab
   assert.equal(loginSource(req('203.0.113.1', '192.0.2.2'), true), '192.0.2.2');
   assert.equal(loginSource(req('203.0.113.1, 2001:db8::1'), true), '2001:db8::1');
   assert.equal(loginSource(req('203.0.113.1, unknown'), true), '127.0.0.1');
+  assert.equal(loginSource(req('203.0.113.1', '::ffff:127.0.0.1'), true), '203.0.113.1');
+  assert.equal(loginSource(req('203.0.113.1', '::1'), true), '203.0.113.1');
+});
+test('a remote proxy must match the exact peer and append one valid final address', () => {
+  const proxy = '192.0.2.42';
+  const header = '203.0.113.1, 2001:db8::1';
+  assert.equal(loginSource(req(header, proxy), false), proxy);
+  assert.equal(loginSource(req(header, proxy), false, proxy), '2001:db8::1');
+  assert.equal(loginSource(req(header, '::ffff:c000:22a'), false, proxy), '2001:db8::1');
+  for (const peer of ['192.0.2.41', '127.0.0.1', '::1', '::ffff:0:c000:22a'])
+    assert.equal(loginSource(req(header, peer), false, proxy), peer);
+  for (const value of [undefined, ['192.0.2.101'], '', 'unknown', '203.0.113.1, ', '203.0.113.1, text',
+    '203.0.113.1:1234', '[2001:db8::1]', 'fe80::1%eth0'])
+    assert.equal(loginSource(req(value, proxy), false, proxy), proxy);
+});
+test('invalid or conflicting proxy settings fail at startup before accepting connections', () => {
+  const env = { PVE_URL: 'https://pve.example.test', PUBLIC_ORIGIN: 'https://atlas.example.test' };
+  for (const literal of ['proxy.test', '10.0.0.0/8', '192.0.2.1:443', '192.0.2.2,192.0.2.3',
+    ' 192.0.2.2', '192.0.2.2 ', '::', '0.0.0.0', '127.0.0.1', '::1', '::ffff:127.0.0.1',
+    '224.0.0.1', 'ff02::1', 'fe80::1%eth0', '[2001:db8::2]'])
+    assert.throws(() => createAtlas({ ...env, ATLAS_TRUSTED_PROXY_IP: literal }), /ATLAS_TRUSTED_PROXY_IP/);
+  assert.throws(() => createAtlas({ ...env, ATLAS_LOCAL_PROXY: '1', ATLAS_TRUSTED_PROXY_IP: '10.0.0.42' }),
+    /ATLAS_LOCAL_PROXY/);
+});
+test('trusted proxy clients share account, source and global limits across equivalent IP spellings', () => {
+  const take = createLimit(false, '2001:0db8:0:0:0:0:0:aa');
+  const client = ip => req(ip, '2001:db8::aa');
+  for (let i = 0; i < 6; i++) assert.equal(take(client('192.0.2.1'), 'first'), 0);
+  assert.ok(take(client('::ffff:192.0.2.1'), 'FIRST') > 0);
+  for (let i = 0; i < 2; i++) assert.equal(take(client('192.0.2.2'), 'first'), 0);
+  assert.ok(take(client('192.0.2.3'), 'first') > 0);
+  for (let i = 0; i < 40; i++) assert.equal(take(client('2001:0db8::2'), 'user' + i), 0);
+  assert.ok(take(client('2001:db8::2'), 'another') > 0);
+  for (let i = 0; i < 72; i++) assert.equal(take(client('203.0.113.' + i), 'different' + i), 0);
+  assert.ok(take(client('192.0.2.99'), 'last') > 0);
 });
 test('a throttled source cannot spend other clients’ allowance or extend a fixed window', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });

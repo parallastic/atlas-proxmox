@@ -25,8 +25,6 @@ LABEL = r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
 VMID = r'[1-9][0-9]{2,8}'
 SFTP = Path("/usr/lib/openssh/sftp-server")
 SUMMARY = r"""
-On the Proxmox node you want to connect, run this read-only command.
-
 printf '%s %s %s\n' "$(hostname -s)" "$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" "$(pct list | awk 'NR>1 {print $1}' | paste -sd, -)"
 
 Copy the one output line back here. You can choose containers in the next step.
@@ -185,11 +183,15 @@ def validate(data, cfg):
     return used | {int(k) for k in data if k.isdigit()}
 
 
+class Cancelled(SystemExit):
+    """Leaving a review is a successful no-op, including after installation."""
+
+
 def ask(prompt, choices=None):
     while True:
         answer = input(prompt + ' > ').strip()
         if answer.lower() == 'q':
-            raise SystemExit('Cancelled. No changes made.')
+            raise Cancelled('Cancelled. No changes made.')
         if choices is None or answer.lower() in choices:
             return answer.lower() if choices else answer
         print('Choose a listed option or Q to cancel.')
@@ -242,6 +244,9 @@ def known_node(data):
 def plan(primary, raw, before, source=()):
     cfg = settings(raw)
     wizard = primary == 'access'
+    direct_install = source == ('install',)
+    if direct_install:
+        require(wizard and before is None, 'Use --host-access to review the existing host connection.')
     if wizard:
         primary = before is None
     if primary:
@@ -279,12 +284,16 @@ def plan(primary, raw, before, source=()):
         if not wizard:
             default = cfg['api'] if primary else ''
             host = address(ask('Node LAN address or DNS name' + (f' [{default}]' if default else '')) or default)
+        where = 'running this Atlas LXC' if direct_install else 'you want to connect'
+        print(f'\nOn the Proxmox node {where}, run this read-only command.')
         print(SUMMARY)
         summary = ask('Paste the output line').split()
         require(len(summary) in (2, 3) and re.fullmatch(LABEL, summary[0]), 'Expected node, fingerprint and optional IDs.')
         node, key = summary[:2]
         fingerprint(key)
         guests = dict.fromkeys(ids(summary[2] if len(summary) == 3 else ''), '')
+        if direct_install:
+            require(guests, 'Include the Atlas container ID in the summary from the host running Atlas.')
     name = 'node:' + node
     existing = data.get(name)
     if existing:
@@ -296,6 +305,7 @@ def plan(primary, raw, before, source=()):
             default = cfg['api'] if cfg['api'].split('.')[0].lower() == node.lower() else ''
             if not default:
                 print(f'Use the LAN address of {node}. The Proxmox API address is {cfg["api"]}.')
+                print('If this is your API node, use that same address to offer connection at sign-in.')
             host = default or address(ask(f'LAN IP or DNS name of {node}'))
         for other, entry in data.items():
             require(other.lower() != name.lower() and address(entry['host']) != host and entry['hostKey'] != key,
@@ -307,7 +317,15 @@ def plan(primary, raw, before, source=()):
     print(f'\n{node}  ·  {host}  ·  SSH port {entry.get("port", 22)}')
     print('Public host fingerprint', key)
     if not service and guests and source != ('remote',):
-        answer = ask('Which ID runs Atlas on this node? Enter for a different node')
+        if direct_install:
+            print('Local container IDs', ', '.join(map(str, guests)))
+            while True:
+                answer = ask('Which ID runs this Atlas LXC? Q to skip host setup')
+                if re.fullmatch(VMID, answer) and int(answer) in guests:
+                    break
+                print('Choose the Atlas ID from this host. Its files need separate owner approval.')
+        else:
+            answer = ask('Which ID runs Atlas on this node? Enter for a different node')
         if answer:
             require(re.fullmatch(VMID, answer) and int(answer) in guests and int(answer) not in used,
                     'Choose an unmapped Atlas ID on this node.')
@@ -561,7 +579,7 @@ def next_steps(cfg, node):
 def main():
     global MAP, SETTING
     require((len(sys.argv) == 2 and sys.argv[1] in ('primary', 'extra', 'features', 'access'))
-            or (sys.argv[1:3] == ['access', 'remote'] and len(sys.argv) == 3)
+            or (len(sys.argv) == 3 and sys.argv[1] == 'access' and sys.argv[2] in ('remote', 'install'))
             or (len(sys.argv) == 6 and sys.argv[1] == 'access'), 'Run an Atlas setup shell script.')
     require(os.geteuid() == 0 and Path('/run/systemd/system').is_dir()
             and not Path('/etc/pve').exists() and not Path('/usr/sbin/pveversion').exists(),
@@ -574,6 +592,7 @@ def main():
             'This helper requires an LXC. Use the manual target map for custom installations.')
     os.umask(0o077)
     if sys.argv[1] == 'access' and not os.path.lexists(BASE / '.atlas-native-v1'):
+        require(sys.argv[2:] != ['install'], 'Install the native Atlas service before setting up host access.')
         MAP = BASE / 'targets.json'
         SETTING = str(MAP)
         # Share the updater's lock so a target change cannot race a release switch.
@@ -597,5 +616,7 @@ if __name__ == '__main__':
     signal.signal(signal.SIGHUP, interrupted)
     try:
         main()
+    except Cancelled as error:
+        print(error)
     except (ValueError, OSError, subprocess.SubprocessError, KeyboardInterrupt, EOFError) as error:
         sys.exit(f'Setup stopped ({type(error).__name__}). Review the Atlas configuration and service.')

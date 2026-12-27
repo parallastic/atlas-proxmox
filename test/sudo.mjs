@@ -176,7 +176,7 @@ async function fixture(t) {
   async function pve(path) {
     if (path === '/cluster/resources?type=vm')
       return [101, 102, 103, 104, 105].map((vmid) => ({ vmid, node: 'pve', type: 'lxc', status: 'running' }));
-    if (path === '/cluster/resources?type=node') return [{ node: 'pve', type: 'node', status: 'online' }];
+    if (path === '/cluster/resources') return [{ node: 'pve', type: 'node', status: 'online' }];
     if (path.startsWith('/access/permissions?path=')) {
       const acl = decodeURIComponent(path.split('=')[1]);
       if (acl === '/')
@@ -314,7 +314,7 @@ test('service IDs reserve direct and bridged files, services and diagnostics des
   await assert.rejects(api.extraShell(user, 'pve', 101, true), { status: 403 });
   await assert.rejects(api.diskUsage(user, { ...machine, path: '/' }), { status: 403 });
   await assert.rejects(api.packageUpdates(user, machine), { status: 403 });
-  assert.equal(await api.runningServices(user, 'pve', 101), null);
+  assert.match((await api.runningServices(user, 'pve', 101)).reason, /Owner access/);
   assert.equal(await api.containerErrors(user, 'pve', 101), null);
   assert.deepEqual(commands, [helper + 'check']);
   const owner = ownerSession();
@@ -340,7 +340,7 @@ test('PVE rights loss invalidates active LXC and host channels without a root re
   const n = commands.length;
   await assert.rejects(call('mkdir', { ...lxc, path }), { status: 403 });
   await assert.rejects(api.packageUpdates(user, machine), { status: 403 });
-  assert.equal(await api.runningServices(user, 'pve', 101), null);
+  assert.match((await api.runningServices(user, 'pve', 101)).reason, /VM\.Console/);
   assert.equal(commands.length, n);
   gate.vm = true;
   await assert.rejects(call('mkdir', { ...lxc, path }), { status: 409 });

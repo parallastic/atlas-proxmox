@@ -10,6 +10,8 @@ With several nodes, **Overview** opens on **All nodes**. Two nodes appear in a c
 
 Select a node in the sidebar or page heading to focus on it. Choose **All nodes** to return to the full list, then click **Node** to sort by host. Host actions such as reboot require a specific node.
 
+On **Overview**, use **%** to compare how much of each machine’s allocation it uses. Select **GiB** to rank by memory used or **Cores** to rank by estimated CPU use across logical cores. A VM at 30% of eight vCPUs uses about 2.4 cores. Click the column name to reverse the order. Machines with missing readings stay at the bottom. The node comparison and the **Containers & VMs** list have separate controls.
+
 If the Proxmox web console uses a different address, open **Preferences → Proxmox web URL** and save its HTTPS address, including the port if needed. This changes the sidebar and machine links for your account on this browser. **Reset** restores the server default. Atlas keeps using the configured API for sign-in.
 
 | Page | Where to start |
@@ -72,6 +74,7 @@ Use **Add terminal** on the title bar. Each terminal has its own input and scrol
 
 The grid has **12 slots**. Each console uses one, and an attached **Files** or **Errors** pane uses another. On a wide screen, two panes sit side by side and four form a 2 × 2 grid. A paired console fills one row. Scroll for more rows. Narrow screens stack panes vertically.
 
+- **Switch machines.** Select the machine name in any terminal, including a pinned one. Search for an open session, host, LXC or VM. Open sessions trade places and stay connected. Choosing a new machine keeps the pane position and pin. Confirm before disconnecting a live shell or closing its attached panel. Running commands may stop. Finish transfers and send or discard command drafts first.
 - **Swap two groups.** Drag a title bar or its dotted grip onto the other pane. Files and Errors move with their console. Other groups keep their order. Press **Esc** to cancel. With the grip focused, the arrow keys swap adjacent groups. **Home** and **End** swap with the first or last group.
 - **Pin a pane.** Use the pin on a title bar or beside a shell in **Open consoles**. Choose a side and open another page. A terminal pin keeps just that terminal in view. Choose **Pin console + files** for the pair or **Stack below** to add a second item. You can pin the main File explorer, Files and Errors separately. At two panes, choose which one to replace. Unpinning leaves the session open.
 - **Resize or swap pinned panes.** Drag a divider or use its arrow keys. Double-click to reset. Drag one title bar onto the other or use the swap button. On small screens, pinned panes sit above the report. The Consoles page keeps its grid. Expanding an explorer temporarily hides its pinned copy.
@@ -216,6 +219,17 @@ Atlas uses local APT indexes and `dpkg-query` on Debian or Ubuntu machines with 
 
 A local index can lag the repository. Atlas estimates its age from the APT lists directory. A missing index, an index older than 48 hours, a check over a day old or an inconsistent version reading is flagged for verification. Refresh package lists separately when needed. Atlas does not download or install packages during a check. VM operating systems, Docker images and applications installed outside APT are outside this report.
 
+### Refresh lists or install upgrades
+
+Use **Update all** to review up to 128 machines across the cluster. Sign in as `root@pam` with consoles and Host Shell enabled. Each node needs a verified root SSH connection and `Sys.Console`. Each LXC needs a writable host mapping and `VM.Console`. The target needs Python 3, APT and a running systemd. Set `ENABLE_PACKAGE_UPDATES=0` to keep checks available and disable package jobs.
+
+1. Choose **Refresh lists only** to download fresh APT metadata or **Upgrade packages** to refresh and then upgrade installed packages. Eligible LXCs start selected. Choose **Only** for the current machine or select a node to narrow the list. Changing node scope resets the selection. Add hosts individually. Atlas explains unavailable targets, including VMs, protected containers and the Atlas service itself.
+2. Choose **Review** and check the machine names before confirming. Reviews expire after five minutes. Have a current backup and allow for service restarts. Atlas runs one machine at a time, hosts last. It requests a noninteractive `apt-get upgrade` that keeps local configuration on conflicts and refuses package removals. Held packages or upgrades needing dependency changes may remain. Schedule any required reboot separately.
+3. Watch the latest output for each machine. **Open all** shows the output panes together. **Open all shells** opens or reuses interactive consoles for troubleshooting within the 12-slot workspace limit. Package jobs run independently of these shells. Choose **Hide** to use other pages and **View progress** to return. **Stop after current** skips the remaining queue.
+4. A confirmed failure lets the queue continue. If Atlas loses track of a job, it stops the queue. Check that machine before retrying because APT may still be running. A lost session or Atlas restart can also leave the current job running independently. The dashboard keeps the last batch for this sign-in in memory. Use **Recheck** for new reports on the current node.
+
+For an Atlas application update, use the version in the sidebar.
+
 ## Container services and startup
 
 ![Boot priorities for a home server](images/startup.webp)
@@ -226,7 +240,9 @@ With host access, open **Services** or right-click a running container and choos
 
 The startup columns show which containers start at host boot, their order, startup delay and shutdown timeout. Lower orders start first, followed by unordered containers. Shutdown proceeds in reverse. With machine editing enabled, use **Edit settings** to change startup behavior. Startup information comes from Proxmox, including for stopped containers.
 
-Running services require [automatic host sign-in](configuration.md#automatic-host-sign-in), a running LXC in the node’s target map, `Sys.Console` on the node and `VM.Console` on the container. Atlas uses `lxc-attach` on the host to run a fixed `systemctl list-units` query inside the container. It returns up to 1,024 running systemd service units per container. Containers without systemd, JSON output support or a working host connection may show **Unsupported** or **Unavailable**. This view excludes VM services, timers and inactive units.
+If several containers are unavailable on one node, check its connection first. **Connect host** starts a session and retries the check. An owner can choose **Set up host access** or **Manage access** to add the node or include a missing container ID. A failed IP lookup has its own retry and does not block service checks.
+
+Reading services requires a connected host (manual or [automatic sign-in](configuration.md#automatic-host-sign-in)), a running LXC in the node’s target map, `Sys.Console` on the node and `VM.Console` on the container. Atlas uses `lxc-attach` on the host to run a fixed `systemctl list-units` query inside the container. It returns up to 1,024 running systemd service units per container. If the container lacks systemd or JSON support, use the diagnostic shortcut in that container to check. This view excludes VM services, timers and inactive units.
 
 ## Read storage usage
 

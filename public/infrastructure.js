@@ -1,5 +1,5 @@
 import { addressConflicts, addressLabel, networkLabel } from './addresses.js';
-import { isOwner } from './access.js';
+import { isOwner, featureShortcut } from './access.js';
 
 // Adapter changes and IP inventories have independent request lifetimes.
 
@@ -358,6 +358,7 @@ export async function showInfrastructure(el, view, h) {
            <li>Docker Compose &mdash; edit <code>.env</code> and recreate the Atlas service.</li>
            <li>Manual install &mdash; update the environment and restart the Atlas process.</li>
          </ul>
+         ${featureShortcut(h)}
          <p>Sign back in as an Atlas owner. Proxmox permissions still apply. New rules start disabled.</p>`
       : `<p>${e(ruleRestriction())}</p>`;
     dialog('Add rule · Read only', `<div class="ix-target">${e(title())}</div>${details}`);

@@ -1,6 +1,7 @@
 import { disabledAttrs, setDisabled } from './page-help.js';
 import { captureSize } from './motion.js';
-import { ipv4, wizardAddresses } from './addresses.js';
+import { wizardAddresses } from './addresses.js';
+import { dnsIssue, ipv4 } from './ipv4.js';
 import { ask } from './dialogs.js';
 
 const drafts = new WeakMap();
@@ -429,7 +430,8 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
         if (!ipv4(ip) || !between(prefix, 0, 32) || String(+prefix) !== prefix || extra !== undefined)
           return ['ip', 'Include an IPv4 address and prefix, such as 192.0.2.10/24.'];
         if (v.gateway && !ipv4(v.gateway)) return ['gateway', 'Enter an IPv4 gateway or leave it empty.'];
-        if (v.dns && !ipv4(v.dns)) return ['dns', 'Enter one IPv4 DNS server address or leave it empty.'];
+        const issue = dnsIssue(v.dns, v.ip);
+        if (issue) return ['dns', issue];
       }
       if (
         !v.password.trim() ||

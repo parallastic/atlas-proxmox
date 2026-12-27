@@ -71,7 +71,10 @@ async function networkStep(t, type = 'lxc') {
 
 test('static LXC validates a single IPv4 DNS server and reviews the edited value before submitting', async (t) => {
   const { $, set, click, submissions } = await networkStep(t);
-  for (const invalid of ['192.0.2.256', '::1', '192.0.2.53 192.0.2.54', '192.0.2.1/24']) {
+  for (const invalid of [
+    '192.0.2.256', '::1', '192.0.2.53 192.0.2.54', '192.0.2.1/24', '0.0.0.0', '127.0.0.53',
+    '169.254.10.5', '224.0.0.1', '240.0.0.1', '192.0.2.12', '192.0.2.0', '192.0.2.255',
+  ]) {
     set('dns', invalid);
     await click('next');
     assert.ok($('[name="dns"][aria-invalid="true"]:focus'));
