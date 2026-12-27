@@ -23,6 +23,9 @@ export function createWorkspace({
   openErrors,
   connectNode,
   isNodeConnected,
+  getDock = () => null,
+  restoreDock = () => {},
+  returnToConsole = () => {},
   metricsInterval = () => 5000,
   canClosePanel = () => true,
   consoleChanged = () => {},
@@ -32,6 +35,8 @@ export function createWorkspace({
   const limit = 12,
     tiles = new Map();
   let desk, grid, picker, focus, chooser, choices, hooks, monitor, readingPending, drag;
+  let docked = null,
+    gridScroll = 0;
   const prefs = getPrefs();
   const actions = configure({ prefs, toast, esc, tiles, reconnect: connect });
   const nodeKey = (id) => /^node:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$/.test(id);
@@ -39,10 +44,15 @@ export function createWorkspace({
   // separate shells, never Proxmox resources or API request targets.
   const panelKey = (id) => (/^\d+$/.test(id) ? Number(id) : String(id));
   const machineKey = (id) => String(id).split('#')[0];
+  // Main is a UI role, independent of the immutable ID, PTY and associated
+  // files. A promoted shell must never reconnect or inherit another session.
+  const primaryFor = (vmid) =>
+    [...tiles.values()].find((t) => t.primary && String(t.g.vmid) === String(vmid));
   const validKey = (id) => {
     const base = machineKey(id);
     return (
-      (nodeKey(base) || /^\d+$/.test(base)) && (base === id || /^#([2-9]|1[0-2])$/.test(id.slice(base.length)))
+      (nodeKey(base) || /^\d+$/.test(base)) &&
+      (base === id || /^#([2-9]|1[0-3])$/.test(id.slice(base.length)))
     );
   };
   function canDuplicate(g) {
@@ -79,7 +89,8 @@ export function createWorkspace({
     const g = (nodeKey(base) ? hostRows() : guests()).find((g) => String(g.vmid) === base);
     if (g && (String(id) === base || canDuplicate(g))) return g;
   }
-  const label = (g) => (g.type === 'node' ? 'Proxmox VE · Linux terminal' : `${kind(g)} ${g.vmid} · ${g.node}`);
+  const label = (g) =>
+    g.type === 'node' ? 'Proxmox VE · Linux terminal' : `${kind(g)} ${g.vmid} · ${g.node}`;
   const button = (action, html, title, cls = 'ib') =>
     `<button type="button" class="${cls}" data-desk="${action}" aria-label="${esc(title)}" title="${esc(title)}">${html}</button>`;
   const addButton = () =>
@@ -193,7 +204,10 @@ export function createWorkspace({
   function updateUsage(t, g) {
     if (!g || g.node !== t.g.node || g.type !== t.g.type || g.status !== 'running') g = null;
     reading(t.cpu, g?.cpu);
-    reading(t.ram, Number.isFinite(g?.mem) && Number.isFinite(g.maxmem) && g.maxmem > 0 ? g.mem / g.maxmem : null);
+    reading(
+      t.ram,
+      Number.isFinite(g?.mem) && Number.isFinite(g.maxmem) && g.maxmem > 0 ? g.mem / g.maxmem : null,
+    );
   }
 
   const visible = () => desk?.isConnected && !desk.hidden && !document.hidden && tiles.size && user();
@@ -227,7 +241,9 @@ export function createWorkspace({
       let data;
       try {
         data = await request(
-          Array.from(tiles.values()).some((t) => t.g.type === 'node') ? '/api/workspace-metrics' : '/api/metrics',
+          Array.from(tiles.values()).some((t) => t.g.type === 'node')
+            ? '/api/workspace-metrics'
+            : '/api/metrics',
         );
       } catch {
         // No estimate is better than showing a previous reading as current.
@@ -260,7 +276,7 @@ export function createWorkspace({
     const htmlHosts = hostRows()
       .filter((g) => (name(g) + ' ' + label(g)).toLowerCase().includes(q))
       .map((g) => {
-        const exists = tiles.has(g.vmid);
+        const exists = !!primaryFor(g.vmid);
         return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" aria-label="${exists ? 'New shell' : 'Host Shell'} · ${esc(g.node)}">
       <span class="type node">${i('SquareTerminal', 17)}</span><span>Host Shell<small>${esc(g.node)} · Proxmox VE</small></span>${exists ? '<small class="ac-again">+ New shell</small>' : i('ChevronRight', 16)}</button>`;
       })
@@ -277,7 +293,7 @@ export function createWorkspace({
     const html =
       rows
         .map((g) => {
-          const exists = tiles.has(String(g.vmid));
+          const exists = !!primaryFor(g.vmid);
           const reason = locked(g) ? 'Protected' : exists && !canDuplicate(g) ? 'Open' : '';
           return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" ${reason ? 'disabled' : ''}>
         <span class="type ${g.type}">${i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 16)}</span>
@@ -349,14 +365,30 @@ export function createWorkspace({
         const panel = ['files', 'errors'].includes(entry?.panel) ? entry.panel : null;
         used += panel ? 2 : 1;
         if (used > limit) break;
-        saved.set(id, { id, panel });
+        const dock = ['left', 'right'].includes(entry?.dock) ? entry.dock : null;
+        saved.set(id, { id, panel, dock, primary: entry?.primary === true });
       }
       return [...saved.values()];
     } catch {
       return [];
     }
   }
-  function layout() {
+  // The same grid and clients stay mounted across pages. Docking is a
+  // presentation override, never a destructive change to the saved focus.
+  function dockView(id) {
+    if (!desk) return false;
+    const next = id == null ? null : tiles.get(String(id));
+    if (id != null && !next) return false;
+    if (next === docked) return true;
+    cancelDrag();
+    if (!docked) gridScroll = grid.scrollTop;
+    docked = next;
+    layout(false);
+    grid.scrollTop = next ? 0 : gridScroll;
+    for (const tile of tiles.values()) if (!tile.el.hidden) tile.resize?.();
+    return true;
+  }
+  function layout(notify = true) {
     const count = tiles.size;
     const used = slots();
     desk.querySelector('[data-desk="restore"]').hidden = !!count || !savedLayout().length || !enabled();
@@ -376,23 +408,24 @@ export function createWorkspace({
     desk.querySelectorAll('[data-desk="add"]').forEach((b) => {
       b.hidden = !enabled() || used >= limit || (!count && !empty.contains(b));
     });
-    grid.dataset.size = String(focus ? (focus.panel ? 2 : 1) : used);
-    grid.classList.toggle('ac-paired', focus ? !!focus.panel : used > count);
+    const visibleTile = docked || focus;
+    grid.dataset.size = String(docked ? 1 : focus ? (focus.panel ? 2 : 1) : used);
+    grid.classList.toggle('ac-paired', !docked && (focus ? !!focus.panel : used > count));
     // Preserve terminal nodes and focus. CSS order places each companion
     // immediately beside its console, even if it opened after other rows.
     const ordered = [...tiles.values()];
     let half = false;
     for (const [index, t] of ordered.entries()) {
-      t.el.hidden = !!focus && focus !== t;
+      t.el.hidden = !!visibleTile && visibleTile !== t;
       t.el.style.order = String(index * 2);
-      const next = focus ? null : ordered[index + 1];
+      const next = visibleTile ? null : ordered[index + 1];
       t.el.classList.toggle('ac-wide', !t.panel && !half && (!next || !!next.panel));
       if (!t.el.hidden) half = !t.panel && !half;
       if (t.panel) {
-        t.panel.hidden = t.el.hidden;
+        t.panel.hidden = !!docked || t.el.hidden;
         t.panel.style.order = String(index * 2 + 1);
       }
-      t.grip.hidden = count < 2 || !!focus;
+      t.grip.hidden = count < 2 || !!visibleTile;
       t.grip.setAttribute('aria-label', 'Move ' + titleFor(t) + ' using arrow keys');
       const another = tileButton(t, 'new-shell');
       if (another) another.disabled = t.parked || used >= limit || !canDuplicate(t.g);
@@ -400,7 +433,7 @@ export function createWorkspace({
       t.grip.setAttribute('aria-valuemax', count);
       t.grip.setAttribute('aria-valuetext', 'Position ' + (index + 1) + ' of ' + count);
       const b = tileButton(t, 'focus');
-      b.hidden = count === 1;
+      b.hidden = count === 1 || !!docked;
       const title = focus === t ? 'Show all consoles' : 'Focus this console';
       b.title = title;
       b.setAttribute('aria-label', title);
@@ -412,7 +445,7 @@ export function createWorkspace({
       }
     }
     syncMonitor();
-    consoleChanged();
+    if (notify) consoleChanged();
   }
   function list() {
     return [...tiles.values()].map((t) => ({
@@ -420,17 +453,20 @@ export function createWorkspace({
       machineId: panelKey(t.g.vmid),
       node: t.g.node,
       name: titleFor(t),
+      machineName: name(t.g),
+      primary: t.primary,
+      shell: t.shell,
       type: t.g.type,
       state: t.el.dataset.state || 'Connecting',
       panel: t.panel,
       active:
         t.el.contains(document.activeElement) ||
         !!t.panel?.contains(document.activeElement) ||
-        (!!focus && focus === t),
+        (docked ? docked === t : !!focus && focus === t),
     }));
   }
   function jump(vmid) {
-    const t = tiles.get(String(vmid));
+    const t = tiles.get(String(vmid)) || primaryFor(vmid);
     if (!t) return false;
     if (focus) focus = t;
     layout();
@@ -484,7 +520,8 @@ export function createWorkspace({
     t.el.scrollIntoView({ block: 'nearest' });
   }
   function moveByKey(e) {
-    if (!e.target.matches('.ac-grip') || e.altKey || e.metaKey || e.ctrlKey || drag || focus) return;
+    if (docked || !e.target.matches('.ac-grip') || e.altKey || e.metaKey || e.ctrlKey || drag || focus)
+      return;
     const t = tiles.get(e.target.closest('.ac-tile').dataset.acId);
     const index = [...tiles.values()].indexOf(t);
     const positions = {
@@ -504,7 +541,15 @@ export function createWorkspace({
   // Capture only the title or its grip. Terminal selections, VM pointer
   // events, native file drops and the panel splitter keep their own handlers.
   function startDrag(e) {
-    if (tiles.size < 2 || focus || drag || e.button !== 0 || e.isPrimary === false || document.fullscreenElement)
+    if (
+      docked ||
+      tiles.size < 2 ||
+      focus ||
+      drag ||
+      e.button !== 0 ||
+      e.isPrimary === false ||
+      document.fullscreenElement
+    )
       return;
     if (!e.target.closest('.ac-grip, .ac-meta')) return;
     const t = tiles.get(e.target.closest('.ac-tile')?.dataset.acId);
@@ -595,18 +640,23 @@ export function createWorkspace({
     setWall(!desk.classList.contains('wall-mode'));
   }
 
-  function add(g, { restore = false, duplicate = false, savedId } = {}) {
+  function add(g, { restore = false, duplicate = false, savedId, savedMain = false } = {}) {
     if (!desk) return;
     g = g && find(g.vmid);
     if (!available(g))
       return toast(
-        g && locked(g) ? 'This machine is protected.' : 'Console unavailable. Choose a running container or VM.',
+        g && locked(g)
+          ? 'This machine is protected.'
+          : 'Console unavailable. Choose a running container or VM.',
       );
     const base = String(g.vmid);
-    let id = base;
+    const main = primaryFor(base);
+    let id = main?.id || base;
     if (restore && savedId && validKey(savedId) && machineKey(savedId) === base) id = savedId;
-    else if (duplicate && tiles.has(base) && canDuplicate(g)) {
+    else if (duplicate && main && canDuplicate(g)) {
       if (slots() >= limit) return full();
+      // If the original shell was closed, all twelve sessions can have
+      // numbered IDs (2 through 13). Never reuse an in-use session key.
       let next = 2;
       while (tiles.has(base + '#' + next)) next++;
       id = base + '#' + next;
@@ -650,6 +700,7 @@ export function createWorkspace({
     const t = {
       id,
       shell: Number(id.split('#')[1]) || null,
+      primary: !main || (restore && (id === base || (savedMain && main.shell !== null))),
       g,
       el,
       grip: el.querySelector('.ac-grip'),
@@ -687,9 +738,14 @@ export function createWorkspace({
         return toast('Choose individual files instead of folders.');
       if (t.g.type === 'node' && !config().hostAccess)
         return toast('Host files are not enabled for this account.');
-      if (e.dataTransfer.files.length) openFiles(panelTarget(t), Array.from(e.dataTransfer.files));
+      if (e.dataTransfer.files.length) {
+        const files = Array.from(e.dataTransfer.files);
+        if (docked === t) returnToConsole(t.id);
+        if (t.el.isConnected) openFiles(panelTarget(t), files);
+      }
     });
     updateUsage(t, monitor?.data?.get(base));
+    if (t.primary && main) main.primary = false;
     tiles.set(id, t);
     grid.append(el);
     layout();
@@ -819,17 +875,26 @@ export function createWorkspace({
 
   function remove(t) {
     if (focus === t) focus = null;
+    if (docked === t) docked = null;
     if (drag) cancelDrag();
     disconnect(t);
     t.panel?.remove();
     t.el.remove();
     tiles.delete(t.id);
+    if (t.primary) {
+      const next = [...tiles.values()].find((item) => item.g.vmid === t.g.vmid);
+      if (next) next.primary = true;
+    }
   }
 
   async function click(e) {
     const b = e.target.closest('[data-desk]');
     if (!b || b.disabled) return;
     const t = tiles.get(b.closest('.ac-tile')?.dataset.acId);
+    if (t && docked === t && ['files', 'errors', 'focus', 'new-shell'].includes(b.dataset.desk)) {
+      returnToConsole(t.id);
+      if (!t.el.isConnected || docked) return;
+    }
     switch (b.dataset.desk) {
       case 'add':
         openPicker();
@@ -839,9 +904,15 @@ export function createWorkspace({
         break;
       case 'save':
         try {
+          const pinned = getDock();
           const entries = [...tiles].map(([vmid, t]) => {
+            const entry = { vmid };
             const panel = t.panel?.dataset.kind;
-            return ['files', 'errors'].includes(panel) ? { vmid, panel } : vmid;
+            if (['files', 'errors'].includes(panel)) entry.panel = panel;
+            if (t.primary && t.shell) entry.primary = true;
+            if (String(pinned?.id) === vmid && ['left', 'right'].includes(pinned.side))
+              entry.dock = pinned.side;
+            return Object.keys(entry).length === 1 ? vmid : entry;
           });
           if (config().persistWorkspace === false) {
             tabLayout = entries;
@@ -857,8 +928,10 @@ export function createWorkspace({
       case 'restore': {
         if (tiles.size) return;
         const saved = savedLayout();
-        const ready = saved.map(({ id, panel }) => ({ id, g: find(id), panel })).filter(({ g }) => available(g));
-        for (const { g, id } of ready) add(g, { restore: true, savedId: id });
+        const ready = saved.map((entry) => ({ ...entry, g: find(entry.id) })).filter(({ g }) => available(g));
+        for (const { g, id, primary } of ready) add(g, { restore: true, savedId: id, savedMain: primary });
+        const pinned = ready.find(({ id, dock }) => dock && tiles.has(id));
+        if (pinned) restoreDock(pinned.id, pinned.dock);
         grid.scrollTop = 0;
         if (ready.length < saved.length) toast('Some saved consoles are stopped or unavailable.');
         await Promise.all(
@@ -949,6 +1022,8 @@ export function createWorkspace({
 
   function destroy() {
     tabLayout = null;
+    docked = null;
+    gridScroll = 0;
     stopMonitor();
     hooks?.abort();
     for (const t of tiles.values()) remove(t);
@@ -962,6 +1037,11 @@ export function createWorkspace({
     mount,
     refresh,
     add,
+    dockView,
+    primaryId(vmid) {
+      const t = primaryFor(vmid);
+      return t ? panelKey(t.id) : undefined;
+    },
     canDuplicateShell(id) {
       const t = tiles.get(String(id));
       return !!t && !t.parked && slots() < limit && canDuplicate(t.g);

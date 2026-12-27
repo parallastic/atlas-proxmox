@@ -39,7 +39,9 @@ def low(seconds):
 
 op = args[0]
 if op == "check":
-    print(json.dumps(dict(ok=True,owner=owner,shells=owner,write=policy["write"],readOnly=policy["readOnly"],pythonReadOnly=policy["pythonReadOnly"])))
+    def visible(key):
+        return [cid for cid in policy[key] if owner or cid not in policy["serviceIds"]]
+    print(json.dumps(dict(ok=True,owner=owner,shells=owner,write=visible("write"),readOnly=visible("readOnly"),pythonReadOnly=visible("pythonReadOnly"))))
     sys.exit(0)
 if op == "lvs":
     run(limited(5)+["/usr/sbin/lvs","--reportformat","json","--units","b","--nosuffix","-o",
@@ -117,19 +119,22 @@ def render(opts,local):
     def ids(value):
         return [int(v) for v in csv(value,r"[1-9][0-9]{2,8}")]
     write,ro,reader = ids(opts.write),ids(opts.read_only),ids(opts.python_read_only)
+    service_ids = ids(opts.service_ids)
     all_ids = write+ro+reader
     require(len(all_ids)==len(set(all_ids)), "Each container must occur in only one access list.")
     # Render the same exact argument vectors into the program and sudoers.
     commands = [["check"],["lvs"]]
+    admin = [["host-files"],["host-scan"],["host-scan-watch"],["volume"]]
     for cid in all_ids:
         ops = ["services","errors","updates","scan","scan-watch"]
         ops += ["read"] if cid in reader else ["files-ro"]
         if cid in write: ops.append("files")
-        commands.extend([op,str(cid)] for op in ops)
-    admin = [["host-files"],["host-scan"],["host-scan-watch"],["volume"]]
+        # Apply the service boundary in both sudoers and the helper itself.
+        allowed = admin if cid in service_ids else commands
+        allowed.extend([op,str(cid)] for op in ops)
     admin.extend(["shell",str(cid)] for cid in write)
     data = dict(users=uids,owners=owners,write=write,readOnly=ro,pythonReadOnly=reader,
-                commands=commands,adminCommands=admin)
+                commands=commands,adminCommands=admin,serviceIds=service_ids)
     code = source.replace("__HOST_POLICY__",json.dumps(data))
     compile(code,str(tool),"exec")
     lines = [marker]
@@ -211,18 +216,21 @@ def main():
     parser.add_argument("--write",default="",help="Comma-separated writable LXC IDs")
     parser.add_argument("--read-only",default="",help="Comma-separated read-only LXC IDs")
     parser.add_argument("--python-read-only",default="",help="Restricted Python reader LXC IDs")
+    parser.add_argument("--service-ids",default="",help="Atlas machine IDs to reserve for owners even if mapped. Match ATLAS_SERVICE_IDS.")
     parser.add_argument("--remove",action="store_true")
     parser.add_argument("--apply",action="store_true",help="Replace the previous rules on this node")
     opts = parser.parse_args()
     if opts.remove:
-        require(not any([opts.users,opts.owners,opts.write,opts.read_only,opts.python_read_only]),"Use --remove by itself or with --apply.")
+        require(not any([opts.users,opts.owners,opts.write,opts.read_only,opts.python_read_only,opts.service_ids]),"Use --remove by itself or with --apply.")
         print("Remove Atlas helper and access rules on this node.")
         code,policy = None,None
     else:
         local = {p[0]:int(p[2]) for p in (row.split(":") for row in Path("/etc/passwd").read_text().splitlines()) if len(p)==7}
         data,code,policy = render(opts,local)
-        for key in ["users","owners","write","readOnly","pythonReadOnly"]:
+        for key in ["users","owners","write","readOnly","pythonReadOnly","serviceIds"]:
             print(key,json.dumps(data[key]))
+        if not data["serviceIds"] and set(data["users"])-set(data["owners"]):
+            print("WARNING: Specify --service-ids for every machine running Atlas. Otherwise all mapped LXCs are delegated.")
         print("These Unix accounts can use the listed commands directly outside Atlas. Writable access grants container root.")
         if data["owners"]: print("WARNING: Owners receive full host root access via SFTP and root shells for writable containers.")
     if opts.apply: install(opts,code,policy)

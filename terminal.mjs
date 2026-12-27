@@ -68,6 +68,7 @@ function control(remote, bytes, window) {
 }
 
 export function createTerminal({
+  authority,
   base,
   ca,
   app,
@@ -124,6 +125,7 @@ export function createTerminal({
       check(enabled(node), 403, 'Host shells are disabled.');
     }
     const guest = guestPath(target, node);
+    if (!node) authority?.requireTarget(session, target.vmid);
     if (!node)
       check(!config.consoleBlockedIds?.includes(Number(target.vmid)), 403, 'This console is disabled.');
     prune();

@@ -32,7 +32,7 @@ function addresses(rows) {
   return [...found.values()].sort((a, b) => isIP(a.ip) - isIP(b.ip));
 }
 // No scheduler. Leave the original journal and task logs on Proxmox.
-export function createHealth({ pve, isActive, check, guestPath, only, files, config }) {
+export function createHealth({ pve, isActive, check, guestPath, only, files, config, authority }) {
   const busy = new WeakMap();
   const failures = [];
   function record(path, status) {
@@ -92,7 +92,10 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
     check(['errors', 'startup', 'health'].includes(action), 404);
     const inflight = busy.get(session) || new Map();
     const scoped = action === 'errors' && (body.vmid !== undefined || body.type !== undefined);
-    if (scoped) guestPath(body);
+    if (scoped) {
+      guestPath(body);
+      authority?.requireTarget(session, body.vmid);
+    }
     const scope = scoped ? node + '/' + body.type + '/' + body.vmid : node;
     if (inflight.has(action)) {
       check(inflight.get(action).node === scope, 429, 'Another node is being checked. Try again in a moment.');

@@ -1,0 +1,292 @@
+/* Keep a single visible live pane alongside any report. No duplicated canvases. */
+.workspace[data-dock] {
+  --head: 66px;
+  --track: clamp(335px, var(--dock-share, 39%), min(920px, 100% - 485px));
+  --gap: 14px;
+  --pad: clamp(15px, 1.35vw, 26px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--track);
+  grid-template-rows: var(--head) 1fr;
+  align-items: start;
+  min-width: 0;
+}
+.workspace[data-dock='left'] {
+  grid-template-columns: var(--track) minmax(0, 1fr);
+}
+.workspace[data-dock] > header {
+  grid-column: 1/-1;
+  grid-row: 1;
+  background: var(--bg);
+  height: var(--head);
+  position: sticky;
+  top: 0;
+  z-index: 4;
+}
+.workspace[data-dock] > :is(#main, #files, .file-root) {
+  grid-column: 1;
+  grid-row: 2;
+  align-self: start;
+  min-width: 0;
+  width: 100%;
+  margin: 0 auto;
+  padding-top: 20px;
+}
+.workspace[data-dock='left'] > :is(#main, #files, .file-root) {
+  grid-column: 2;
+}
+.workspace[data-dock] #main {
+  container: atlas-main / inline-size;
+}
+.workspace[data-dock] #main > .title {
+  flex-wrap: wrap;
+}
+.workspace[data-dock] .sync {
+  flex-wrap: wrap;
+}
+.workspace[data-dock] #desk.ac-docked {
+  grid-column: 2;
+  grid-row: 2;
+  align-self: start;
+  position: sticky;
+  top: var(--head);
+  z-index: 2;
+  height: calc(100dvh - var(--head));
+  min-height: 0;
+  min-width: 0;
+  padding: 0 11px 11px 10px;
+  margin: 0;
+  overflow: visible;
+  background: var(--side);
+  border-inline-start: 1px solid var(--line);
+}
+.workspace[data-dock='left'] #desk.ac-docked {
+  grid-column: 1;
+  border-inline-start: 0;
+  border-inline-end: 1px solid var(--line);
+}
+#desk.ac-docked > .title,
+#desk.ac-docked .ac-grip {
+  display: none;
+}
+#desk.ac-docked > .ac-grid {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  grid-auto-rows: 100%;
+  overflow: hidden;
+}
+#desk.ac-docked .ac-tile {
+  min-height: 0;
+  min-width: 0;
+}
+#desk.ac-docked .ac-tile:not(:fullscreen) {
+  grid-column: 1;
+  grid-row: 1;
+}
+#desk .dock-bar[hidden],
+#desk .dock-divider[hidden],
+#desk .dock-bar button[hidden] {
+  display: none !important;
+}
+#desk .dock-bar:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 40px;
+  gap: 4px;
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+#desk .dock-bar > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 550;
+  padding-left: 4px;
+  color: var(--fg);
+}
+#desk .dock-bar > span svg {
+  color: var(--orange);
+}
+#desk .dock-bar small {
+  margin: 0 auto 0 5px;
+  color: var(--dim);
+  font-size: 0.77rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#desk .dock-bar .ib {
+  width: 27px;
+  height: 27px;
+  padding: 4px;
+  flex: none;
+}
+#desk .dock-bar .ib svg {
+  width: 15px;
+  height: 15px;
+}
+#desk .dock-bar [data-to='right'] svg {
+  transform: scaleX(-1);
+}
+.dock-divider {
+  position: absolute;
+  inset: 0 auto 0 -6px;
+  width: 12px;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  cursor: col-resize;
+  touch-action: none;
+}
+[data-dock='left'] .dock-divider {
+  inset: 0 -6px 0 auto;
+}
+.dock-divider:before {
+  content: '';
+  height: 44px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--muted);
+}
+.dock-divider:is(:hover, :focus-visible):before,
+.sizing-dock .dock-divider:before {
+  background: var(--blue);
+  box-shadow: 0 0 10px var(--ix-ring);
+}
+.dock-divider:focus-visible {
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+.sizing-dock {
+  cursor: col-resize;
+  user-select: none;
+}
+.sizing-dock :is(iframe, canvas, .ac-output) {
+  pointer-events: none;
+}
+@container atlas-main (max-width:1080px) {
+  #main .metrics,
+  #main .ix-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #main .metric {
+    min-height: 110px;
+    padding: 14px 18px;
+  }
+  #main .grid {
+    grid-template-columns: minmax(0, 1fr) 272px;
+  }
+  #main .guests .panelhead,
+  #main .controls,
+  #main .panelhead {
+    flex-wrap: wrap;
+  }
+  #main .usagebar .meter {
+    display: none;
+  }
+  #main .ix-stat:nth-child(3) {
+    border-left: 0;
+  }
+  #main .ix-stat:nth-child(n + 3) {
+    border-top: 1px solid var(--rule);
+  }
+}
+@container atlas-main (max-width:810px) {
+  #main .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #main .grid .recent {
+    min-height: 0;
+  }
+  #main .controls {
+    width: 100%;
+  }
+  #main .guests table {
+    min-width: 650px;
+  }
+  #main .filter {
+    min-width: 100px;
+    flex: 1;
+  }
+  #main .taskrow .who {
+    display: none;
+  }
+  #main .ix-nav .select:first-child {
+    max-width: 100%;
+  }
+  #main .ix-nav .select:first-child select {
+    min-width: 170px;
+    max-width: 270px;
+  }
+  #main .taskrow {
+    gap: 7px;
+  }
+  #main .taskname small {
+    display: block;
+    margin-left: 0;
+  }
+  #main .metric .segments,
+  #main .metric .spark {
+    max-width: 28%;
+  }
+}
+@container atlas-main (max-width:560px) {
+  #main .metric .segments,
+  #main .metric .spark,
+  #main .metric .donut {
+    display: none;
+  }
+  #main .metric strong {
+    font-size: 1.4rem;
+  }
+  #main .metric {
+    padding: 12px;
+  }
+  #main .title h1 {
+    font-size: 1.6rem;
+  }
+  #main .controls {
+    gap: 5px;
+  }
+  #main .metric > div:first-child {
+    flex-wrap: wrap;
+  }
+  #main .metric > div:first-child svg {
+    display: none;
+  }
+}
+@media (max-width: 980px) {
+  .workspace[data-dock] {
+    --head: 50px;
+    --term: clamp(165px, 36dvh, 360px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--head) var(--term) minmax(min-content, 1fr);
+  }
+  .workspace[data-dock] #desk.ac-docked,
+  .workspace[data-dock='left'] #desk.ac-docked {
+    grid-column: 1;
+    grid-row: 2;
+    height: var(--term);
+    border-inline: none;
+    padding: 0 6px 6px;
+    border-bottom: 1px solid var(--line);
+  }
+  .workspace[data-dock] > :is(#main, #files, .file-root),
+  .workspace[data-dock='left'] > :is(#main, #files, .file-root) {
+    grid-column: 1;
+    grid-row: 3;
+    padding-top: 14px;
+  }
+  #desk.ac-docked .dock-bar {
+    height: 33px;
+  }
+  .workspace[data-dock] :is(input, select, button, textarea) {
+    scroll-margin-top: calc(var(--term) + var(--head) + 8px);
+  }
+}
+@media (max-height: 520px) and (max-width: 980px) {
+  .workspace[data-dock] #desk.ac-docked {
+    position: relative;
+    top: 0;
+  }
+}

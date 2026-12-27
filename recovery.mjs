@@ -25,7 +25,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 // One review per machine and session. Only status reads are polled. Even after
 // a successful safety snapshot, rollback requires a separate human confirmation.
-export function createRecovery({ config, pve, isActive, guestPath, only, check }) {
+export function createRecovery({ config, pve, isActive, guestPath, only, check, authority }) {
   const reviews = new WeakMap();
   const busy = new Set();
   return async function recovery(session, body) {
@@ -33,6 +33,7 @@ export function createRecovery({ config, pve, isActive, guestPath, only, check }
     active();
     const path = guestPath(body);
     const { action, node, vmid, type } = body;
+    authority?.requireTarget(session, vmid);
     const base = '/nodes/' + node;
     const admin = isOwner(session);
     const protectedId = config.protectedIds.includes(+vmid);

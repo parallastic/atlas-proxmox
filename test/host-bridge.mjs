@@ -12,7 +12,7 @@ ns = {"__name__":"test_installer"}
 exec(sys.stdin.read(),ns)
 users = {"operator":1100,"owner":1101,"root":0}
 def opts(**kwargs):
-    return types.SimpleNamespace(**dict(dict(users="operator,owner", owners="owner", write="110", read_only="103", python_read_only="107",remove=False),**kwargs))
+    return types.SimpleNamespace(**dict(dict(users="operator,owner", owners="owner", write="110", read_only="103", python_read_only="107",service_ids="",remove=False),**kwargs))
 data,source,rules = ns["render"](opts(),users)
 def reject(f):
     try: f()
@@ -72,6 +72,28 @@ assert run(["check"])==dict(owner=False,shells=False,ok=True,write=[110],readOnl
 assert run(["check"],"owner")["shells"]
 assert ["shell","110"] in data["adminCommands"]
 assert ["shell","103"] not in data["adminCommands"]
+`);
+});
+
+test('host bridge reserves service machines for owners in both sudoers and the helper', () => {
+  probe(String.raw`
+for invalid in ("0110","110,110","110,"," 110","110.1","110\n"):
+    reject(lambda:ns["render"](opts(service_ids=invalid),users))
+data,source,rules = ns["render"](opts(write="110,111",service_ids="103,110,107,600"),users)
+assert run(["check"])==dict(owner=False,shells=False,ok=True,write=[111],readOnly=[],pythonReadOnly=[])
+assert run(["check"],"owner")==dict(owner=True,shells=True,ok=True,write=[110,111],readOnly=[103],pythonReadOnly=[107])
+for args in data["adminCommands"]:
+    reject(lambda:run(args))
+    assert "\nowner ALL=(root) NOPASSWD: NOSETENV: /usr/local/libexec/atlas-host "+" ".join(args)+"\n" in rules
+for args in data["commands"]:
+    assert len(args)==1 or args[1]=="111"
+assert run(["files","111"])[2]=="111"
+assert run(["files","110"],"owner")[2]=="110"
+assert run(["files-ro","103"],"owner")[-1]=="-R"
+assert "107" in run(["read","107"],"owner")
+assert run(["services","103"],"owner")
+reject(lambda:run(["files","600"],"owner"))
+reject(lambda:run(["files","103"],"owner"))
 `);
 });
 

@@ -111,7 +111,9 @@ ask_origin() {
 steps=4
 if [[ $atlas_tty == yes && $# == 0 && $placement == linux ]]; then atlas_menu; fi
 if [[ $atlas_tty == yes && ${1:-} != --prepare ]]; then guided=yes; fi
-suggested_ip=''
+suggested_ip='127.0.0.1'
+service_id=${ATLAS_INSTALL_CT:-}
+[[ -z $service_id || $service_id =~ ^[1-9][0-9]{2,8}$ ]] || fail 'Invalid Atlas LXC ID.'
 if [[ $runtime == native ]]; then
   [[ $EUID == 0 ]] || fail 'Use a root shell in the LXC for native installation.'
   atlas_title 'Native LXC installation'
@@ -121,7 +123,7 @@ if [[ $runtime == native ]]; then
   ask 'Check prerequisites and install missing tools if needed? [y/N]'
   case ${answer,,} in y|yes) bash ./setup-native.sh --prereqs ;; *) exit 0 ;; esac
   for addr in $(hostname -I 2>/dev/null || :); do
-    if private_ip "$addr" && [[ $addr != 127.0.0.1 ]]; then suggested_ip=$addr; break; fi
+    if private_ip "$addr" && [[ $addr != 127.0.0.1 ]]; then atlas_note "Private address for a remote proxy only: $addr"; break; fi
   done
 fi
 atlas_defaults
@@ -133,8 +135,8 @@ while [[ $edit == yes ]]; do
   edit=no
   atlas_step 1 "$steps" 'Local address'
   atlas_text 'Where can your proxy reach this Atlas machine?'
-  atlas_note 'Use the private IP of this LXC or Docker host.'
-  atlas_note 'Use 127.0.0.1 only for a proxy on the same host network.'
+  atlas_note 'For a proxy on this host, keep 127.0.0.1. This keeps the HTTP login off your LAN.'
+  atlas_note 'A remote proxy needs a private IP. Use an encrypted tunnel and restrict the port to your proxy.'
   while true; do
     ask "Private IPv4${suggested_ip:+ [$suggested_ip]}"
     answer=${answer:-$suggested_ip}
@@ -224,6 +226,7 @@ for idx in "${!atlas_keys[@]}"; do
   options+=(-e "s|^$key=.*|$key=${atlas_flags[idx]}|")
 done
 sed "${options[@]}" -e "s|^ATLAS_BIND_IP=.*|ATLAS_BIND_IP=$bind|" \
+    -e "s|^ATLAS_SERVICE_IDS=.*|ATLAS_SERVICE_IDS=$service_id|" \
     -e "s|^ATLAS_PORT=.*|ATLAS_PORT=$listen|" \
     -e "s|^PUBLIC_ORIGIN=.*|PUBLIC_ORIGIN=$public|" \
     -e "s|^PVE_URL=.*|PVE_URL=$pve|" \

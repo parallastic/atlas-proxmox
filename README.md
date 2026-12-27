@@ -4,7 +4,13 @@ Atlas runs on its own address alongside Proxmox VE. Use your Proxmox account to 
 
 For an existing installation, see [Feature settings](#feature-settings) and [Automatic host sign-in](#automatic-host-sign-in). For a fresh install, start with [Install on your own network](#install-on-your-own-network).
 
-## Version 4.4.0
+## Version 4.5.0
+
+**Pin a live console.** In **Open consoles**, use the pin beside a shell or right-click its row to choose **Pin to left** or **Pin to right**. The selected console stays visible on other pages. Drag the divider, use its arrow keys, or double-click it to reset. On narrow screens it moves above the page. Open **Consoles** for the full grid. Unpinning leaves the session open. Shells for the same machine group together. If you close Main, a remaining shell becomes Main without restarting. In-app page switches keep the sessions and paired panels mounted. **Save layout** remembers the arrangement and pin. Restoring a layout opens fresh sessions. Save work before reloading, signing out or restarting Atlas.
+
+**Health & backups** offers **Compact**, **Inspector** and **Table**. Compact fits two lists on wide screens and avoids repeated empty columns. Inspector keeps one machine's details and actions beside the list. Atlas starts in Compact when there are no visible backups and remembers a manual choice. Only visible storage is checked. An unverified report cannot establish that no backups exist.
+
+**Access changes** include a separate service-container boundary, local audit events, a 24-hour session ceiling, per-source login throttling and [optional commit verification](#get-updates). Review [privacy and access](#privacy-and-access) before enabling any host integration.
 
 **Consoles** can open several independent shells on one host or eligible LXC. Choose **New shell** on the terminal or select the target again in **Add console**. Each shell has independent input, scrollback and its own optional Files or Errors panel. A graphical VM has one shared display. The first LXC terminal uses Proxmox. Additional LXC sessions use a separate PTY and `pct enter` as container root. They require an Atlas owner, a connected mapped host, a running unprotected writable LXC, `Sys.Console` and `VM.Console`. Named owners must upgrade their host helper with the same reviewed lists. Saved layouts restore fresh connections, not running shell processes.
 
@@ -71,6 +77,12 @@ For Compose, to review settings before launching, run `bash setup.sh --prepare`.
 
 ### Privacy and access
 
+**Protect the machine running Atlas.** On new installs started from the Proxmox host, the wizard sets `ATLAS_SERVICE_IDS` to the chosen LXC. For existing or manually installed copies, set it to the comma-separated IDs of your Atlas containers in `/etc/atlas.env` (native) or `.env` (Compose), then restart or recreate the service. Atlas limits direct controls like consoles, host-bridge file access, power and recovery on those IDs to owners. Inventory and metrics still follow Proxmox permissions. For delegated host access also pass the same list with `--service-ids` when regenerating the Unix helper. Review native PVE roles, file ownership, SSH and sudo separately. An owner with host administrator files has root-equivalent access.
+
+**Sign-ins.** HTTPS deployments send a one-year HSTS policy for the Atlas hostname only. A local reverse proxy can set its own policy for responses it generates. The default login budget uses the direct peer. For a native loopback-only listener with a trusted proxy on the same host that appends the actual client address to X-Forwarded-For, set `ATLAS_LOCAL_PROXY=1`. Only the last hop from a loopback peer is then used. Leave it off for other topologies. The limiter accepts up to six requests per source/account, eight per account, 40 per source and 120 overall per minute. Rejected requests do not consume further slots. Shared addresses and distributed attempts can still delay logins.
+
+**Local security log.** For native installs use `journalctl -u atlas -o cat | grep '"source":"atlas-audit"'`. Compose users can filter `docker compose logs atlas` the same way. Records include sign-in results, claimed or authenticated accounts, selected administration actions and file mutations, with target IDs when available. Accepted jobs may still fail. Check task history for their outcome. These events exclude passwords, tickets, file paths and contents, shell input and raw error strings. Restrict journal access and configure retention or forwarding on your system if required.
+
 This is a privileged administration tool. Review the code and updates before use. It has no built-in analytics or remote support connection. Your Atlas instance processes sign-in credentials and holds the Proxmox ticket in memory. Only operate an instance and HTTPS proxy you trust. A TLS-terminating proxy can see requests, including logins. Use a private network or VPN if you do not want a public hostname. Retain HTTPS even on a private network.
 
 The proxy-to-Atlas HTTP hop is unencrypted. Keep it on the same trusted host where possible. A published LAN port can be reached directly by other devices unless filtered. Restrict it to the proxy with Docker-aware network rules and test from a second device. Never forward that port on your router. Consult the [Docker port publishing guidance](https://docs.docker.com/engine/network/port-publishing/) before exposing a port.
@@ -80,6 +92,8 @@ The installer leaves host SSH integration off. Optional write features start off
 New Compose installations use `PERSIST_WORKSPACE=0`. Paths, visit counts, pinned machine IDs and saved layouts stay in memory for the tab. Display preferences can still persist. Use `1` to remember shortcuts and layouts in a personal browser. Changing this flag does not erase older browser storage. Clear the site's data in the browser to remove old values. Keep local credentials, certificates, private inventory and live backups out of Git and any ZIP you share. Send only the original distribution or a clean export from Git.
 
 ### Get updates
+
+**Verify a release before applying it.** From a trusted checkout with the 4.5 updater, obtain the complete 40-character commit ID through an independent trusted channel. Replace `FULL_COMMIT_ID` in both commands. Run `bash update.sh --check --expect FULL_COMMIT_ID` to compare the fetched main branch. For Compose, run `bash update.sh --expect FULL_COMMIT_ID`. For native installs, run `bash update.sh --source-only --expect FULL_COMMIT_ID` and then `bash setup.sh --update-lxc`. An unexpected revision stops the update. Without a pin you still trust the remote. Current releases are unsigned. This check applies to Git updates and does not authenticate a downloaded ZIP.
 
 **Native LXC.** Get the latest source in the original checkout with `git pull --ff-only` or extract a new release into a fresh directory. Review the changes. Run `bash setup.sh --update-lxc` from that directory on the Proxmox host or inside the LXC. Confirm the selected target. The wizard checks for its own installation marker, preserves local settings and keeps one previous release. A failed startup check triggers rollback. Separately managed Atlas services need their original deployment method.
 
@@ -285,7 +299,7 @@ PROTECTED_IDS=100,101
 
 **Preferences → Sign out when idle** defaults to **1 hour**. Choose 5, 10, 15, 30 or 45 minutes, 1 hour, 90 minutes, 2, 4, 8, 12 or 24 hours, or **Never**. This preference is saved for the signed-in account in that browser. Tabs sharing a session share its deadline. Mouse, keyboard, touch, scrolling and paste activity count. Metrics refreshes and incoming console output do not. Save work before leaving. Expiry ends access to the session and closes its console and file connections.
 
-Atlas renews the Proxmox ticket using the existing ticket while the session remains valid. **Never** turns off the idle deadline. A failed renewal, session revocation, restart or separate proxy sign-in policy can still require a new login. Closing the browser may leave a **Never** session and its host connection running on the server. Sign out explicitly. Anyone with access to an unlocked browser can use the session. Keep a finite timeout on shared devices.
+Atlas renews the Proxmox ticket using the existing ticket while the session remains valid. **Never** turns off the idle deadline. All sessions end at most 24 hours after sign-in. Activity and ticket renewal cannot extend that deadline. A failed renewal, session revocation, restart or separate proxy sign-in policy can still require a new login. Closing the browser may leave a **Never** session and its host connection running on the server. Sign out explicitly. Anyone with access to an unlocked browser can use the session. Keep a finite timeout on shared devices.
 
 ## Feature settings
 
@@ -390,7 +404,7 @@ Atlas can open seven independent file browsing channels per session, one for the
 
 Set `FILE_SESSION_NODE=pve` to use the `node:pve` entry above. The entry’s `host` must match the hostname or IP in `PVE_URL` exactly. A DNS alias for the same IP is a different name. Atlas rejects an unmatched or missing entry at startup. Configure the address of the actual Proxmox API host. Only one node can use automatic sign-in.
 
-After Proxmox verifies `root@pam` and any required authenticator code, Atlas checks `Sys.Console` and uses the submitted password once to open a root SSH connection to the verified host. The SSH account must accept the same password. Atlas keeps the connection in memory for that session. It does not save the password on the session, generate login accounts or reuse it on any VM, LXC or other node. An SSH failure leaves the rest of the dashboard available.
+After Proxmox verifies `root@pam` and any required authenticator code, Atlas checks `Sys.Console` and uses the submitted password once to open a root SSH connection to the verified host. The SSH account must accept the same password. Proxmox web MFA does not automatically protect SSH. Keep working recovery access and verify key-based administration before restricting host logins. Prefer a named, limited account. If root password SSH is necessary for Atlas, restrict it at the host to the Atlas source address. Atlas keeps the connection in memory for that session. It does not save the password on the session, generate login accounts or reuse it on any VM, LXC or other node. An SSH failure leaves the rest of the dashboard available.
 
 **Host files** and **Via host** reuse that connection. After an idle file channel closes, a folder listing or file read can reopen it automatically. Atlas never retries a write automatically. If the host connection itself closes, save your work elsewhere and sign out of Atlas, then sign back in. Verify the SSH address, host fingerprint, account policy and container mapping if the problem persists.
 
@@ -404,7 +418,7 @@ After successful Proxmox authentication Atlas uses that same Linux username on t
 2. On that node, with sudo and visudo installed, run the preview as root. Replace the example user and IDs with the full desired list for this node.
 
    ```bash
-   /usr/bin/python3 -ISB /root/atlas-sudo-install.py --users operator --write 101 --read-only 102
+   /usr/bin/python3 -ISB /root/atlas-sudo-install.py --users operator --write 101 --read-only 102 --service-ids 103
    ```
 
 3. Review the exact access list. Use comma-separated names and IDs. Omit unused flags. Use `--python-read-only` for mapped Python readers. Repeat with `--apply` to replace all prior Atlas helper assignments on this node. All listed helper users share its container list. Writes grant root file access inside those containers. Match these limits to the private target map. The Atlas file policy can narrow them further.

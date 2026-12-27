@@ -1,0 +1,117 @@
+#openConsoles {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+#openConsoles[hidden],
+.console-children[hidden] {
+  display: none;
+}
+#openConsoles .sideconsole {
+  gap: 0;
+  isolation: isolate;
+  border-radius: 6px;
+}
+#openConsoles .sidejump,
+#openConsoles .console-disclosure {
+  margin: 0;
+  padding: 5px 6px 5px 7px;
+  gap: 6px;
+  min-height: 32px;
+  min-width: 0;
+  font-size: 0.81rem;
+}
+#openConsoles .sidejump .light {
+  margin-inline-start: auto;
+}
+#openConsoles .sidejump small + .light {
+  margin-inline-start: 0;
+}
+#openConsoles .sidejump > svg {
+  width: 15px;
+  height: 15px;
+}
+#openConsoles :is(.sideclose, .sidepin) {
+  flex: none;
+  height: 26px;
+  min-height: 26px;
+  width: 24px;
+  padding: 0;
+  justify-content: center;
+  margin: 0;
+  border-radius: 5px;
+  color: var(--muted);
+}
+#openConsoles .sideclose:hover {
+  color: var(--red);
+}
+#openConsoles .sidepin:hover {
+  color: var(--fg);
+}
+#openConsoles .sidepin:not([data-side='']) {
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  color: var(--blue);
+}
+#openConsoles .sidepin[data-side='right'] svg {
+  scale: -1 1;
+}
+#openConsoles .console-disclosure {
+  font-weight: 550;
+  color: var(--fg);
+  padding-left: 5px;
+}
+#openConsoles .console-disclosure small {
+  font-size: 0.69rem;
+  color: var(--muted);
+}
+#openConsoles .console-disclosure .console-branch-count {
+  min-width: 19px;
+  padding: 2px 4px;
+  background: var(--soft);
+  border-radius: 5px;
+  color: var(--dim);
+}
+#openConsoles .console-disclosure small + small {
+  margin-left: 0;
+}
+#openConsoles .console-disclosure[aria-expanded='false'] svg:first-child {
+  rotate: -90deg;
+}
+.console-branch:has(.sideconsole.selected) .console-disclosure[aria-expanded='false'] .console-branch-count {
+  background: var(--tint);
+  color: var(--orange);
+}
+.console-children {
+  margin-left: 11px;
+  padding-left: 12px;
+  position: relative;
+}
+.console-children::before {
+  position: absolute;
+  content: '';
+  left: 0;
+  top: 0;
+  bottom: 16px;
+  border-left: 1px solid var(--line);
+}
+.console-children .sideconsole {
+  position: relative;
+}
+.console-children .sideconsole::before {
+  position: absolute;
+  content: '';
+  left: -12px;
+  top: 50%;
+  width: 10px;
+  border-top: 1px solid var(--line);
+}
+#openConsoles .console-children .sidejump {
+  font-size: 0.79rem;
+  padding-left: 9px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .console-disclosure svg:first-child {
+    transition: rotate 0.15s ease;
+  }
+}

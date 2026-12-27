@@ -7,7 +7,9 @@ import { showHostAccess } from './host-access.js';
 import { showFilePermissions } from './file-permissions.js';
 import { createPanels } from './panels.js';
 import { editMachine, machineBusy, machineDirty, canLeaveMachine } from './machine.js';
-import { installContext, dismissContext } from './context.js';
+import { createDock } from './dock.js';
+import { renderConsoleTree } from './console-tree.js';
+import { installContext, dismissContext, showDockOptions } from './context.js';
 import { showServices } from './services.js';
 import { showReport, showAddresses, showSpace, clearUpdates } from './health.js';
 import { showStorage, clearStorage } from './storage.js';
@@ -70,7 +72,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.4.0</small></span>`;
+const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.5.0</small></span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
   guests: ['Boxes', 'Containers & VMs'],
@@ -194,7 +196,7 @@ const helpers = {
     nodes().some((n) => n.node === name && n.status === 'online'),
   hostShell(name) {
     const id = 'node:' + name;
-    go('consoles', { node: name, tile: id });
+    go('consoles', { node: name, tile: desk.primaryId(id) ?? id });
     desk.add({ vmid: id });
   },
   connectNode: (name) => connectHost(name, helpers),
@@ -203,6 +205,15 @@ const helpers = {
   setInfrastructureFocus: (focus) => {
     if (trail[position]) trail[position].infrastructureFocus = focus;
   },
+  backupLayout: () =>
+    config.persistWorkspace === false ? tabBackupLayout : read('backups.view.' + user, null),
+  setBackupLayout: (value) => {
+    if (config.persistWorkspace === false) tabBackupLayout = value;
+    else save('backups.view.' + user, value);
+  },
+  getDock: () => dock.current(),
+  restoreDock: (id, side) => dock.pin(id, side, true),
+  returnToConsole,
   idleMinutes: activity.get,
   setIdleMinutes: activity.set,
   startupDrafts: new Map(),
@@ -278,6 +289,19 @@ const helpers = {
   canClosePanel: (id, quiet) => panels.canClose(id, quiet),
 };
 const desk = createWorkspace(helpers),
+  dock = createDock({
+    desk,
+    page: () => page,
+    user: () => user,
+    config: () => config,
+    read,
+    save,
+    toast,
+    i,
+    ib,
+    changed: consoleChanged,
+    jump: returnToConsole,
+  }),
   uploads = createUploads(helpers),
   mainTools = createTools({
     ...helpers,
@@ -302,9 +326,11 @@ const desk = createWorkspace(helpers),
     read,
     save,
   });
-let tools = mainTools;
+let tools = mainTools,
+  tabBackupLayout = null;
 function destroyFiles() {
   helpers.startupDrafts.clear();
+  tabBackupLayout = null;
   panels.destroy();
   mainTools.destroy();
   clearStorage();
@@ -524,7 +550,8 @@ window.addEventListener('popstate', async (event) => {
   if (overlay.open && (machineDirty(overlay) || machineBusy(overlay)) && event.state?.atlas === navId) {
     const oldKey = navId;
     if (!(await canLeaveMachine(overlay))) {
-      if (oldKey === navId) history.go(position - event.state.position + folderStep - (event.state.folder || 0));
+      if (oldKey === navId)
+        history.go(position - event.state.position + folderStep - (event.state.folder || 0));
       return;
     }
   }
@@ -548,7 +575,11 @@ window.addEventListener('popstate', async (event) => {
     else if (delta > 0 && position < trail.length - 1) history.forward();
     return;
   }
-  if (fileTarget() && !document.querySelector('dialog[open]') && Math.abs(event.state.position - position) === 1) {
+  if (
+    fileTarget() &&
+    !document.querySelector('dialog[open]') &&
+    Math.abs(event.state.position - position) === 1
+  ) {
     const delta = Math.sign(event.state.position - position);
     if (tools.canNavigateFiles(delta)) {
       folderStep = before;
@@ -580,7 +611,13 @@ function go(next, { node = currentNode, tile = null, expanded = false, scope } =
 function consoleFor(g) {
   const matches = desk.list().filter((t) => t.machineId === g.vmid && t.type === g.type && t.node === g.node);
   if (g.consoleId != null) return matches.find((t) => String(t.vmid) === String(g.consoleId));
-  return matches.find((t) => t.active) || matches.find((t) => t.vmid === g.vmid) || matches[0];
+  return matches.find((t) => t.active) || matches.find((t) => t.primary) || matches[0];
+}
+function returnToConsole(id) {
+  const tile = desk.list().find((t) => String(t.vmid) === String(id));
+  if (!tile) return false;
+  if (page !== 'consoles') go('consoles', { tile: tile.vmid, node: tile.node });
+  return desk.jump(tile.vmid);
 }
 function consoleSelected(id) {
   if (page !== 'consoles' || !user || overlay.open) return;
@@ -598,28 +635,8 @@ function consoleChanged() {
   $('#toggleConsoles').setAttribute('aria-expanded', String(consoleGroup));
   $('#addConsole').disabled = desk.slots() >= 12 || !config.consoleEnabled;
   group.hidden = !consoleGroup;
-  // Change indicators in place on hover or reconnect. Only rebuild when
-  // a console is opened, closed, renamed, or reordered.
-  const key = JSON.stringify(tiles.map((t) => [t.vmid, t.name, t.type]));
-  if (group.dataset.items !== key) {
-    group.dataset.items = key;
-    group.innerHTML =
-      tiles
-        .map((t) => {
-          const id = t.vmid,
-            title = (t.name || (t.type === 'qemu' ? 'VM' : 'LXC')) + ' · ' + t.machineId;
-          return `<div class="sideconsole" data-tile="${id}" data-machine-id="${t.machineId}">
-      ${btn('jumpConsole', typeIcon(t) + `<span>${esc(t.name || (t.type === 'qemu' ? 'VM ' : 'LXC ') + id)}</span><small>${t.type === 'node' ? 'Host' : t.machineId}</small><b class="light"></b>`, 'sidejump', `data-id="${id}" aria-label="Show ${esc(title)}"`)}
-      ${ib('closeConsole', 'X', 'Close ' + title, 'sideclose', `data-id="${id}"`)}</div>`;
-        })
-        .join('') || '<p>No open consoles</p>';
-  }
-  for (const [index, t] of tiles.entries()) {
-    const row = group.children[index];
-    row.classList.toggle('selected', page === 'consoles' && !!t.active);
-    row.querySelector('b').classList.toggle('on', /^(connected|live)$/i.test(t.state));
-    row.querySelector('.sidejump').title = `${t.name} · ${t.machineId} · ${t.state}`;
-  }
+  dock.sync(tiles);
+  renderConsoleTree(group, tiles, { btn, ib, esc, i, typeIcon, page, dock: dock.current() });
   nav.scrollTop = offset;
 }
 const pinKey = () => `pins.${user}`;
@@ -641,7 +658,13 @@ async function request(path, body, expected = user) {
     cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.timeout(
-      binary ? 100000 : path.startsWith('/api/vmfiles/') ? 95000 : path.startsWith('/api/sftp/') ? 75000 : 35000,
+      binary
+        ? 100000
+        : path.startsWith('/api/vmfiles/')
+          ? 95000
+          : path.startsWith('/api/sftp/')
+            ? 75000
+            : 35000,
     ),
   });
   const data = await res.json().catch(() => null);
@@ -660,6 +683,7 @@ function login(error = '', two = false) {
   folderStep = fileDepth = 0;
   trail = [];
   navId = '';
+  dock.destroy();
   desk.destroy();
   uploads.destroy();
   destroyFiles();
@@ -771,6 +795,7 @@ function start(username, fresh = false) {
   if (!Array.isArray(pinned)) pinned = [];
   root.innerHTML = `<div class="layout"><div class="scrim" data-action="nav"></div><aside id="atlasSidebar"></aside><div class="workspace"><header></header><main id="main"><div class="loading">Loading resources…</div></main><div id="desk" hidden></div><div id="files" hidden></div></div></div>`;
   desk.mount($('#desk'));
+  dock.mount($('#desk'));
   mountFiles();
   shell();
   schedule();
@@ -838,7 +863,8 @@ function shell() {
   if (previous) {
     const matching = Array.from(document.querySelectorAll('aside button, header button')).find(
       (b) =>
-        Object.keys(previous).every((k) => b.dataset[k] === previous[k]) && b.className === oldFocus.className,
+        Object.keys(previous).every((k) => b.dataset[k] === previous[k]) &&
+        b.className === oldFocus.className,
     );
     matching?.focus({ preventScroll: true });
   }
@@ -1054,7 +1080,7 @@ async function refresh(manual = false) {
 function render(keepReport = false) {
   if (!user) return;
   $('#main').hidden = page === 'consoles' || page === 'files';
-  $('#desk').hidden = page !== 'consoles';
+  dock.sync();
   if (page !== 'consoles') {
     desk.exitGrid();
     if (document.fullscreenElement && $('#desk').contains(document.fullscreenElement))
@@ -1493,14 +1519,14 @@ function settings() {
     <div class="setting"><label for="idleMinutes">Sign out when idle</label><div class="select">
       <select id="idleMinutes" aria-label="Sign out when idle">${Array.from(idleOptions, ([minutes, label]) => `<option value="${minutes}"${minutes === idleValue ? ' selected' : ''}>${label}</option>`).join('')}</select>${i('ChevronDown', 14)}
     </div></div>
-    <p>Saved for this account in this browser. Only your activity in Atlas resets the timer. Console output and automatic refreshes do not count. Even with Never, Proxmox or your proxy can require another sign-in. Restarting Atlas ends the session.</p>
+    <p>Saved for this account in this browser. Only your activity in Atlas resets the timer. Console output and automatic refreshes do not count. Every session ends after 24 hours, even with Never. Proxmox, the proxy or an Atlas restart can end it sooner.</p>
     <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
     <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
     ${user === 'root@pam' && config.hostPolicyEnabled ? `<div class="setting">Host access${btn('hostAccess', 'Manage accounts', 'thin')}</div>` : access}
     <div class="setting">Power controls<span>${config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
     ${canReport() && config.filePermissionsEnabled ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
-    <p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.4.0</p>`,
+    <p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.5.0</p>`,
   );
   const idle = overlay.querySelector('#idleMinutes');
   idle.onchange = async () => {
@@ -1664,7 +1690,7 @@ async function openMachine(id, action, consoleId) {
   }
   overlay.close();
   if (action === 'console') {
-    go('consoles', { node: g.node, tile: g.vmid });
+    go('consoles', { node: g.node, tile: desk.primaryId(g.vmid) ?? g.vmid });
     desk.add(g);
   } else if (page === 'consoles' && consoleFor(g))
     await helpers.openFiles({ ...g, consoleId: consoleFor(g).vmid });
@@ -1933,7 +1959,7 @@ document.addEventListener('click', async (e) => {
   const d = b.dataset,
     id = d.action === 'jumpConsole' || d.action === 'closeConsole' ? d.id : Number(d.id),
     a = d.action;
-  if (!['nav', 'toggleConsoles', 'closeConsole'].includes(a)) {
+  if (!['nav', 'toggleConsoles', 'closeConsole', 'dockOptions', 'toggleConsoleTree'].includes(a)) {
     $('.layout')?.classList.remove('open');
     $('header .mobile')?.setAttribute('aria-expanded', 'false');
   }
@@ -1969,6 +1995,16 @@ document.addEventListener('click', async (e) => {
     case 'expandErrors':
     case 'hideFiles':
       await panels.action(b);
+      break;
+    case 'dockOptions': {
+      const tile = desk.list().find((t) => String(t.vmid) === d.id);
+      if (tile) showDockOptions(b, tile, dock.current(), dock.pin);
+      break;
+    }
+    case 'unpinConsole':
+    case 'backToConsoles':
+    case 'flipDock':
+      dock.action(a);
       break;
     case 'toggleConsoles':
       consoleGroup = !consoleGroup;
@@ -2038,7 +2074,7 @@ document.addEventListener('click', async (e) => {
     case 'console': {
       const g = detailGuest;
       overlay.close();
-      go('consoles', { node: g.node, tile: Number(g.vmid) });
+      go('consoles', { node: g.node, tile: desk.primaryId(g.vmid) ?? Number(g.vmid) });
       desk.add(g);
       break;
     }
@@ -2079,7 +2115,8 @@ document.addEventListener('click', async (e) => {
       render();
       break;
     case 'sort':
-      filters.dir = filters.order === d.order ? -filters.dir : ['cpu', 'mem', 'uptime'].includes(d.order) ? -1 : 1;
+      filters.dir =
+        filters.order === d.order ? -filters.dir : ['cpu', 'mem', 'uptime'].includes(d.order) ? -1 : 1;
       filters.order = d.order;
       render();
       break;
@@ -2169,6 +2206,8 @@ async function init() {
 installDialogs();
 installContext({
   toast,
+  pinConsole: dock.pin,
+  currentDock: dock.current,
   canDuplicateShell: (id) => desk.canDuplicateShell(id),
   duplicateShell(id) {
     if (!desk.canDuplicateShell(id)) return;

@@ -2,6 +2,7 @@
 # Run from an Atlas main checkout. Never source the local .env as shell code.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
+export GIT_NO_REPLACE_OBJECTS=1
 
 fail() { printf 'Atlas update stopped. %s\n' "$*" >&2; exit 1; }
 compose() (
@@ -46,13 +47,28 @@ recover() {
 }
 
 main() {
-  local check=no remote changes answer container details sha
-  case "$*" in
-    '') ;;
-    --check) check=yes ;;
-    -h|--help) echo 'Usage: bash update.sh [--check]   --check fetches main and shows changes without deploying.'; return ;;
-    *) fail 'Use bash update.sh or bash update.sh --check.' ;;
-  esac
+  local check=no source_only=no expected='' remote changes answer container details sha
+  while (( $# )); do
+    case $1 in
+      --check) check=yes ;;
+      --source-only) source_only=yes ;;
+      --expect)
+        [[ -z $expected && ${2-} =~ ^[0-9a-fA-F]{40}$ ]] ||
+          fail 'Provide one full 40-character commit ID after --expect.'
+        expected=${2,,}
+        shift ;;
+      -h|--help)
+        echo 'Usage: bash update.sh [--check] [--expect FULL_COMMIT_ID] [--source-only]'
+        echo '  --check        Fetch main and show changes without applying them.'
+        echo '  --expect       Require the full commit ID obtained from a trusted independent source.'
+        echo '  --source-only  Fast-forward the checkout for a native install. Requires --expect.'
+        echo 'Without --expect the updater trusts GitHub. It does not verify release signatures.'
+        return ;;
+      *) fail 'Use bash update.sh --help for options.' ;;
+    esac
+    shift
+  done
+  [[ $source_only == no || -n $expected ]] || fail '--source-only requires --expect FULL_COMMIT_ID.'
   if [[ ! -e .git ]]; then
     fail 'This folder is not a Git checkout. For ZIP installs, keep a backup, clone https://github.com/parallastic/atlas-proxmox.git on main at the old path and copy .env and certs/ into it. Keep the same Compose project name. Run docker compose up --build -d once before using this updater.'
   fi
@@ -68,10 +84,18 @@ main() {
   old=$(git rev-parse HEAD)
   clean "$old" || fail 'Use a clean main branch. Inspect git status and preserve any local changes first.'
   echo 'Checking the private Atlas main branch…'
-  git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main ||
+  git -c fetch.fsckObjects=true fetch --no-tags origin refs/heads/main:refs/remotes/origin/main ||
     fail 'Check your GitHub repository access and network connection. No update was applied.'
   next=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')
-  printf 'Installed source  %s\nLatest main       %s\n' "${old:0:12}" "${next:0:12}"
+  printf 'Installed source  %s\nLatest main       %s\n' "$old" "$next"
+  if [[ -n $expected ]]; then
+    [[ $next == "$expected" ]] ||
+      fail "Expected $expected. The fetched main commit differs. No checkout or deployment changes made."
+    echo 'Fetched main matches your supplied commit ID. Release signatures were not checked.'
+  else
+    echo 'Trusting GitHub main. No independent commit ID or signature was checked.' >&2
+    echo 'To pin an update, pass --expect with the full commit ID from a trusted independent source.' >&2
+  fi
   if [[ $old == "$next" ]]; then echo 'Already up to date.'; return; fi
   git merge-base --is-ancestor "$old" "$next" ||
     fail 'Local history is ahead or diverged. Review git log --oneline --left-right main...origin/main.'
@@ -81,6 +105,16 @@ main() {
   git --no-pager log --oneline --no-decorate -10 "$old..$next"
   git --no-pager diff --shortstat "$old" "$next"
   if [[ $check == yes ]]; then return; fi
+
+  if [[ $source_only == yes ]]; then
+    printf 'Update the checkout only and leave the running service unchanged? [y/N] '
+    if ! IFS= read -r answer || [[ ! ${answer,,} =~ ^(y|yes)$ ]]; then echo 'No update applied.'; return; fi
+    clean "$old" || fail 'The checkout changed. Review it and retry.'
+    git merge --ff-only --no-overwrite-ignore "$next" || fail 'Fast-forward refused. Check git status.'
+    clean "$expected" || fail 'Check the working tree and commit before running setup.'
+    echo 'Source updated. For a native wizard install, review the files and run bash setup.sh --update-lxc.'
+    return
+  fi
 
   [[ -f .env && ! -L .env && -d certs && ! -L certs ]] || fail 'Expected a local .env file and certs directory. For a new install run bash setup.sh.'
   docker compose version >/dev/null 2>&1 || fail 'Install Docker Compose v2 first.'

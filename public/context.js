@@ -22,12 +22,43 @@ function available(el) {
   return !bar || window.getComputedStyle(bar).opacity !== '0';
 }
 
+function pins(id, dock) {
+  const which = dock?.id === id ? dock.side : null;
+  const rows = [];
+  for (const side of ['left', 'right']) {
+    if (side === which) continue;
+    rows.push({
+      side,
+      symbol: side === 'left' ? 'PanelLeft' : 'PanelRight',
+      label: (which ? 'Move to ' : 'Pin to ') + side,
+    });
+  }
+  if (which) rows.push({ side: 'none', symbol: 'PinOff', label: 'Unpin console' });
+  return rows;
+}
+export function showDockOptions(trigger, tile, dock, pin) {
+  dismissContext();
+  const rect = trigger.getBoundingClientRect(),
+    id = String(tile.vmid);
+  const rows = pins(id, dock).map((row) => ({
+    ...row,
+    tone: '',
+    active: () => true,
+    run: () => pin(id, row.side),
+  }));
+  showMenu({ rows, heading: tile.name }, rect.right + 6, rect.top);
+}
 function commands(target, helpers) {
   const rows = [];
   let heading = '';
   const add = (label, symbol, element, run = () => element.click(), allowed = () => true, tone = '') => {
     const active = () => available(element) && allowed();
     if (active()) rows.push({ label, symbol, active, run, tone });
+  };
+  const dockActions = (el, id) => {
+    if (!helpers.pinConsole) return;
+    for (const { side, label, symbol } of pins(id, helpers.currentDock?.()))
+      add(label, symbol, el, () => helpers.pinConsole(id, side));
   };
   const machineActions = (source, id) => {
     if (!Number.isSafeInteger(id) || id < 1 || !helpers.openMachine || !helpers.canMachine) return;
@@ -69,7 +100,7 @@ function commands(target, helpers) {
     target.closest('[data-node-card]')?.querySelector('[data-action=node]');
   const volume = target.closest('[data-volume]');
   const boot = target.closest('.hr-boot .hr-row[data-vmid]');
-  const reportMachine = target.closest('.hr-row')?.querySelector('[data-detail]');
+  const reportMachine = target.closest('.hr-row')?.querySelector('[data-detail], [data-hr="inspect"]');
   const sidebar = target.closest('aside button[data-page]');
   const metric = target.closest('[data-action=metric]');
   const detail = target.closest('#detail[data-machine-id]');
@@ -136,6 +167,7 @@ function commands(target, helpers) {
       'Plus',
       button('new-shell'),
     );
+    dockActions(tile, tile.dataset.acId);
     add('Open files', 'FolderOpen', button('files'));
     add('Find in terminal', 'Search', button('find'));
     add('Copy', 'Copy', button('copy'));
@@ -155,8 +187,11 @@ function commands(target, helpers) {
         add(b?.title || k, k === 'earlier' ? 'ArrowUp' : k === 'later' ? 'ArrowDown' : 'ListRestart', b);
       }
     }
-    add('Open details', 'Info', reportMachine);
-    machineActions(el, Number(boot?.dataset.vmid || reportMachine?.dataset.detail));
+    const reportId = Number(boot?.dataset.vmid || reportMachine?.dataset.detail || reportMachine?.dataset.id);
+    if (reportMachine?.dataset.hr === 'inspect')
+      add('Open details', 'Info', reportMachine, () => helpers.openMachine(reportId, 'details'));
+    else add('Open details', 'Info', reportMachine);
+    machineActions(el, reportId);
   } else if (detail) {
     heading = detail.closest('dialog')?.querySelector('h2')?.textContent;
     machineActions(detail, Number(detail.dataset.machineId));
@@ -172,7 +207,9 @@ function commands(target, helpers) {
     machineActions(service, Number(service.dataset.vmid));
   } else if (machine) {
     const side = machine.matches('.sideconsole');
-    heading = machine.querySelector('.name,.sidejump span,.pinlink span')?.textContent;
+    heading =
+      machine.dataset.title || machine.querySelector('.name,.sidejump span,.pinlink span')?.textContent;
+    if (side) dockActions(machine, machine.dataset.tile);
     const id = Number(machine.dataset.id || machine.dataset.machineId || machine.dataset.tile);
     if (side && helpers.canDuplicateShell?.(machine.dataset.tile)) {
       add(
@@ -322,7 +359,7 @@ function showMenu({ rows, heading }, x, y) {
     if (menu.open) menu.close();
     menu.remove();
   };
-  const buttons = rows.map(({ symbol, label, active, run, tone }) => {
+  const buttons = rows.map(({ symbol, label, active, run, tone, side }) => {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = tone;
@@ -330,7 +367,12 @@ function showMenu({ rows, heading }, x, y) {
     item.tabIndex = -1;
     item.innerHTML = icon(symbol, 16);
     item.append(document.createTextNode(label));
-    item.onclick = () => {
+    if (side) {
+      item.dataset.action = 'pinConsole';
+      item.dataset.side = side;
+    }
+    item.onclick = (ev) => {
+      if (side) ev.stopPropagation();
       close();
       if (active()) run();
     };

@@ -33,7 +33,7 @@ test('only explicit interaction extends idle time, with a separate two-minute pe
   for (const minutes of [0, 5, 10, 15, 30, 45, 60, 90, 120, 240, 480, 720, 1440]) {
     assert.deepEqual(policy.report(session, { minutes }), {
       minutes,
-      remainingMs: minutes ? minutes * minute : null,
+      remainingMs: (minutes || 1440) * minute,
     });
   }
   policy.report(session, { minutes: 5 });
@@ -83,7 +83,7 @@ test('Never renews one ticket per active session without retaining a password or
   assert.equal(session.csrf, refreshed.CSRFPreventionToken);
   assert.equal(session.password, undefined);
   advance(90 * minute);
-  assert.deepEqual(policy.report(session), { minutes: 0, remainingMs: null });
+  assert.deepEqual(policy.report(session), { minutes: 0, remainingMs: 1260 * minute });
   policy.prune();
   assert.equal(requests.at(-1)[2].password, refreshed.ticket);
   policy.remove('a');
@@ -190,7 +190,12 @@ test(
       let payload = '';
       for await (const part of req) payload += part;
       const form = Object.fromEntries(new URLSearchParams(payload));
-      requests.push({ url: req.url, form, cookie: req.headers.cookie, csrf: req.headers.csrfpreventiontoken });
+      requests.push({
+        url: req.url,
+        form,
+        cookie: req.headers.cookie,
+        csrf: req.headers.csrfpreventiontoken,
+      });
       function reply(data) {
         res.end(JSON.stringify({ data }));
       }
@@ -266,7 +271,10 @@ test(
     assert.equal((await api('activity', { minutes: 0 }, { Origin: 'https://other.invalid' })).code, 403);
     assert.equal((await api('activity', { minutes: 0 }, { 'X-Atlas-Account': 'other%40pam' })).code, 401);
     assert.equal((await api('idle')).data.remainingMs, 30 * minute);
-    assert.deepEqual((await api('activity', { minutes: 120 })).data, { minutes: 120, remainingMs: 120 * minute });
+    assert.deepEqual((await api('activity', { minutes: 120 })).data, {
+      minutes: 120,
+      remainingMs: 120 * minute,
+    });
     now += 61 * minute;
     t.mock.timers.tick(4000);
     for (let i = 0; i < 50; i++) {
@@ -291,3 +299,25 @@ test(
     assert.match((await api('logout', {})).set, /Max-Age=0/);
   },
 );
+
+test('activity and successful ticket renewals cannot extend a session past 24 hours', async (t) => {
+  let i = 0;
+  const { policy, session, advance, sessions } = clock(t, async () => ({
+    ...refreshed,
+    ticket: refreshed.ticket + ++i,
+  }));
+  policy.report(session, { minutes: 0 });
+  for (let step = 0; step < 15; step++) {
+    advance(90 * minute);
+    policy.prune();
+    await turn();
+    assert.equal(policy.isActive(session), true);
+  }
+  advance(90 * minute - 1);
+  assert.equal(policy.report(session, { minutes: 1440 }).remainingMs, 1);
+  assert.equal(policy.report(session, { minutes: 0 }).remainingMs, 1);
+  advance(1);
+  assert.equal(policy.isActive(session), false);
+  assert.equal(sessions.size, 0);
+  assert.equal(session.ticket, undefined);
+});

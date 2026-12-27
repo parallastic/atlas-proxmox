@@ -16,7 +16,7 @@ function reject(socket, code) {
   socket.destroySoon();
 }
 
-export function createConsole({ base, ca, app, pve, getSession, check, protectedIds = [] }) {
+export function createConsole({ base, ca, app, pve, getSession, check, authority, protectedIds = [] }) {
   const consoles = new Map();
   const valid = (session) => session?.ticket && session.expires > Date.now();
 
@@ -40,6 +40,7 @@ export function createConsole({ base, ca, app, pve, getSession, check, protected
     check(['qemu', 'lxc'].includes(type));
     check(typeof node === 'string' && /^[\w][\w.-]{0,252}$/.test(node) && !node.includes('..'));
     check(['number', 'string'].includes(typeof vmid) && /^[1-9]\d{2,8}$/.test(vmid));
+    authority?.requireTarget(session, vmid);
     check(!protectedIds.includes(Number(vmid)), 403, 'This machine is protected.');
     prune();
     let count = 0;

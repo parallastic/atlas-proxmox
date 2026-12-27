@@ -260,7 +260,8 @@ function startupView(root, h, data, reload, active) {
         )
         .join('') || empty('No matching machines.');
     summary();
-    if (focus) list.querySelector(`[data-vmid="${focus}"] [data-boot="${key}"]`)?.focus({ preventScroll: false });
+    if (focus)
+      list.querySelector(`[data-vmid="${focus}"] [data-boot="${key}"]`)?.focus({ preventScroll: false });
   }
   function row(r) {
     const { g, draft: d, fixed } = r;
@@ -453,7 +454,15 @@ function startupView(root, h, data, reload, active) {
         finish();
         if (!active()) return;
         status.textContent =
-          saved + ' of ' + plan.length + ' confirmed. Stopped at ' + name(g) + ' (' + g.vmid + '). ' + err.message;
+          saved +
+          ' of ' +
+          plan.length +
+          ' confirmed. Stopped at ' +
+          name(g) +
+          ' (' +
+          g.vmid +
+          '). ' +
+          err.message;
         status.classList.add('hr-red');
         bar.querySelector('.controls').innerHTML = action('reload', 'Reload from ' + esc(node));
         return;
@@ -503,19 +512,121 @@ function startupView(root, h, data, reload, active) {
   };
   draw();
 }
-function machinesView(root, h, data, reload) {
+// Compact and Inspector share a single report, including its partial-read
+// state. Changing layout or selection must never trigger a storage scan.
+function backupViews(root, h, data, initial) {
+  const { i, esc, bytes } = h;
+  const chooser = root.querySelector('#backupView');
+  const list = root.querySelector('.hr-list');
+  const missing = data.partial || !data.names.length ? 'Unverified' : 'None found';
+  let selected = initial?.selected ?? null;
+  let visible = [];
+  const defaultView = data.machines.length && !data.machines.some((g) => g.backup) ? 'compact' : 'table';
+  const layout = initial?.layout ?? h.backupLayout?.();
+  chooser.value = ['table', 'compact', 'inspector'].includes(layout) ? layout : defaultView;
+  const resource = (g) =>
+    h.guests?.().find((r) => r.node === h.currentNode() && r.type === g.type && Number(r.vmid) === g.vmid);
+  function permitted(g, op) {
+    return !!h.canMachine?.(g.vmid, op) && (!h.guests || !!resource(g));
+  }
+  function backup(g) {
+    return permitted(g, 'backup')
+      ? action(
+          'backupNow',
+          i('Archive', 14) + 'Back up…',
+          'data-id="' + g.vmid + '" aria-label="Back up ' + esc(name(g)) + '"',
+        )
+      : '';
+  }
+  function renderSide(g) {
+    const b = g.backup,
+      r = resource(g);
+    const row = (key, value) => `<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`;
+    const usage = (label, pct, color, value) => {
+      if (!Number.isFinite(pct)) return '';
+      const amount = Math.max(0, Math.min(100, Math.round(pct)));
+      return `<div class="hr-gauge"><div>${label}<small>${esc(value)} · ${amount}%</small></div><div><b style="width:${amount}%;background:var(--${color})"></b></div></div>`;
+    };
+    return `<div class="hr-machine-head"><div>${i(g.type === 'lxc' ? 'Box' : 'Monitor', 21)}<strong>${esc(name(g))}</strong></div><small>${machine(g)} · ${esc(h.currentNode())} · ${esc(g.status)}</small></div>
+  <div class="hr-backup-result"><small>Latest visible backup</small><strong class="${!b || now() - b.time > 604800 ? 'hr-amber' : 'hr-green'}">${b ? esc(h.age(b.time)) : missing}</strong>
+  <dl>${b ? row('Created', stamp(b.time)) + row('Storage', b.store) + row('Size', bytes(b.size)) : row('Visible stores', data.names.join(', ') || 'None available') + row('Search', data.partial ? 'Incomplete' : data.names.length ? 'Visible stores checked' : 'No stores to check')}</dl></div>
+  ${r?.status === 'running' ? usage('CPU', Number.isFinite(r.cpu) ? r.cpu * 100 : NaN, 'orange', r.maxcpu ? r.maxcpu + ' vCPU' : 'CPU') + usage('Memory', Number.isFinite(r.mem) && r.maxmem > 0 ? (100 * r.mem) / r.maxmem : NaN, 'purple', bytes(r.mem) + ' / ' + bytes(r.maxmem)) : ''}
+  <div class="hr-machine-actions">${backup(g)}${action('detail', 'Details', 'data-id="' + g.vmid + '"')}${permitted(g, 'console') ? action('openShell', i('SquareTerminal', 14) + 'Console', 'data-id="' + g.vmid + '"') : ''}</div>`;
+  }
+  function inspect(g) {
+    selected = g.vmid;
+    list
+      .querySelectorAll('[data-hr=inspect]')
+      .forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === String(g.vmid))));
+    list.querySelector('.hr-inspector').innerHTML = renderSide(g);
+  }
+  function paint(rows) {
+    const compact = chooser.value === 'compact';
+    visible = rows;
+    list.className = 'hr-list ' + (compact ? 'hr-compact' : 'hr-inspecting');
+    if (!rows.length) {
+      list.innerHTML = empty('No matching machines.');
+      return;
+    }
+    const canSummarize = compact && rows.every((g) => !g.backup);
+    const body = rows
+      .map((g) => {
+        const b = g.backup;
+        const status = canSummarize
+          ? ''
+          : `<span class="hr-last ${!b || now() - b.time > 604800 ? 'hr-amber' : 'hr-green'}" title="${b ? esc(stamp(b.time) + ' · ' + b.store + ' · ' + bytes(b.size)) : missing}">${b ? esc(h.age(b.time)) : missing}</span>`;
+        const detail = compact ? `data-detail="${g.vmid}"` : `data-hr="inspect" data-id="${g.vmid}"`;
+        return `<div class="hr-row" data-vmid="${g.vmid}"><button type="button" class="hr-name" ${detail} title="${esc(name(g) + ' · ' + g.status)}">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 16)}<span>${esc(name(g))}</span><small>${machine(g)}</small>${status}${compact ? '' : i('ChevronRight', 14)}</button>${compact ? backup(g) || action('detail', 'Details', 'data-id="' + g.vmid + '"') : ''}</div>`;
+      })
+      .join('');
+    if (compact) {
+      list.innerHTML = `<div class="hr-list-summary">${rows.length} ${rows.length === 1 ? 'machine' : 'machines'}${canSummarize ? (missing === 'Unverified' ? ' · Backup status unverified' : ' · No matching backups on ' + esc(data.names.join(', '))) : ''}</div><div class="hr-pairs">${body}</div>`;
+    } else {
+      list.innerHTML = `<div class="hr-machine-list">${body}</div><section class="hr-inspector" aria-label="Selected machine" aria-live="polite"></section>`;
+      inspect(rows.find((g) => g.vmid === selected) || rows[0]);
+      const current = list.querySelector('[aria-pressed=true]');
+      if (current)
+        current.parentElement.parentElement.scrollTop = Math.max(0, current.parentElement.offsetTop - 40);
+    }
+  }
+  return {
+    chooser,
+    paint,
+    change(b) {
+      const g = visible.find((g) => String(g.vmid) === b.dataset.id);
+      if (!g) return;
+      if (b.dataset.hr === 'inspect') inspect(g);
+      else {
+        const op = b.dataset.hr === 'backupNow' ? 'backup' : 'console';
+        if (permitted(g, op)) h.openMachine(g.vmid, op);
+      }
+    },
+    state: () => ({ layout: chooser.value, selected }),
+  };
+}
+
+function machinesView(root, h, data, reload, initial) {
   const { i, esc, bytes, select } = h,
     all = data.machines;
   const filters = { missing: 'No visible backup', old: 'Over 7 days old', found: 'Backup found' };
   root.innerHTML = `${overview(data, h)}<section class="card hr-section">
  <div class="panelhead"><div class="controls">${action('backup', 'Backups', 'aria-pressed="true"') + action('access', 'VM access', 'aria-pressed="false"')}</div>
- <div class="controls">${find(h, 'Machine or ID')}${select('reportFilter', 'All machines', filters, 'all')}${refresh(h)}</div></div>
+ <div class="controls">${find(h, 'Machine or ID')}${select('reportFilter', 'All machines', filters, 'all')}<div class="select"><select id="backupView" aria-label="Backup layout"><option value="table">Table</option><option value="compact">Compact</option><option value="inspector">Inspector</option></select>${i('ChevronDown', 14)}</div>${refresh(h)}</div></div>
  <div class="hr-explain"></div><div class="hr-list"></div></section>`;
   const input = root.querySelector('input'),
     filter = root.querySelector('select'),
     list = root.querySelector('.hr-list');
-  let access = false;
+  const views = backupViews(root, h, data, initial);
+  let access = !!initial?.access;
+  if (initial) {
+    input.value = initial.query;
+    filter.value = initial.filter;
+  }
   function draw() {
+    views.chooser.parentElement.hidden = filter.parentElement.hidden = access;
+    root.querySelector('[data-hr=backup]').setAttribute('aria-pressed', String(!access));
+    root.querySelector('[data-hr=access]').setAttribute('aria-pressed', String(access));
+    root.backupState = () => ({ ...views.state(), access, filter: filter.value, query: input.value });
     const text = input.value.trim().toLowerCase();
     const rows = all.filter((g) => {
       if (![name(g), machine(g), g.backup?.store].join(' ').toLowerCase().includes(text)) return false;
@@ -539,6 +650,7 @@ function machinesView(root, h, data, reload) {
         : (data.partial ? 'Some stores could not be checked. ' : '') +
             'Latest matching machine ID on visible stores only. Restore has not been tested.',
     );
+    if (!access && views.chooser.value !== 'table') return views.paint(rows);
     list.className = 'hr-list ' + (access ? 'hr-access' : 'hr-backup');
     list.innerHTML =
       `<div class="hr-row hr-columns">${titles.map((t) => '<span>' + t + '</span>').join('')}</div>` +
@@ -552,7 +664,8 @@ function machinesView(root, h, data, reload) {
             const ways = [];
             if (a?.direct) ways.push('SFTP');
             if (a?.agent && h.config().vmExplorerEnabled) ways.push('Browse VM');
-            if (a?.agent && h.config().agentFilesEnabled && !h.config().vmExplorerEnabled) ways.push('By path');
+            if (a?.agent && h.config().agentFilesEnabled && !h.config().vmExplorerEnabled)
+              ways.push('By path');
             if (a?.emptyDrive && h.config().discsEnabled) ways.push('Data disc');
             content =
               cell(1, !a ? 'Unknown' : a.agent ? 'Enabled' : 'Off') +
@@ -578,18 +691,23 @@ function machinesView(root, h, data, reload) {
         .join('') || empty('No matching machines.'));
   }
   input.oninput = filter.onchange = draw;
+  views.chooser.onchange = () => {
+    h.setBackupLayout?.(views.chooser.value);
+    draw();
+  };
   root.onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
+    if (['inspect', 'backupNow', 'openShell'].includes(b.dataset.hr)) return views.change(b);
     if (b.dataset.detail) return h.openMachine(b.dataset.detail, 'details');
     const act = b.dataset.hr;
     if (act === 'refresh') return reload();
     if (act === 'space') return h.examineSpace({ node: h.currentNode(), type: 'node' });
-    if (['edit', 'detail'].includes(act)) return h.openMachine(b.dataset.id, act === 'edit' ? 'edit' : 'details');
+    if (['edit', 'detail'].includes(act))
+      return h.openMachine(b.dataset.id, act === 'edit' ? 'edit' : 'details');
     if (!['backup', 'access'].includes(act)) return;
     access = act === 'access';
-    filter.parentElement.hidden = access;
-    for (const a of root.querySelectorAll('[aria-pressed]')) a.setAttribute('aria-pressed', String(a === b));
+
     draw();
   };
   draw();
@@ -614,7 +732,9 @@ function scopePicker(h, scope, id, base, includeVM = true) {
     .guests()
     .filter(
       (g) =>
-        !g.template && g.node === h.currentNode() && (includeVM || (g.type === 'lxc' && g.status === 'running')),
+        !g.template &&
+        g.node === h.currentNode() &&
+        (includeVM || (g.type === 'lxc' && g.status === 'running')),
     )
     .sort((a, b) => a.vmid - b.vmid))
     options[g.vmid] = h.esc(machine(g) + ' · ' + name(g));
@@ -840,7 +960,9 @@ function errorsView(root, h, data, scope, reload, docked = false) {
  <div class="hr-body"><pre>${esc(describe(row))}</pre><div class="controls">${action('copy', i('Copy', 14) + 'Copy details')}${row.task ? action('task', 'View task output') : ''}</div></div></details>`,
         )
         .join('') ||
-      empty(notices.length ? 'No matching events from available sources.' : 'No matching events in this sample.');
+      empty(
+        notices.length ? 'No matching events from available sources.' : 'No matching events in this sample.',
+      );
   }
   query.oninput = severityFilter.onchange = source.onchange = ageFilter.onchange = () => draw();
   if (!docked) $('#logScope').onchange = (e) => reload(lookup(h, e.target.value) || null);
@@ -876,7 +998,8 @@ export async function showReport(el, page, h, scope, setScope, filters) {
   const node = currentNode(),
     account = user();
   const token = (el.reportToken = Symbol());
-  const active = () => el.isConnected && el.reportToken === token && user() === account && currentNode() === node;
+  const active = () =>
+    el.isConnected && el.reportToken === token && user() === account && currentNode() === node;
   const guest = page === 'errors' && scope?.node === node ? scope : null;
   const reload = (g = guest) => {
     if (!active()) return;
@@ -907,7 +1030,9 @@ export async function showReport(el, page, h, scope, setScope, filters) {
   }
   el.innerHTML =
     '<div class="hr-placeholder" role="status">' +
-    { startup: 'Reading boot order…', errors: 'Reading logs…', health: 'Checking storage and backups…' }[page] +
+    { startup: 'Reading boot order…', errors: 'Reading logs…', health: 'Checking storage and backups…' }[
+      page
+    ] +
     '</div>';
   try {
     const data =
@@ -917,7 +1042,7 @@ export async function showReport(el, page, h, scope, setScope, filters) {
     if (!active()) return;
     if (page === 'errors') errorsView(el, h, data, guest, reload);
     else if (page === 'startup') startupView(el, h, data, reload, active);
-    else machinesView(el, h, data, reload);
+    else machinesView(el, h, data, reload, el.backupState?.());
     if (filters) {
       for (const [id, value] of filters.choices) {
         const field = el.querySelector('#' + id);
@@ -1177,7 +1302,8 @@ function updatePage(root, h, active) {
     ...h
       .guests()
       .filter(
-        (g) => includeContainers && g.type === 'lxc' && g.node === node && !g.template && g.status === 'running',
+        (g) =>
+          includeContainers && g.type === 'lxc' && g.node === node && !g.template && g.status === 'running',
       )
       .sort((a, b) => a.vmid - b.vmid),
   ];
@@ -1269,7 +1395,8 @@ function updatePage(root, h, active) {
   const brief = (r) => {
     if (!r) return 'Not checked';
     if (r.error) return 'Check failed';
-    if (reportIssue(r)) return 'Needs verification' + (r.packageCount ? ' · ' + r.packageCount + ' found' : '');
+    if (reportIssue(r))
+      return 'Needs verification' + (r.packageCount ? ' · ' + r.packageCount + ' found' : '');
     const security = r.packages.filter((p) => p.security).length;
     return r.packageCount + ' available' + (security ? ' · ' + security + ' security' : '');
   };
@@ -1296,7 +1423,13 @@ function updatePage(root, h, active) {
       b.setAttribute('aria-pressed', String(idx === selected));
       b.classList.toggle('hr-checking', idx === pending);
       const state = b.querySelector('small');
-      state.className = r?.error ? 'hr-red' : reportIssue(r) || r?.packageCount ? 'hr-amber' : r ? 'hr-green' : '';
+      state.className = r?.error
+        ? 'hr-red'
+        : reportIssue(r) || r?.packageCount
+          ? 'hr-amber'
+          : r
+            ? 'hr-green'
+            : '';
       state.textContent = idx === pending ? 'Checking…' : brief(r);
     }
     $('.hr-machines .hr-empty').hidden = !!visible.length;
@@ -1319,7 +1452,8 @@ function updatePage(root, h, active) {
         (includeContainers ? 'Host and running LXCs' : 'Host only') +
         ' · Local Debian and Ubuntu APT lists. No downloads or installations.';
     button('checkAll').disabled = pending != null || !visible.length;
-    button('checkAll').lastChild.textContent = visible.length === machines.length ? 'Check all' : 'Check filtered';
+    button('checkAll').lastChild.textContent =
+      visible.length === machines.length ? 'Check all' : 'Check filtered';
     button('checkRemaining').hidden =
       pending != null || !visible.some((idx) => !reports[idx]) || !reports.some(Boolean);
     button('stop').hidden = pending == null;
@@ -1590,7 +1724,8 @@ function updatePage(root, h, active) {
       el.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (a === 'copyCommand') return copy(b.parentElement.querySelector('code').textContent, h, b.parentElement);
+    if (a === 'copyCommand')
+      return copy(b.parentElement.querySelector('code').textContent, h, b.parentElement);
     if (a === 'copyIssues')
       return copy(
         label(g) +

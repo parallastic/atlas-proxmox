@@ -46,6 +46,7 @@ function opticalDrive(value) {
   return { volid: file.replace(/^file=/, ''), options: keep };
 }
 function management({
+  authority,
   pve,
   Problem,
   check,
@@ -272,6 +273,8 @@ function management({
           /^UPID:[\w.-]+:[\dA-Fa-f]+:[\dA-Fa-f]+:[\dA-Fa-f]+:[\w.-]+:[\w.\\-]*:[\w.@!+\\-]+:$/.test(upid),
       );
       check(Number.isInteger(start) && start >= 0 && start <= 1000000);
+      // A standard machine task carries its VMID in the UPID's seventh field.
+      authority?.requireTarget(session, upid.split(':')[6]);
       const rows = await get(
         '/nodes/' + node + '/tasks/' + encodeURIComponent(upid) + '/log?start=' + start + '&limit=101',
       );
@@ -306,6 +309,7 @@ function management({
     }
     const guest = guestPath(body),
       keys = ['node', 'type', 'vmid'];
+    authority?.requireTarget(session, body.vmid);
     if (['/api/manage/discs', '/api/manage/mount', '/api/manage/eject'].includes(path)) {
       enabled(config.discsEnabled);
       const list = path.endsWith('/discs'),

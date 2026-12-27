@@ -1,3 +1,5 @@
+import { createLimit } from './login-limit.mjs';
+import { createAudit } from './audit.mjs';
 import { createInfrastructure } from './infrastructure.mjs';
 import { createIdle, hasOwnerRights } from './idle.mjs';
 import { isRoot, isOwner, canUseHost, createAuthority } from './authority.mjs';
@@ -21,9 +23,12 @@ import { createServer } from 'node:http';
 import { request } from 'node:https';
 import { pathToFileURL } from 'node:url';
 
+const audit = createAudit();
 const assets = new Map([
   ['index.html', 'text/html; charset=utf-8'],
   ...[
+    'dock.css',
+    'console-tree.css',
     'services.css',
     'editor.css',
     'folders.css',
@@ -46,6 +51,8 @@ const assets = new Map([
   ['logo.svg', 'image/svg+xml'],
   ...[
     'app.js',
+    'dock.js',
+    'console-tree.js',
     'access.js',
     'activity.js',
     'host-access.js',
@@ -156,6 +163,7 @@ async function jsonBody(req, limit = 8192) {
     throw new Problem(400, 'Invalid JSON.');
   }
   check(result && typeof result === 'object' && !Array.isArray(result));
+  audit.fields(req, result);
   return result;
 }
 
@@ -258,7 +266,7 @@ export function createAtlas(env = process.env) {
   const ca = env.PVE_CA_FILE ? readFileSync(env.PVE_CA_FILE) : undefined;
   const pve = client(base, ca);
   const sessions = new Map();
-  const attempts = new Map();
+  const throttle = createLimit(env.ATLAS_LOCAL_PROXY === '1');
   const cookie = secure ? '__Host-atlas' : 'atlas-dev';
 
   const getId = (req) =>
@@ -314,6 +322,7 @@ export function createAtlas(env = process.env) {
   async function getServices(session, body) {
     check(canUseHost(session), 403, 'Host access is required to view container services.');
     only(body, ['node', 'vmid']);
+    authority.requireTarget(session, body.vmid);
     const path = guestPath({ ...body, type: 'lxc' });
     const count = scans.get(session) || 0;
     check(count < 4, 429, 'Service checks are busy. Try again soon.');
@@ -375,21 +384,6 @@ export function createAtlas(env = process.env) {
     transfers.prune().catch(() => {});
   };
 
-  // Do not trust client-provided proxy headers. A reverse proxy shares one source budget.
-  function throttle(source, user) {
-    const now = Date.now();
-    for (const [key, budget] of attempts) if (budget.until <= now) attempts.delete(key);
-    for (const [key, cap] of [
-      ['all', 120],
-      ['source:' + source, 40],
-      ['user:' + user.toLowerCase(), 8],
-    ]) {
-      const budget = attempts.get(key) || { count: 0, until: now + 60000 };
-      check(++budget.count <= cap, 429, 'Too many sign-in attempts. Try again in a minute.');
-      attempts.set(key, budget);
-    }
-  }
-
   async function api(req, res, path, params) {
     const method = req.method;
     check(['GET', 'POST'].includes(method), 405, 'Method not allowed.');
@@ -418,6 +412,12 @@ export function createAtlas(env = process.env) {
       if (!viewer) return { atlas: true, fileSessionEnabled: config.fileSessionEnabled };
       return {
         ...config,
+        consoleBlockedIds: isOwner(viewer)
+          ? config.consoleBlockedIds
+          : [...config.consoleBlockedIds, ...authority.serviceIds],
+        protectedIds: isOwner(viewer)
+          ? config.protectedIds
+          : [...new Set([...config.protectedIds, ...authority.serviceIds])],
         independentShellEnabled: config.independentShellEnabled && isOwner(viewer),
         hostAccess: canUseHost(viewer),
         atlasOwner: isOwner(viewer),
@@ -469,7 +469,12 @@ export function createAtlas(env = process.env) {
         );
         ({ username, challenge } = session);
       }
-      throttle(req.socket.remoteAddress, username);
+      audit.login(req, username);
+      const wait = throttle(req, username);
+      if (wait) {
+        res.setHeader('Retry-After', String(wait));
+        throw new Problem(429, 'Too many sign-in attempts. Try again in ' + wait + ' seconds.');
+      }
       const ticket = (fields) => pve('/access/ticket', null, { username, 'new-format': '1', ...fields });
       let auth;
       if (!challenge) {
@@ -633,6 +638,7 @@ export function createAtlas(env = process.env) {
           check(config.powerEnabled, 403, 'Power controls are disabled.');
           const target = await jsonBody(req);
           only(target, ['type', 'node', 'vmid', 'action']);
+          authority.requireTarget(session, target.vmid);
           const resource = guestPath(target);
           check(
             !config.protectedIds.includes(Number(target.vmid)),
@@ -669,6 +675,7 @@ export function createAtlas(env = process.env) {
   }
 
   const server = createServer({ requestTimeout: 105000, headersTimeout: 10000 }, async (req, res) => {
+    if (secure) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     function send(status, data, mime) {
       if (res.headersSent || res.destroyed) return;
       const csp = headers['Content-Security-Policy'].replace(
@@ -684,7 +691,12 @@ export function createAtlas(env = process.env) {
     }
     try {
       const [path, query] = req.url.split(/\?(.*)/s);
-      if (path.startsWith('/api/')) return send(200, await api(req, res, path, new URLSearchParams(query)));
+      if (path.startsWith('/api/')) {
+        audit.begin(req, path, getSession);
+        const result = await api(req, res, path, new URLSearchParams(query));
+        audit.finish(req, 200, result);
+        return send(200, result);
+      }
       check(req.method === 'GET' || req.method === 'HEAD', 405, 'Method not allowed.');
       if (terminalAssets.has(path)) {
         check(getSession(req), 401, 'Sign in to use consoles.');
@@ -707,6 +719,7 @@ export function createAtlas(env = process.env) {
       const bytes = await readFile(new URL('./public/' + name, import.meta.url));
       send(200, bytes, type);
     } catch (err) {
+      audit.finish(req, err instanceof Problem ? err.status : err.code === 'ENOENT' ? 404 : 500);
       if (res.headersSent || res.destroyed) return res.destroy();
       if (err instanceof Problem) send(err.status, { error: err.message });
       else if (err.code === 'ENOENT') send(404, { error: 'Not found.' });

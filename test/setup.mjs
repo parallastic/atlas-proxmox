@@ -46,11 +46,11 @@ function project(t) {
     printf 200
   `);
   stub('sleep', 'exit 0');
-  const run = (lines, args = [], scenario = 'ok') => {
+  const run = (lines, args = [], scenario = 'ok', extraEnv = {}) => {
     const result = spawnSync('/bin/bash', ['setup.sh', ...args], {
       cwd: dir,
       env: {
-        PATH: dir, HOME: dir, SCENARIO: scenario,
+        PATH: dir, HOME: dir, SCENARIO: scenario, ...extraEnv,
         ENABLE_POWER: '1', PUBLIC_ORIGIN: 'https://override.invalid',
       },
       input: lines.length ? lines.join('\n') + '\n' : '',
@@ -179,3 +179,15 @@ for (const scenario of ['ok', 'wrong-service', 'build-error']) {
     else assert.match(calls, /^curl http:\/\/127\.0\.0\.1:8787\/api\/config$/m);
   });
 }
+
+test('installer prefers loopback, registers the service container and rejects malformed IDs', t=>{
+ const {run,read,file}=project(t);
+ const args=['',...answers.slice(1)];
+ assert.equal(run(args,['--prepare'],'ok',{ATLAS_INSTALL_CT:'101/'}).status,1);
+ assert.ok(!existsSync(file('.env')));
+ const response=run(args,['--prepare'],'ok',{ATLAS_INSTALL_CT:'120'});
+ assert.equal(response.status,0,response.output);
+ assert.match(read('.env'),/^ATLAS_SERVICE_IDS=120$/m);
+ assert.match(read('.env'),/^ATLAS_BIND_IP=127\.0\.0\.1$/m);
+ assert.match(read('.env'),/^ATLAS_LOCAL_PROXY=0$/m);
+});

@@ -18,6 +18,22 @@ function users(value) {
   return new Set(names);
 }
 export function createAuthority(env, check, changed = () => {}) {
+  // A service machine is a trust boundary, independent of the file policy.
+  // PVE IDs stay the same when a machine moves between nodes.
+  const entries = env.ATLAS_SERVICE_IDS?.trim()
+    ? env.ATLAS_SERVICE_IDS.split(',').map((v) => v.trim())
+    : [];
+  if (new Set(entries).size !== entries.length || entries.some((v) => !/^[1-9]\d{2,8}$/.test(v)))
+    throw Error('ATLAS_SERVICE_IDS must be comma-separated, unique machine IDs.');
+  const serviceIds = Object.freeze(entries.map(Number));
+  const service = new Set(serviceIds);
+  const canTarget = (session, id) =>
+    !service.has(Number(id)) ||
+    isRoot(session) ||
+    (isOwner(session) && role(session.username) === 'owner');
+  function requireTarget(session, id) {
+    check(canTarget(session, id), 403, 'This machine runs Atlas. Owner access is required.');
+  }
   const allowed = users(env.ATLAS_SUDO_USERS),
     owners = users(env.ATLAS_OWNERS);
   for (const user of owners)
@@ -102,6 +118,9 @@ export function createAuthority(env, check, changed = () => {}) {
     return view();
   }
   return {
+    serviceIds,
+    canTarget,
+    requireTarget,
     role,
     handle,
     enabled: !!path,

@@ -639,8 +639,8 @@
 }
 
 .hr-boot {
-  --cols: minmax(212px, 2fr) minmax(90px, 0.64fr) minmax(78px, 0.6fr) minmax(90px, 0.7fr) minmax(104px, 0.82fr)
-    76px;
+  --cols: minmax(212px, 2fr) minmax(90px, 0.64fr) minmax(78px, 0.6fr) minmax(90px, 0.7fr)
+    minmax(104px, 0.82fr) 76px;
 }
 .hr-plan .hr-host,
 .hr-boot .hr-band strong span {
@@ -1078,4 +1078,216 @@
 .hr-summary [aria-pressed='true'],
 .hr-summary [aria-pressed]:hover {
   background: var(--hover);
+}
+/* Backup coverage stays readable without empty storage and size columns. */
+.hr-list-summary {
+  padding: 10px 20px;
+  background: var(--soft);
+  color: var(--dim);
+  font-size: 0.8rem;
+  border-block-start: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.hr-pairs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.hr-pairs .hr-row:nth-child(2n) {
+  border-inline-start: 1px solid var(--rule);
+}
+.hr-compact .hr-row,
+.hr-machine-list .hr-row {
+  padding: 5px 13px;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.hr-compact .hr-name,
+.hr-machine-list .hr-name {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  gap: 9px;
+  font-size: 0.855rem;
+}
+.hr-compact .hr-name > span:first-of-type,
+.hr-machine-list .hr-name > span:first-of-type {
+  flex: 0 1 auto;
+  min-width: 3ch;
+}
+.hr-compact .hr-name small,
+.hr-machine-list .hr-name small {
+  margin: 0;
+  flex: none;
+  white-space: nowrap;
+  font-size: 0.75rem;
+}
+.hr-compact .hr-row .thin {
+  padding: 5px 8px;
+  min-height: 27px;
+  font-size: 0.76rem;
+}
+.hr-last {
+  font-weight: 500;
+  margin-left: auto;
+  font-size: 0.774rem;
+  min-width: max-content !important;
+}
+.hr-inspecting {
+  display: grid;
+  grid-template-columns: minmax(0, 1.32fr) minmax(330px, 1fr);
+  border-top: 1px solid var(--line);
+  align-items: stretch;
+}
+.hr-machine-list {
+  position: relative;
+  overflow-y: auto;
+  max-height: clamp(362px, 55dvh, 780px);
+  scrollbar-color: var(--muted) var(--soft);
+  scrollbar-gutter: stable;
+}
+.hr-machine-list .hr-row {
+  border-top: 0;
+  border-bottom: 1px solid var(--rule);
+  padding: 0;
+}
+.hr-machine-list .hr-name {
+  border-radius: 0;
+  padding: 0 17px;
+  min-height: 47px;
+}
+.hr-machine-list .hr-name[aria-pressed='true'] {
+  background: var(--tint);
+  color: var(--orange);
+  box-shadow: inset 3px 0 var(--orange);
+}
+.hr-machine-list button:focus-visible {
+  outline-offset: -3px;
+}
+.hr-inspector {
+  min-width: 0;
+  padding: clamp(16px, 2cqw, 25px);
+  background: linear-gradient(148deg, color-mix(in srgb, var(--blue) 4%, var(--card)), var(--card) 75%);
+  border-inline-start: 1px solid var(--line);
+  display: grid;
+  gap: 17px;
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+.hr-machine-head > div,
+.hr-machine-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.hr-machine-head > div {
+  font-size: 1.1rem;
+  letter-spacing: -0.025em;
+}
+.hr-machine-head > div svg {
+  color: var(--blue);
+}
+.hr-machine-actions {
+  flex-wrap: wrap;
+  padding-top: 3px;
+}
+.hr-machine-actions [data-hr='backupNow'] {
+  background: var(--orange);
+  color: var(--bg);
+  border-color: transparent;
+  font-weight: 600;
+}
+.hr-machine-actions [data-hr='backupNow']:hover {
+  filter: brightness(1.1);
+}
+.hr-backup-result {
+  display: grid;
+  gap: 6px;
+  border-block: 1px solid var(--line);
+  padding: 16px 0;
+}
+.hr-backup-result > strong {
+  font-size: 1.24rem;
+  letter-spacing: -0.025em;
+}
+.hr-inspector dl,
+.hr-inspector small,
+.hr-inspector dd {
+  margin: 0;
+}
+.hr-inspector dl > div,
+.hr-gauge > div:first-child {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  border: 0;
+}
+.hr-inspector dl > div {
+  margin-top: 5px;
+}
+.hr-inspector dd {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.hr-inspector dt {
+  color: var(--dim);
+}
+.hr-gauge > div:last-child {
+  height: 5px;
+  border-radius: 8px;
+  background: var(--line);
+  overflow: hidden;
+  margin-top: 6px;
+}
+.hr-gauge b {
+  height: 100%;
+  display: block;
+  border-radius: 8px;
+}
+@container report (max-width:1000px) {
+  .hr-pairs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hr-pairs .hr-row:nth-child(2n) {
+    border-inline-start: 0;
+  }
+}
+@container report (max-width:710px) {
+  .hr-inspecting {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .hr-inspector {
+    border-inline-start: 0;
+    border-top: 1px solid var(--line);
+    gap: 12px;
+  }
+  .hr-machine-list {
+    max-height: clamp(140px, 28dvh, 285px);
+  }
+}
+@container report (max-width:490px) {
+  .hr-compact .hr-row {
+    flex-wrap: wrap;
+    padding-block: 7px;
+  }
+  .hr-compact .hr-name,
+  .hr-machine-list .hr-name {
+    display: grid;
+    grid-template-columns: 17px minmax(0, 1fr) auto;
+    gap: 2px 7px;
+    padding-block: 6px;
+  }
+  .hr-name .hr-last {
+    grid-column: 2/-1;
+    margin-left: 0;
+    justify-self: start;
+  }
+  .hr-machine-list .hr-name > svg:last-child {
+    display: none;
+  }
+  .hr-compact .hr-row .thin svg {
+    display: none;
+  }
 }

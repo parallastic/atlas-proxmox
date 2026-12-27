@@ -19,7 +19,7 @@ export function trackActivity({ request, login, read, save }) {
     if (run !== active || !values.has(response?.minutes)) return;
     run.minutes = response.minutes;
     clearTimeout(run.timer);
-    if (!run.minutes) {
+    if (!run.minutes && response.remainingMs == null) {
       run.until = Infinity;
       return;
     }

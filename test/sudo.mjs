@@ -291,6 +291,45 @@ test('effective LXC write access is the intersection of the host policy and Atla
   );
 });
 
+test('service IDs reserve direct and bridged files, services and diagnostics despite helper write grants', async (t) => {
+  const { env, commands, make, user, gate } = await fixture(t);
+  const map = JSON.parse(readFileSync(env.SFTP_TARGETS_FILE, 'utf8'));
+  const { host, port, hostKey } = map['node:pve'];
+  map[101] = { host, port, hostKey };
+  map['node:pve'].writableProtected = [102];
+  writeFileSync(env.SFTP_TARGETS_FILE, JSON.stringify(map));
+  env.ATLAS_SERVICE_IDS = '101, 102,104';
+  const api = make();
+  const call = (session, op, body = {}) => api.handle(session, '/api/sftp/' + op, { ...body });
+  assert.equal(await api.signIn(user, 'operator-sample'), true);
+  assert.deepEqual(await call(user, 'targets'), {
+    ids: [],
+    hosts: [{ node: 'pve', session: true, containers: [103], readOnly: [103] }],
+  });
+  for (const vmid of [101, '101', 'lxc:101', 'lxc:102', 'lxc:104']) {
+    await assert.rejects(call(user, 'connect', { vmid }), { status: 403 });
+    await assert.rejects(call(user, 'mkdir', { vmid, path: '/test' }), { status: 403 });
+  }
+  await assert.rejects(api.extraShell(user, 'pve', 101, true), { status: 403 });
+  await assert.rejects(api.diskUsage(user, { ...machine, path: '/' }), { status: 403 });
+  await assert.rejects(api.packageUpdates(user, machine), { status: 403 });
+  assert.equal(await api.runningServices(user, 'pve', 101), null);
+  assert.equal(await api.containerErrors(user, 'pve', 101), null);
+  assert.deepEqual(commands, [helper + 'check']);
+  const owner = ownerSession();
+  assert.equal(await api.signIn(owner, 'owner-sample'), true);
+  assert.deepEqual((await call(owner, 'targets')).ids, [101]);
+  assert.deepEqual(await call(owner, 'connect', lxc), { cwd: '/' });
+  assert.ok(commands.includes(helper + 'files 101'));
+  const root = { username: 'root@pam' };
+  assert.equal(await api.signIn(root, 'root-sample'), true);
+  assert.deepEqual(await call(root, 'connect', lxc), { cwd: '/' });
+  gate.mapping.owner = false;
+  const missingGrant = ownerSession();
+  assert.equal(await api.signIn(missingGrant, 'owner-sample'), true);
+  await assert.rejects(call(missingGrant, 'connect', lxc), { status: 403 });
+});
+
 test('PVE rights loss invalidates active LXC and host channels without a root retry', async (t) => {
   const { api, auth, gate, user, call, commands } = await fixture(t);
   assert.equal(await api.signIn(user, 'operator-sample'), true);
@@ -385,7 +424,7 @@ test('host escalation needs an explicit request and owner approval on both syste
 
 // Test the HTTP login path too. The only external process is OpenSSL, for
 // a disposable TLS identity. The HTTPS API and SSH host both use loopback.
-async function gateway(t) {
+async function gateway(t, settings = {}) {
   const { auth, commands, pve, env, dir, gate } = await fixture(t);
   async function listen(server) {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -450,6 +489,7 @@ async function gateway(t) {
     (await listen(
       createAtlas({
         ...env,
+        ...settings,
         ATLAS_ACCESS_POLICY: join(dir, 'policy.json'),
         PVE_CA_FILE: cert,
         PVE_URL: 'https://' + (await listen(upstream)),
@@ -470,6 +510,55 @@ async function gateway(t) {
     (await request('login', { username, password: username.split('@')[0] + '-sample', otp: '123456' })).cookie;
   return { request, auth, commands, login, gate, dir };
 }
+
+test('service machine policy checks dedicated console, task, management and recovery APIs', async (t) => {
+  const { request, login, gate } = await gateway(t, {
+    ATLAS_SERVICE_IDS: '101',
+    ENABLE_POWER: '1',
+    ENABLE_SNAPSHOT: '1',
+  });
+  const operator = await login('operator@pam');
+  const owner = await login('owner@pam');
+  const root = await login('root@pam');
+  const config = (await request('config', null, operator)).data;
+  assert.deepEqual(config.consoleBlockedIds, [101]);
+  assert.ok(config.protectedIds.includes(101));
+  for (const cookie of [owner, root]) {
+    const config = (await request('config', null, cookie)).data;
+    assert.deepEqual(config.consoleBlockedIds, []);
+    assert.ok(!config.protectedIds.includes(101));
+    assert.deepEqual((await request('sftp/connect', lxc, cookie)).data, { cwd: '/' });
+  }
+  const upid = 'UPID:pve:01:AB:11:vzstart:101:operator@pam:';
+  for (const [api, body] of [
+    ['terminal', { ...machine, vmid: '101' }],
+    ['console', machine],
+    ['sftp/connect', lxc],
+    ['manage/tasklog', { node: 'pve', upid, start: 0 }],
+    ['manage/inspect', machine],
+    ['services', { node: 'pve', vmid: 101 }],
+    ['power', { ...machine, action: 'start' }],
+    ['errors', machine],
+    ['recovery', { ...machine, action: 'review', kind: 'snapshot' }],
+  ]) {
+    const result = await request(api, body, operator, 403);
+    assert.match(JSON.stringify(result.data), /runs Atlas/);
+  }
+  gate.admin = false;
+  const demoted = await login('owner@pam');
+  await request('sftp/connect', lxc, demoted, 403);
+});
+
+test('service ID parsing rejects ambiguous values and leaves non-service machines alone', () => {
+  for (const value of ['0101', '-1', '101, 101', '120,', '2e3', 'unknown', '1000000000']) {
+    assert.throws(() => createAuthority({ ATLAS_SERVICE_IDS: value }, check), /ATLAS_SERVICE_IDS/);
+  }
+  const policy = createAuthority({ ATLAS_SERVICE_IDS: '101,102' }, check);
+  assert.equal(policy.canTarget(normal, 103), true);
+  assert.equal(policy.canTarget(normal, '101'), false);
+  assert.equal(policy.canTarget({ ...normal, atlasOwner: true }, 102), false);
+  assert.equal(policy.canTarget({ username: 'root@pam' }, 102), true);
+});
 
 test('MFA completion, per-session owner state and SSH identity agree across the HTTP gateway', async (t) => {
   const { auth, commands, request, login, gate } = await gateway(t);

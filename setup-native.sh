@@ -124,7 +124,7 @@ while IFS= read -r line || [[ -n $line ]]; do
     ATLAS_BIND_IP|ATLAS_PORT|PUBLIC_ORIGIN|PVE_URL|NATIVE_URL|PVE_CA_FILE) ;;
     ENABLE_*|PERSIST_WORKSPACE) [[ $value =~ ^[01]$ ]] || fail "Invalid $key." ;;
     UPLOAD_MAX_BYTES) [[ $value =~ ^[1-9][0-9]{0,11}$ ]] || fail "Invalid $key." ;;
-    PROTECTED_IDS|ATLAS_SUDO_USERS|ATLAS_OWNERS|FILE_SESSION_NODE) ;;
+    PROTECTED_IDS|ATLAS_SERVICE_IDS|ATLAS_LOCAL_PROXY|ATLAS_SUDO_USERS|ATLAS_OWNERS|FILE_SESSION_NODE) ;;
     SFTP_TARGETS_FILE) [[ $mode == --update && $value == ./certs/targets.json ]] || fail 'Unexpected host map.' ;;
     *) fail "Unexpected setting $key." ;;
   esac

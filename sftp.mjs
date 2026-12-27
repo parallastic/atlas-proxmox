@@ -229,9 +229,13 @@ export function createFiles({
     if (!result) record.capabilities = null;
     return isActive(session) && hostFor(session, record.node) === record ? result : null;
   }
-  function bounded(target, policy) {
+  function bounded(session, target, policy) {
     const id = target.container;
     if (!policy || (target.python ? !policy.python.has(id) : !policy.write.has(id) && !policy.readOnly.has(id)))
+      return null;
+    // A legacy helper can advertise the service LXC even to operators.
+    // Require both the Atlas and Unix owner grants on this specific target.
+    if (!authority.canTarget(session, id) || (!policy.owner && authority.serviceIds.includes(id)))
       return null;
     return {
       ...target,
@@ -664,7 +668,13 @@ export function createFiles({
     if (!targets.size) return { ids: [] };
     const guests = await pve('/cluster/resources?type=vm', session);
     const ids = guests
-      .filter((g) => ['qemu', 'lxc'].includes(g.type) && !g.template && targets.has(Number(g.vmid)))
+      .filter(
+        (g) =>
+          ['qemu', 'lxc'].includes(g.type) &&
+          !g.template &&
+          targets.has(Number(g.vmid)) &&
+          authority.canTarget(session, g.vmid),
+      )
       .map((g) => Number(g.vmid));
     const hosts = [];
     if (hostAllowed(session)) {
@@ -676,7 +686,7 @@ export function createFiles({
         if (!isRoot(session) && !record) continue;
         const ceiling = await limits(session, record);
         const mapped = (cid) =>
-          isRoot(session) ? targets.get('lxc:' + cid) : bounded(targets.get('lxc:' + cid), ceiling);
+          isRoot(session) ? targets.get('lxc:' + cid) : bounded(session, targets.get('lxc:' + cid), ceiling);
         const running = target.containers.filter((cid) => mapped(cid) && runningContainer(guests, node, cid));
         const containers = [];
         for (let i = 0; i < running.length; i += 4) {
@@ -971,6 +981,7 @@ export function createFiles({
     const id = vmid(body.vmid) ? Number(body.vmid) : body.vmid;
     let target = targets.get(id);
     check(target && (!target.node || hostAllowed(session)), 403, 'SFTP is unavailable for this machine.');
+    if (target.container || !target.node) authority.requireTarget(session, target.container || id);
     const elevated = body.elevated === true;
     if (Object.hasOwn(body, 'elevated'))
       check(
@@ -990,7 +1001,7 @@ export function createFiles({
         check(await permitted(session, '/nodes/' + target.node, 'Sys.Console'), 403);
         const ceiling = await limits(session, current);
         if (elevated) check(ceiling?.owner, 403, 'This host has not enabled administrator files.');
-        if (target.container) target = bounded(target, ceiling);
+        if (target.container) target = bounded(session, target, ceiling);
         check(
           target,
           403,
@@ -1240,7 +1251,7 @@ export function createFiles({
   // connection. Only the integer from the configured map enters a command.
   async function containerAccess(session, requestedNode, id) {
     const node = requestedNode;
-    if (!Number.isSafeInteger(id)) return null;
+    if (!Number.isSafeInteger(id) || !authority.canTarget(session, id)) return null;
     const target = targets.get('lxc:' + id);
     const record = hostFor(session, node);
     if (
@@ -1259,7 +1270,7 @@ export function createFiles({
     ]);
     if (!rights.every(Boolean) || !isActive(session) || hostFor(session, record.node) !== record) return null;
     if (isRoot(session)) return { target, record };
-    const effective = bounded(target, await limits(session, record));
+    const effective = bounded(session, target, await limits(session, record));
     return effective ? { target: effective, record } : null;
   }
 

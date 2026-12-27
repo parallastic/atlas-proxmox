@@ -48,8 +48,13 @@ export function createIdle({ sessions, check, pve, sweep }) {
     const now = Date.now();
     const limits = auth.challenge
       ? { expires: now + 2 * minute, ticketUntil: Infinity }
-      : { minutes: 60, expires: now + 60 * minute, renewAt: now + 90 * minute, ticketUntil: now + 120 * minute };
-    const session = { ...auth, key, ...limits };
+      : {
+          minutes: 60,
+          expires: now + 60 * minute,
+          renewAt: now + 90 * minute,
+          ticketUntil: now + 120 * minute,
+        };
+    const session = { ...auth, key, ...limits, hardStop: now + 1440 * minute };
     sessions.set(key, session);
     arm(session);
     return session;
@@ -59,12 +64,16 @@ export function createIdle({ sessions, check, pve, sweep }) {
     const now = Date.now();
     check(!!s?.ticket && current(s, now), 401, 'Session expired. Sign in again.');
     if (body !== undefined) {
-      check(Object.keys(body).length === 1 && choices.has(body.minutes), 400, 'Choose a supported idle timeout.');
+      check(
+        Object.keys(body).length === 1 && choices.has(body.minutes),
+        400,
+        'Choose a supported idle timeout.',
+      );
       s.minutes = body.minutes;
-      s.expires = s.minutes === 0 ? Infinity : now + s.minutes * minute;
+      s.expires = Math.min(s.hardStop, s.minutes === 0 ? Infinity : now + s.minutes * minute);
       arm(s);
     }
-    return { minutes: s.minutes, remainingMs: s.minutes === 0 ? null : s.expires - now };
+    return { minutes: s.minutes, remainingMs: s.expires - now };
   }
 
   async function renew(s, now) {

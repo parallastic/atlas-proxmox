@@ -1,5 +1,6 @@
 // Lucide icons. See LICENSE-Lucide.txt.
 const paths = {
+  Plus: '<path d="M12 5v14M5 12h14"/>',
   MoveRight: '<path d="M3 12h18m-7-7 7 7-7 7"/>',
   Trash2:
     '<path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7"/>',
@@ -37,6 +38,7 @@ const paths = {
   ArrowUp: '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>',
   ChevronRight: '<path d="m9 18 6-6-6-6"/>',
   ChevronDown: '<path d="m6 9 6 6 6-6"/>',
+  PanelRight: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/>',
   PanelLeft: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/>',
   Menu: '<path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h16"/>',
   Pin: '<path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/>',

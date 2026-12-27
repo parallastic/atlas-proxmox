@@ -62,7 +62,7 @@ atlas_send_lxc() (
   local -a cmd=(pct exec "$id" --keep-env 0 --)
   local -a files=(setup.sh setup-ui.sh setup-proxmox.sh setup-native.sh .env.example
     Dockerfile compose.yaml package.json package-lock.json LICENSE-Lucide.txt
-    authority.mjs console.mjs disk-growth.mjs file-access.mjs health.mjs host-bridge.mjs
+    audit.mjs login-limit.mjs authority.mjs console.mjs disk-growth.mjs file-access.mjs health.mjs host-bridge.mjs
     idle.mjs infrastructure.mjs lxc-read-only.mjs machine.mjs manage.mjs operations.mjs recovery.mjs
     server.mjs sftp.mjs space.mjs storage.mjs terminal.mjs transfers.mjs updates.mjs
     vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
@@ -96,7 +96,7 @@ atlas_send_lxc() (
     atlas_note 'The public cluster CA is available for TLS verification.'
   fi
   atlas_ok "Source copied. Continuing inside LXC $id."
-  "${cmd[@]}" /usr/bin/env "TERM=$terminal" "NO_COLOR=${NO_COLOR:+1}" LANG=C.UTF-8 \
+  "${cmd[@]}" /usr/bin/env "ATLAS_INSTALL_CT=$id" "TERM=$terminal" "NO_COLOR=${NO_COLOR:+1}" LANG=C.UTF-8 \
     /bin/bash "$work/$script" "$arg"
 )
 
