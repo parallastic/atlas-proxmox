@@ -323,7 +323,13 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .pv-stage {
-    animation: atlas-page-a 155ms var(--enter-ease);
+    animation: pv-stage 185ms var(--enter-ease);
+  }
+  @keyframes pv-stage {
+    from {
+      opacity: 0.58;
+      translate: 0 4px;
+    }
   }
   .pv-RefreshCw svg {
     animation: pv-spin 1.5s linear infinite;

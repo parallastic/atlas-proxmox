@@ -1,4 +1,4 @@
-import { reveal, captureSize } from './motion.js';
+import { reveal, captureSize, pageMotion, settlePage } from './motion.js';
 import { trackActivity } from './activity.js';
 import { createReleaseNotice } from './release.js';
 import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo } from './access.js';
@@ -79,7 +79,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const atlasVersion = '4.8.1';
+const atlasVersion = '4.8.2';
 const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${canReport()
   ? btn('atlasRelease', 'v' + atlasVersion, 'atlas-version', 'aria-label="Atlas ' + atlasVersion + ' · Check for updates" title="Atlas updates"')
   : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
@@ -1244,6 +1244,7 @@ function render(keepReport = false) {
     fileDepth = tools.fileDepth();
     syncArrows();
   }
+  pageMotion($('.workspace'), page, currentNode);
   // Release a previous report (including its in-flight service queue) when hidden.
   if (page === 'consoles' || page === 'files') {
     $('#main').replaceChildren();
@@ -1253,7 +1254,7 @@ function render(keepReport = false) {
   // History, pins and preferences must not re-scan a node behind a dialog.
   if (
     keepReport &&
-    $('#main').dataset.node === currentNode &&
+    $('#main').dataset.view === JSON.stringify([page, currentNode]) &&
     ((reports.includes(page) && $('#report-' + page)) ||
       (page === 'services' && $('#services')) ||
       (page === 'storage' && $('#diskMap')) ||
@@ -1264,10 +1265,7 @@ function render(keepReport = false) {
   const main = $('#main'),
     view = JSON.stringify([page, currentNode]);
   const changedView=main.dataset.view !== view;
-  if (changedView) {
-    main.dataset.view = view;
-    main.dataset.arrive = main.dataset.arrive === 'a' ? 'b' : 'a';
-  }
+  if (changedView) main.dataset.view = view;
   main.dataset.node = currentNode;
   const f = document.activeElement,
     search = ['filter', 'taskSearch'].includes(f?.id) ? '#' + f.id : null,
@@ -1287,20 +1285,28 @@ function render(keepReport = false) {
   if (changedView && showFleetIps() && n?.status==='online') fetchFleetIps();
   if (reports.includes(page) && pageAllowed(page)) {
     if (logScope?.node !== currentNode) logScope = null;
-    showReport($('#report-' + page), page, helpers, logScope, (g) => {
+    const report = $('#report-' + page);
+    settlePage(report, showReport(report, page, helpers, logScope, (g) => {
       logScope = g ? target(g) : null;
-    });
+    }));
   }
   if (page === 'storage') {
     uploads.render($('#uploads'));
-    showStorage($('#diskMap'), helpers);
+    const map = $('#diskMap');
+    settlePage(map, showStorage(map, helpers));
   }
   if (page === 'services') {
     showServices($('#services'), helpers, serviceFocus?.id, serviceFocus?.ports);
     serviceFocus = null;
   }
-  if (opsPages.includes(page)) showOperations($('#operations'), page, helpers);
-  if (page === 'users') mainTools.users($('#users'));
+  if (opsPages.includes(page)) {
+    const operations = $('#operations');
+    settlePage(operations, showOperations(operations, page, helpers));
+  }
+  if (page === 'users') {
+    const users = $('#users');
+    settlePage(users, mainTools.users(users));
+  }
   if (search && $(search)) {
     $(search).focus({ preventScroll: true });
     $(search).setSelectionRange(pos, pos);

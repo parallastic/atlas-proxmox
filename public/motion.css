@@ -6,29 +6,12 @@
     --quick-ease: cubic-bezier(0.3, 0, 0.25, 1);
   }
 
-  /* Alternate names on page/node changes without forcing a layout read.
-     Rendering new metrics inside the same main element won't replay this. */
-  #main[data-arrive='a']:not([hidden]) {
-    animation: atlas-page-a 155ms var(--enter-ease);
+  .loginbox {
+    animation: atlas-reveal 155ms var(--enter-ease);
   }
-  #main[data-arrive='b']:not([hidden]),
-  .loginbox,
-  .workspace:not(.file-split) > :is(#files, .file-root):not([hidden]),
-  #desk:not(.wall-mode) > .title,
-  .ac-empty:not([hidden]) {
-    animation: atlas-page-b 155ms var(--enter-ease);
-  }
-  @keyframes atlas-page-a {
-    from {
-      opacity: 0.7;
-      translate: 0 4px;
-    }
-  }
-  @keyframes atlas-page-b {
-    from {
-      opacity: 0.7;
-      translate: 0 4px;
-    }
+  /* Skip the loading flash when a report is already cached. */
+  #main > .hr > .hr-placeholder {
+    animation: atlas-fade 135ms 120ms both;
   }
 
   /* A pane enters only when revealed. Its content may refresh in place. */

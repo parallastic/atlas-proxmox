@@ -1,6 +1,6 @@
 {
   "name": "atlas",
-  "version": "4.8.1",
+  "version": "4.8.2",
   "license": "MIT",
   "private": true,
   "dependencies": {
