@@ -105,7 +105,7 @@ export function createWorkspace({
     button('add', '<span aria-hidden="true">+</span> Add console', 'Add console', 'primary ac-add');
   const tileButton = (t, action) => t.el.querySelector('[data-desk="' + action + '"]');
   const slots = () => tiles.size + [...tiles.values()].filter((t) => t.panel).length;
-  const full = () => toast('All 12 slots are in use. Close a console or a side panel to free a slot.');
+  const full = () => toast('All 12 slots are full. Close a console or panel to make room.');
 
   function mount(el) {
     destroy();
@@ -324,7 +324,7 @@ export function createWorkspace({
           .find((b) => b.dataset.acId === selected)
           ?.focus();
     }
-    picker.querySelector('.ac-note').textContent = 'Access follows your Proxmox console permissions.';
+    picker.querySelector('.ac-note').textContent = 'Your Proxmox permissions determine which consoles you can open.';
   }
 
   function refresh() {
@@ -344,7 +344,7 @@ export function createWorkspace({
             state(
               t,
               'Offline',
-              'Console unavailable. Finish your file work or download a copy of your draft before closing.',
+              'Console unavailable. Save your edits or download your draft before closing.',
             );
             tileButton(t, 'retry').disabled = true;
           }
@@ -355,7 +355,7 @@ export function createWorkspace({
       } else if (t.parked) {
         t.parked = false;
         t.g = next;
-        state(t, 'Offline', 'The machine is available again. Reconnect when ready.');
+        state(t, 'Offline', 'The machine is back online. You can reconnect now.');
       } else if (name(t.g) !== name(next)) {
         t.g = next;
         identify(t);
@@ -436,8 +436,8 @@ export function createWorkspace({
     empty.hidden = !!docked || count !== 0;
     empty.querySelector('h2').textContent = enabled() ? 'Open your first console' : 'Consoles are disabled';
     empty.querySelector('p').textContent = !enabled()
-      ? 'The Atlas administrator can enable console access on this installation.'
-      : 'Open up to 12 consoles. Move your pointer to select a pane or drop files on it to transfer them.';
+      ? 'Ask your Atlas administrator to enable consoles.'
+      : 'Open up to 12 consoles. Hover to type, drag a title bar to swap panes, or drop files to upload.';
     desk.querySelector('.ac-count').textContent = used + ' of ' + limit + ' slots';
     desk.querySelector('[data-desk="grid"]').hidden = !focus;
     desk.querySelectorAll('[data-desk="add"]').forEach((b) => {
@@ -732,7 +732,7 @@ export function createWorkspace({
       return toast(
         g && locked(g)
           ? 'This machine is protected.'
-          : 'Console unavailable. Choose a running container or VM.',
+          : 'Console unavailable. Choose an online host, running container or VM.',
       );
     const base = String(g.vmid);
     const main = primaryFor(base);
@@ -893,7 +893,7 @@ export function createWorkspace({
             if (connected || t.version !== attempt || !t.el.isConnected) return;
             t.message.insertAdjacentHTML(
               'beforeend',
-              '<small>Connect to the host, then retry the independent root shell.</small>' +
+              '<small>Connect to the host, then try opening the root shell again.</small>' +
                 button('connect-node', 'Connect to ' + esc(node), 'Connect to host ' + node, 'primary'),
             );
           });
@@ -940,7 +940,7 @@ export function createWorkspace({
       client.addEventListener('disconnect', () => fail('Console connection closed.'));
       client.addEventListener('securityfailure', () => fail('Proxmox rejected the console ticket.'));
       client.addEventListener('credentialsrequired', () =>
-        fail('The console could not authenticate with this ticket.'),
+        fail('The console rejected this login. Reconnect to try again.'),
       );
     } catch (error) {
       fail(error.message || 'Could not open this console.');

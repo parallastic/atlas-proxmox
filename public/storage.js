@@ -97,7 +97,7 @@ export async function showStorage(el, helpers) {
             ? `<small>${fmt(p.size)} reserved</small>`
             : `<div class="st-row st-fine"><span>${usage}</span><span>${fmt(p.available)} available</span></div>`
       }
-      ${shared ? `<small class="st-shared">${esc(p.stores.join(' and '))} share this space. The available capacity counts once.</small>` : ''}
+      ${shared ? `<small class="st-shared">${esc(p.stores.join(' and '))} share this space, so it counts only once.</small>` : ''}
     </div>`;
   }
   const displayTotal = (n) => (n.partial ? '≥ ' : '') + fmt(n.amount);
@@ -180,11 +180,11 @@ export async function showStorage(el, helpers) {
     });
     const all = byMachine(volumes, machineMap);
     if (!drives.some((d) => d.path === state.drive)) state.drive = null;
-    output.innerHTML = `${partial ? '<div class="st-note">Some storage information is unavailable. Measured totals may be incomplete.</div>' : ''}
+    output.innerHTML = `${partial ? '<div class="st-note">Some storage data is missing. Totals may be incomplete.</div>' : ''}
       ${
         drives.length
           ? `<div class="st-drives">${drives.map((d, k) => drive(d, perDrive[k], k)).join('')}</div>
-        <small>Measured usage excludes swap and unmeasured space. Available space belongs to individual pools and filesystems.</small>`
+        <small>Usage excludes swap and any space Atlas couldn’t measure. Each pool and filesystem has its own free space.</small>`
           : '<small>No physical drives could be mapped on this node.</small>'
       }
       <details class="card st-alloc" id="st-allocation" ${state.open ? 'open' : ''}>
@@ -200,7 +200,7 @@ export async function showStorage(el, helpers) {
           <th><button type="button" data-order="size">Allocated${i('ArrowDown', 14)}</button></th>
           ${helpers.examineSpace ? '<th>Inside LXC</th>' : ''}
           </tr></thead><tbody></tbody></table></div>
-        <small class="st-help">Root usage comes from running containers. Mapped blocks can include deleted data and overlap snapshots or clones. Allocated is the configured disk size. A dash means unknown, ≥ means some measurements are missing.</small>
+        <small class="st-help">Root filesystem shows actual usage for running containers. Mapped space may include deleted data and blocks shared by snapshots or clones. Allocated is the configured disk size. A dash means unknown. ≥ marks a partial total.</small>
       </details>`;
 
     const details = output.querySelector('.st-alloc');

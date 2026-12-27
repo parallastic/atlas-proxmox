@@ -61,9 +61,9 @@ atlas_send_lxc() (
   local id=$1 work token terminal=linux script=setup.sh arg=--native f
   local -a cmd=(pct exec "$id" --keep-env 0 --)
   local -a files=(setup.sh setup-ui.sh setup-proxmox.sh setup-native.sh .env.example
-    Dockerfile compose.yaml package.json package-lock.json LICENSE-Lucide.txt
+    Dockerfile compose.yaml package.json package-lock.json LICENSE LICENSE-Lucide.txt
     audit.mjs login-limit.mjs authority.mjs console.mjs disk-growth.mjs file-access.mjs health.mjs host-bridge.mjs
-    idle.mjs infrastructure.mjs lxc-read-only.mjs machine.mjs manage.mjs operations.mjs recovery.mjs
+    idle.mjs infrastructure.mjs lxc-read-only.mjs machine.mjs manage.mjs operations.mjs recovery.mjs release.mjs
     server.mjs sftp.mjs space.mjs storage.mjs terminal.mjs transfers.mjs updates.mjs
     vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
   for f in "${files[@]}"; do

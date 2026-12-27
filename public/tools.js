@@ -211,7 +211,7 @@ function createTools(helpers) {
     return `<details class="card ex-help" ${message ? 'open' : ''}>
       <summary>${i('Info', 16)}${message ? esc(message) : 'Missing a connection?'}</summary>
       <p>${host}</p>
-      <p>For a VM, enable the QEMU guest agent in Proxmox and start its service inside the VM. Direct browsing also needs PowerShell on Windows or Python 3 on Linux. Some machines are protected or read only.</p>
+      <p>Enable the QEMU guest agent in Proxmox, then start it inside the VM. File browsing also requires PowerShell on Windows or Python 3 on Linux. Some machines are protected or read only.</p>
       ${button('refreshAccess', i('RefreshCw', 15) + 'Check connections')}</details>`;
   }
   async function landing() {
@@ -258,7 +258,7 @@ function createTools(helpers) {
       })
       .sort((a, b) => a.score - b.score || a.g.vmid - b.g.vmid);
     const markup = options.length
-      ? `<section class="card ex-landing"><div class="ex-head"><h2>Choose a connection</h2><small>Open a machine to browse its files. You can also drop files onto a console.</small></div>
+      ? `<section class="card ex-landing"><div class="ex-head"><h2>Choose a connection</h2><small>Select a machine to browse files, or drop files onto its console to upload.</small></div>
       <div class="ex-machines">${options.map(({ g, score, label }) => button('machine', i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 19) + '<span>' + esc(g.name || kind(g)) + '<small>' + (g.type === 'node' ? 'Proxmox VE' : kind(g) + ' ' + esc(g.vmid) + ' · ' + esc(g.node)) + '</small></span><small>' + label + '</small>', 'ex-machine', `data-id="${esc(g.vmid)}" ${score === 2 ? 'disabled' : ''}`)).join('')}</div></section>`
       : empty('No running machines are visible.');
     if (body._landing !== markup) {
@@ -840,14 +840,14 @@ function createTools(helpers) {
         $('[data-part=fileError]').textContent = err.message;
         $('[data-part=fileBody]').innerHTML =
           `<section class="card filelogin"><h2>Couldn’t open ${esc(guestName())}</h2>
-          <p>Retry the connection. If your host session has ended, sign out of Atlas and sign back in.${fallback ? ' You can also use an account inside this container.' : ''}</p>
+          <p>Try reconnecting. If your host session ended, sign out of Atlas and sign in again.${fallback ? ' You can also use an account inside this container.' : ''}</p>
           ${button(method, 'Retry', 'primary')} ${fallback ? button('sftp', loginLabel(current)) : ''}</section>`;
       }
       return;
     }
     if (agent()) {
       $('[data-part=fileBody]').innerHTML =
-        `<section class="card filelogin fileagent"><h2>VM file by path</h2><p>Open an existing file with the running QEMU agent, up to 40 KiB. ${'To add files, use a connected file browser or Data disc.'}</p>
+        `<section class="card filelogin fileagent"><h2>VM file by path</h2><p>The QEMU guest agent can open an existing file up to 40 KiB. ${'To add files, use a connected file browser or Data disc.'}</p>
         <form ${part('browse')}><input name="path" aria-label="Full path inside the VM" placeholder="Full path inside the VM" required><button class="primary">Open file</button></form>
         <div class="fileagent-upload">${button('upload', i('ArrowUpFromLine', 16) + 'Choose file')}<input type="file" hidden ${part('fileIn')} aria-label="Choose a replacement file"><small>Or drop a file to replace an existing VM file</small></div></section>`;
     } else {
@@ -1978,7 +1978,7 @@ function createTools(helpers) {
         </div>
         <div class="ed-info"><span role="status" class="ed-state">Read only</span>
           <span>${esc(guestName())} · ${via}</span>
-          ${page ? '<span>Large file · Search applies to this section. Download saves the entire file.</span>' : ''}
+          ${page ? '<span>Search covers this section only. Download saves the whole file.</span>' : ''}
           ${largeVM ? '<span>Existing VM files can be edited up to 32 KiB.</span>' : ''}
         </div>
         ${page ? pageControls(page) : ''}

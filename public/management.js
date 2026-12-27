@@ -109,7 +109,7 @@ export function createManagement({
         ${pickMenu('state', 'All states', states)}${pickMenu('realm', 'All realms', realms)}${groups.length ? pickMenu('group', 'All groups', groups) : ''}
         ${command('reset', 'Clear filters', 'textbtn')}</div>
       <div class="mg-summary" role="status"></div>
-      ${!enabled('userAdminEnabled') && isOwner({ user, config }) ? '<p class="mg-account-note">To add users or manage passwords, enable ENABLE_USER_ADMIN in the Atlas installation.</p>' : ''}
+      ${!enabled('userAdminEnabled') && isOwner({ user, config }) ? '<p class="mg-account-note">Set ENABLE_USER_ADMIN=1 in Atlas to add users or change passwords.</p>' : ''}
       <div class="mg-people"></div>`;
     const [query, status, domain, group] = list.querySelectorAll('[data-filter]');
     for (const field of list.querySelectorAll('[data-filter]')) {
@@ -198,7 +198,7 @@ export function createManagement({
     modal(
       title,
       `<form class="mg-edit mg-account" method="dialog" autocomplete="off">
-        
+
         <fieldset>
           ${
             reset
@@ -210,7 +210,7 @@ export function createManagement({
               <label>Username<input name="login" required maxlength="60" placeholder="Name without @realm" autocapitalize="none" spellcheck="false"></label>
               <small data-id></small>
               <div data-pam hidden>
-                <p>Register an existing Linux login with Proxmox. The login and password must already work on each node where this person signs in. Atlas leaves host accounts and passwords unchanged.</p>
+                <p>Register an existing Linux account in Proxmox. Its username and password must already work on each node the user signs in to. Atlas won’t change Linux accounts or passwords.</p>
                 <label class="mg-check"><input type="checkbox" name="pamExists">The Linux account already exists</label>
               </div>`
           }
@@ -391,7 +391,7 @@ export function createManagement({
         ${data.partial ? '<p>Showing up to 500 entries per section.</p>' : ''}
         ${data.rolesUnavailable ? '<p>Role assignments are unavailable. Effective privileges are shown below.</p>' : ''}
         ${u.userid === 'root@pam' ? '<p>The built-in root account has full access regardless of explicit role assignments.</p>' : ''}
-        ${state(u) !== 'Enabled' ? '<p>Assigned privileges do not indicate that this account can sign in.</p>' : ''}
+        ${state(u) !== 'Enabled' ? '<p>Permissions alone don’t guarantee this account can sign in.</p>' : ''}
         <label class="filter">${i('Search', 15)}<input type="search" placeholder="Search paths and privileges" aria-label="Search permissions"></label>
         <section data-roles></section><section data-effective></section>`;
       const input = result.querySelector('input');
@@ -434,7 +434,7 @@ export function createManagement({
     modal(
       'Switch account?',
       `<p>Sign out of ${esc(user())} and return to the Proxmox sign-in screen. Active consoles and file sessions will close. Unsaved edits will be lost and unfinished uploads may be interrupted.</p>
-      
+
       <div class="power">${command('cancel', 'Cancel')}${command('signout', 'Sign out and switch', 'primary')}</div><p role="alert"></p>`,
     );
     const form = overlay.querySelector('.modalbody');

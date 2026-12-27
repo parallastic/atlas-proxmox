@@ -31,7 +31,7 @@ export async function showServices(el, helpers, focusId = null) {
     : '';
   if (!canUseSudo(helpers)) {
     el.innerHTML =
-      '<div class="empty">Container services require host access with permission to run container queries.</div>';
+      '<div class="empty">You need host access and permission to list services inside containers.</div>';
     return;
   }
   const list = guests()
@@ -78,7 +78,7 @@ export async function showServices(el, helpers, focusId = null) {
       <div class="controls"><button type="button" class="textbtn" data-sv="issues"></button>
       <button type="button" class="thin" data-sv="copy">${i('Copy', 15)}Copy filtered</button></div>
     </div>
-    <div class="sv-note">${i('Info', 15)}<span>Running systemd services only. Expand a container for unit names or open its error log to investigate failures.</span></div>
+    <div class="sv-note">${i('Info', 15)}<span>Expand a container to see its running systemd services. Check the error log for failures.</span></div>
     <div class="sv-line sv-columns"><span>Start order</span><span>Container</span><span>Start delay</span><span>Stop timeout</span><span>System services</span>
     <button type="button" class="textbtn" data-sv="all">Expand all</button></div>
     <div class="sv-list"></div>
@@ -130,7 +130,7 @@ export async function showServices(el, helpers, focusId = null) {
       : status === 'stopped'
         ? 'Start this container to see its running services.'
         : status === 'unsupported'
-          ? 'No systemd listing returned. Check host access and whether systemd is running inside the container.'
+          ? 'Couldn’t list services. Check host access and make sure systemd is running in the container.'
           : status !== 'ok'
             ? 'Service details are unavailable. Refresh to try again.'
             : !row.matches.length

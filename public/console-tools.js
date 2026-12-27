@@ -235,7 +235,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
     if (!active() || !data.length) return;
     const bytes = inputBytes(data, binary);
     if (ws.bufferedAmount + bytes.length > 256 * 1024)
-      return fail('Input is backing up. Reconnect before typing again.');
+      return fail('The terminal can’t keep up with your input. Reconnect before typing again.');
     // Send keys immediately. Pipeline large pastes in 16 KiB writes so the
     // gateway can start forwarding the first part while receiving the rest.
     if (bytes.length <= inputLimit) return ws.send(bytes);
@@ -301,7 +301,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   const retryHint =
     type === 'lxc' && !t.hostPty
       ? t.shell
-        ? 'Proxmox may have no free login terminals. Close an unused console for this container and reconnect.'
+        ? 'This container may be out of free terminals. Close an unused console for it, then reconnect.'
         : 'Reconnect or switch to the graphical console.'
       : 'Reconnect to open a new shell.';
   ws.onerror = () => fail('Terminal unavailable. ' + retryHint);
@@ -353,7 +353,7 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
         native
           ? `<div class="setting">Text size<div class="ac-font"><button class="thin" data-delta="-1" aria-label="Smaller text">−</button>
         <output>${prefs.fontSize} px</output><button class="thin" data-delta="1" aria-label="Larger text">+</button></div></div>
-        <p>Drag to select text, then use Ctrl+C to copy. With no selection, Ctrl+C still interrupts the terminal. Use Ctrl+V to paste and Ctrl+Shift+F to search.</p>`
+        <p>Ctrl+C copies selected text or interrupts the running command. Ctrl+V pastes. Ctrl+Shift+F searches the terminal.</p>`
           : `<div class="setting">Stream quality<select aria-label="Stream quality">${Object.entries(profiles)
               .map(
                 ([value, [label]]) =>
@@ -361,10 +361,10 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
               )
               .join('')}</select></div>
       <div class="setting">View at original size<input type="checkbox" data-pixels aria-label="View at original size" ${t.actual ? 'checked' : ''}></div>
-      <p>Adaptive uses your connection speed when available. Original size lets you scroll a larger desktop.</p>
+      <p>Adaptive adjusts to your connection when possible. At original size, scroll to see the rest of a large desktop.</p>
       <p>Ctrl+C copies inside the remote desktop. Use Ctrl+V to paste from this device, or Shift+Insert to paste the remote clipboard where supported. If sharing fails, choose Paste and type a short line directly.</p>`
       }
-      ${t.hostPty ? '<p>Independent root shell via the host. Reconnecting opens a new session.</p>' : t.shell && t.g.type === 'lxc' ? '<p>Proxmox login terminal. Availability depends on the container’s console mode and free TTYs.</p>' : ''}
+      ${t.hostPty ? '<p>Independent root shell via the host. Reconnecting opens a new session.</p>' : t.shell && t.g.type === 'lxc' ? '<p>Proxmox login. The container’s console mode and number of free terminals limit how many logins you can open.</p>' : ''}
       <div class="ac-commands">${t.g.type === 'lxc' && !t.shell ? `<button class="thin" data-switch>Use ${native ? 'graphical console' : 'text terminal'}</button>` : ''}
         <button class="thin" data-reconnect>Reconnect</button>${native ? '' : '<button class="thin" data-cad>Ctrl+Alt+Del</button>'}</div>`,
     );

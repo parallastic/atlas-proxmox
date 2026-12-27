@@ -191,7 +191,7 @@ function startupView(root, h, data, reload, active) {
     <div class="controls">${find(h, 'Machine or ID')}${select('reportFilter', 'All machines', { auto: 'Start at boot', manual: 'Manual start', changed: 'Pending changes', ha: 'High availability', unknown: 'Unavailable' }, 'all')}${refresh(h)}</div></div>
     <div class="hr-counts"></div>
     ${stale ? note(h, '<span class="hr-amber">Skipped ' + stale + ' stale or unavailable draft' + (stale === 1 ? '' : 's') + '. Check the current settings before editing.</span>') : ''}
-    ${note(h, 'Lower numbers start first. Ties follow ascending machine ID. Unnumbered machines start last. Shutdown reverses this order. HA follows its own policy.' + (editable ? ' Drag a grip to a priority group or use the arrows. Delay is the wait after that machine starts.' : ''))}
+    ${note(h, 'Lower numbers start first. For ties, the lowest machine ID goes first. Blank priorities start last. Shutdown runs in reverse. High availability has its own rules.' + (editable ? ' Drag a machine by its handle or use the arrows. Delay sets how long to wait after it starts.' : ''))}
     <div class="hr-list hr-boot"></div></section>
     <div class="hr-apply card" hidden><span role="status"></span><div class="controls">${action('discard', 'Reset')}<button type="button" class="primary" data-hr="review">Review changes</button></div></div>`;
   const el = (s) => root.querySelector(s),
@@ -497,7 +497,7 @@ function startupView(root, h, data, reload, active) {
       return draw();
     }
     if (act === 'edit' || b.dataset.detail) {
-      if (pending().length) return h.toast('Save or reset the startup plan before opening machine settings.');
+      if (pending().length) return h.toast('Save or reset startup changes before opening machine settings.');
       return h.openMachine(b.dataset.id || b.dataset.detail, act === 'edit' ? 'edit' : 'details');
     }
     const r = identify(e);
@@ -704,9 +704,9 @@ function machinesView(root, h, data, reload, initial) {
     root.querySelector('.hr-explain').innerHTML = note(
       h,
       access
-        ? 'Settings only. VM file browsing needs a running QEMU agent and guest tools. Clipboard sync needs a compatible guest agent.'
+        ? 'These are VM settings. File browsing requires a running QEMU agent and guest tools. Clipboard sync requires a compatible guest agent.'
         : (data.partial ? 'Some stores could not be checked. ' : '') +
-            'Latest matching machine ID on visible stores only. Restore has not been tested.',
+            'Shows the latest backup for each machine ID on storage you can access. Restores haven’t been tested.',
     );
     if (!access && views.chooser.value !== 'table') return views.paint(rows);
     list.className = 'hr-list ' + (access ? 'hr-access' : 'hr-backup');
@@ -911,7 +911,7 @@ function errorsView(root, h, data, scope, reload, docked = false) {
   if (!scope && !data.journal) notices.push('Host journal unavailable.');
   if (scope?.type === 'lxc' && !data.container)
     notices.push(
-      'Container journal unavailable. Check that the container is running, host access is active and systemd is installed.',
+      'Can’t read the container journal. Check your host connection and make sure the container is running with systemd.',
     );
   for (const item of (!scope && data.journal) || []) events.push({ ...item, group: 'host' });
   for (const item of (scope?.type === 'lxc' && data.container) || []) events.push({ ...item, group: 'lxc' });
@@ -953,7 +953,7 @@ function errorsView(root, h, data, scope, reload, docked = false) {
  <div class="hr-toolbar">${find(h, docked ? 'Search logs' : 'Search errors or services')}${select(prefix + 'Severity', 'All levels', { error: 'Errors only', warning: 'Warnings only' }, 'all')}${select(prefix + 'Source', 'All sources', sources, 'all')}${select(prefix + 'Age', 'All loaded', { 3600: 'Last hour', 86400: 'Last 24 hours', 604800: 'Last 7 days' }, 'all')}${action('copyAll', i('Copy', 15) + 'Copy filtered')}</div>
  <div class="hr-log-notices"></div>
  <div class="hr-summary" role="status"></div><div class="hr-events"></div>
- ${note(h, scope ? (scope.type === 'lxc' ? 'Up to 120 journal entries and 100 failed or warning tasks. Matching entries are grouped.' : 'Proxmox task history only. VM operating system logs are not connected.') : 'Up to 200 host journal warnings and errors, 100 failed or warning tasks and 100 Atlas request failures since restart. Select an LXC for its own journal.')}
+ ${note(h, scope ? (scope.type === 'lxc' ? 'Up to 120 journal entries and 100 tasks with warnings or errors. Repeated entries are grouped.' : 'Only Proxmox tasks appear here. Check logs inside the VM for operating system errors.') : 'Up to 200 host warnings and errors, 100 tasks with issues and 100 failed Atlas requests since restart. Select a container to see its journal.')}
  </section>`;
   const $ = (s) => root.querySelector(s),
     source = $('#' + prefix + 'Source'),
@@ -1020,7 +1020,7 @@ function errorsView(root, h, data, scope, reload, docked = false) {
         )
         .join('') ||
       empty(
-        notices.length ? 'No matching events from available sources.' : 'No matching events in this sample.',
+        notices.length ? 'No matching events in the available logs.' : 'No matching events in this sample.',
       );
   }
   query.oninput = severityFilter.onchange = source.onchange = ageFilter.onchange = () => draw();
@@ -1083,7 +1083,7 @@ export async function showReport(el, page, h, scope, setScope, filters) {
   el.onclick = null;
   // A scoped operator never requests the global node or Atlas logs.
   if (page === 'errors' && !canReadErrors(h, guest)) {
-    el.innerHTML = `<section class="card hr-section"><div class="panelhead"><h2>Container errors</h2>${scopePicker(h, null, 'logScope', 'Choose a container', false)}</div>${note(h, 'Choose a running container to inspect its journal and recent tasks.')}</section>`;
+    el.innerHTML = `<section class="card hr-section"><div class="panelhead"><h2>Container errors</h2>${scopePicker(h, null, 'logScope', 'Choose a container', false)}</div>${note(h, 'Choose a running container to see its journal and recent tasks.')}</section>`;
     el.querySelector('#logScope').onchange = (e) => reload(lookup(h, e.target.value) || null);
     return;
   }
@@ -1178,7 +1178,7 @@ export function showSpace(g, h) {
             ? note(
                 h,
                 pending.length
-                  ? 'Scan limit reached. Select an unmeasured folder to check it separately.'
+                  ? 'Scan limit reached. Select a folder with no size to scan it separately.'
                   : 'Scan limit reached. Some items may be missing.',
               )
             : data.partial
@@ -1209,7 +1209,7 @@ export function showSpace(g, h) {
         html +
         note(
           h,
-          'Select a folder to inspect it or a file to copy its path. Separate mounts are excluded. Refresh checks the current folder again.',
+          'Open a folder to see what’s inside. Select a file to copy its path. Refresh rescans this folder and skips other mounts.',
         );
       if (display === results.last) return;
       results.innerHTML = results.last = display;
@@ -1265,7 +1265,7 @@ export function clearUpdates() {
 function verification(r) {
   const list = [];
   if (!r.metadata || r.metadataState === 'missing')
-    list.push('No reliable APT index timestamp. Check the package lists and machine clock.');
+    list.push('Can’t tell when APT last updated its lists. Check the package lists and the machine’s clock.');
   else if (r.metadataState === 'stale' || now() - r.metadata > 172800)
     list.push(
       'The APT index is ' +
@@ -1273,7 +1273,7 @@ function verification(r) {
         ' hours old. Refresh package lists on this machine.',
     );
   if (now() - r.checked > 86400)
-    list.push('This check is more than 24 hours old. Choose Check now for a new reading.');
+    list.push('Last checked over 24 hours ago. Select “Check now” to refresh.');
   if (r.issues?.length) list.push(...r.issues);
   if (!list.length && !r.verified)
     list.push('APT could not verify the local package versions. Check the machine’s package database.');
@@ -1423,7 +1423,7 @@ function updatePage(root, h, active) {
       <div class="hr-toolbar hr-pkg-filters">${find(h, 'Package, version or source')}<span class="hr-pkg-options"></span>${picker('updateSort', 'Sort packages', { default: 'Recommended', name: 'Name A–Z', reverse: 'Name Z–A' })}${action('copyPkgs', i('Copy', 14) + 'Copy filtered')}</div>
       <div class="hr-scroll"><div class="hr-versions" tabindex="0" aria-label="Package list"></div><input type="range" class="hr-jump" min="0" max="10000" value="0" aria-label="Scroll through packages" hidden></div>
       <details class="hr-commands"><summary>${i('SquareTerminal', 15)}Commands for <span></span></summary>
-       <p>Copy and run on the selected machine. Atlas never runs these commands for you. Updating the package lists uses the network and needs root privileges. Check again after it finishes.</p>
+       <p>Atlas only copies these commands. Run them on the selected machine. Refreshing package lists requires root access and a network connection. Then select “Check now”.</p>
        ${[
          ['Refresh package lists', 'apt-get update'],
          ['Preview upgrades and removals', 'apt-get -s dist-upgrade'],
@@ -1531,8 +1531,8 @@ function updatePage(root, h, active) {
         : note(
             h,
             selected === pending
-              ? 'Inspecting installed versions and package lists…'
-              : 'Choose Check now to compare installed versions with the local APT lists. Choose Check all to scan one machine at a time.',
+              ? 'Comparing installed versions with APT lists…'
+              : 'Use “Check now” to compare installed versions with this machine’s APT lists. “Check all” scans one machine at a time.',
           );
       return;
     }
@@ -1638,8 +1638,8 @@ function updatePage(root, h, active) {
       '. ';
     if (mode === 'history')
       caption +=
-        'Current dpkg log in machine time. Entries record actions, not completion.' +
-        (report.historyTruncated ? ' Showing the newest recorded entries only.' : '');
+        'Times use the machine’s clock. A dpkg log entry alone doesn’t confirm success.' +
+        (report.historyTruncated ? ' Only the latest entries are shown.' : '');
     if (mode === 'installed' && report.installedCount > all.length)
       caption += 'Missing ' + (report.installedCount - all.length) + ' unreadable entries.';
     if (mode === 'available' && report.packageCount > all.length)
@@ -1647,8 +1647,8 @@ function updatePage(root, h, active) {
     if (mode === 'sources')
       caption +=
         report.metadataBasis !== 'index'
-          ? 'This host helper does not report source details. Inspect the local APT policy.'
-          : 'APT trust for each candidate. A trusted source does not guarantee current package lists.';
+          ? 'Source details are unavailable from this host. Run apt-cache policy on the machine to check them.'
+          : 'Source trust comes from APT. Even trusted package lists can be out of date.';
     const emptyText = all.length
       ? 'No matches. Clear the search or change the filter.'
       : mode === 'history'
@@ -1656,9 +1656,9 @@ function updatePage(root, h, active) {
           ? 'No recent installations or upgrades.'
           : 'The dpkg log is unavailable.'
         : mode === 'installed'
-          ? 'No installed inventory was returned.'
+          ? 'Couldn’t read the list of installed packages.'
           : reportIssue(report)
-            ? 'No candidates returned. Verify the package lists before relying on this result.'
+            ? 'No newer versions appeared in the local lists. Check that the lists are up to date.'
             : 'No newer versions in the local lists.';
     list.innerHTML =
       `<div class="hr-result-count">${esc(caption)}</div><div class="hr-row hr-columns">${labels.map((label) => '<span>' + label + '</span>').join('')}</div>` +

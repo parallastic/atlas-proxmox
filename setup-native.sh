@@ -184,7 +184,7 @@ if [[ $mode != --update ]]; then
   ' "$bind" "$port" || fail 'The selected port is in use or the address is unavailable.'
 fi
 status 'Installing pinned Atlas dependencies…'
-for file in *.mjs package.json package-lock.json LICENSE-Lucide.txt public/*.{js,css,html,svg}; do
+for file in *.mjs package.json package-lock.json LICENSE LICENSE-Lucide.txt public/*.{js,css,html,svg}; do
   regular "$file" || fail "Invalid runtime file $file."
   install -m 0644 -- "$file" "$release/$file"
 done

@@ -45,6 +45,7 @@ services:
       PROTECTED_IDS: "${PROTECTED_IDS:-}"
     volumes:
       - ./certs:/opt/atlas/certs:ro
+      - /var/cache/atlas-release:/var/cache/atlas-release:ro
       - atlas-spool:/var/lib/atlas
 volumes:
   atlas-spool:

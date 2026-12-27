@@ -2,6 +2,7 @@
 !/*.mjs
 !package.json
 !package-lock.json
+!LICENSE
 !LICENSE-Lucide.txt
 !public/
 public/**

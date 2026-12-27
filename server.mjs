@@ -6,6 +6,7 @@ import { isRoot, isOwner, canUseHost, createAuthority } from './authority.mjs';
 import { createDiskGrowth } from './disk-growth.mjs';
 import { createOperations } from './operations.mjs';
 import { createRecovery } from './recovery.mjs';
+import { readAtlasRelease } from './release.mjs';
 import { createHealth } from './health.mjs';
 import { createMachineSettings, readStartup } from './machine.mjs';
 import { createStorage } from './storage.mjs';
@@ -63,6 +64,7 @@ const assets = new Map([
     'operations.js',
     'disk-growth.js',
     'recovery.js',
+    'release.js',
     'file-permissions.js',
     'panels.js',
     'machine.js',
@@ -531,6 +533,13 @@ export function createAtlas(env = process.env) {
 
     check(isActive(session), 401, 'Sign in to continue.');
     try {
+      if (route === 'GET /api/atlas-release') {
+        check(isOwner(session), 403, 'Atlas owner access is required.');
+        check(!req.headers['transfer-encoding'] && Number(req.headers['content-length'] || 0) === 0);
+        const result = await readAtlasRelease(env.ATLAS_RELEASE_FILE);
+        check(isActive(session), 401, 'Session expired.');
+        return result;
+      }
       if (route === 'GET /api/idle') return idle.report(session);
       if (route === 'POST /api/activity') return idle.report(session, await jsonBody(req));
       if (route === 'POST /api/host-access') {

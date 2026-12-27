@@ -1,0 +1,177 @@
+"""Offline tests for the Atlas release helper. Run with python3 test/release-helper.py."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+# Load the standalone helper without installing it, executing main or writing .pyc files.
+spec = importlib.util.spec_from_file_location('release', Path(__file__).resolve().parents[1] / 'atlas-release.py')
+release = importlib.util.module_from_spec(spec)
+with patch.object(sys, 'dont_write_bytecode', True):
+    spec.loader.exec_module(release)
+
+SHA = 'a' * 40
+OTHER = 'b' * 40
+HEAD = SHA + '\trefs/heads/main\n'
+TAG = SHA + '\trefs/tags/v'
+LATEST = '4.10.0'
+
+
+def archive(extra=(), version=LATEST):
+    manifest = json.dumps(dict(name='atlas', version=version)).encode()
+    files = [('package.json', manifest), ('package-lock.json', manifest),
+             ('server.mjs', b'// server'), ('public/index.html', b'<html>'),
+             ('public/app.js', b'// app'), ('public/styles.css', b'body{}'),
+             ('LICENSE-Lucide.txt', b'license')]
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode='w') as stream:
+        for name, body in files + list(extra):
+            item = tarfile.TarInfo(name)
+            if isinstance(body, bytes):
+                item.size = len(body)
+                stream.addfile(item, io.BytesIO(body))
+            else:
+                item.type, item.linkname = body
+                stream.addfile(item)
+    return buf.getvalue()
+
+
+class TestRelease(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.app = self.root / 'installed'
+        self.stage = self.root / 'stage'
+        self.backup = self.root / 'previous'
+        for path in [self.app, self.stage]:
+            path.mkdir()
+        (self.app / 'package.json').write_text('{"version":"4.9.0"}')
+        (self.root / 'target').write_text('lxc\nnorth\n203\n')
+        patches = patch.multiple(release, APP=self.app, CACHE=self.root, ETC=self.root,
+                                 run=Mock(side_effect=AssertionError('unexpected subprocess')),
+                                 healthy=Mock(side_effect=AssertionError('unexpected network call')))
+        patches.start()
+        self.addCleanup(patches.stop)
+
+    def test_latest_tag_must_resolve_to_main(self):
+        refs = HEAD + TAG + '4.9.0\n' + OTHER + '\trefs/tags/v4.10.0\n' + TAG + '4.10.0^{}\n'
+        self.assertEqual(release.parse_refs(refs), (LATEST, SHA))
+        self.assertEqual(release.parse_refs(HEAD + TAG + LATEST), (LATEST, SHA))
+        for invalid in ['9.0.0-rc.1', '9.0.0+build', '009.0.0', '9.1', '9.0.0-installer', '9.0.0^{}']:
+            with self.subTest(invalid=invalid):
+                self.assertEqual(release.parse_refs(refs + OTHER + '\trefs/tags/v' + invalid), (LATEST, SHA))
+                with self.assertRaises(RuntimeError):
+                    release.parse_refs(HEAD + TAG + invalid)
+        for invalid in [HEAD, TAG + LATEST, HEAD + OTHER + '\trefs/tags/v' + LATEST,
+                        HEAD + '0' * 40 + '\trefs/tags/v' + LATEST]:
+            with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                release.parse_refs(invalid)
+
+    def test_exact_reviewed_commit_and_forward_version_required(self):
+        with patch.object(release, 'lookup', return_value=(LATEST, SHA)) as lookup:
+            for invalid in [SHA[:12], SHA.upper(), '0' * 40, SHA + ' ']:
+                with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                    release.verify_candidate(invalid)
+            lookup.assert_not_called()
+            self.assertEqual(release.verify_candidate(SHA), ('4.9.0', LATEST))
+            for invalid in [(LATEST, OTHER), ('4.9.0', SHA), ('4.8.99', SHA), ('5.0.0-rc.1', SHA)]:
+                lookup.return_value = invalid
+                with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                    release.verify_candidate(SHA)
+
+    def test_extract_runtime_only(self):
+        extra = [(name, b'ignored') for name in (
+            '../outside', 'public/../outside.js', 'setup.sh', 'test/fake.mjs', 'targets.json',
+            '.env', 'ca.pem', '.github/file', 'node_modules/dependency.js')]
+        extra.append(('public/logo.svg', b'<svg/>'))
+        names = release.extract(archive(extra), self.stage, LATEST)
+        self.assertEqual(names, {'package.json', 'package-lock.json', 'server.mjs', 'public/index.html',
+                                 'public/app.js', 'public/styles.css', 'LICENSE-Lucide.txt', 'public/logo.svg'})
+        self.assertEqual((self.stage / 'public/logo.svg').read_bytes(), b'<svg/>')
+        self.assertFalse((self.root / 'outside').exists())
+        self.assertEqual({str(p.relative_to(self.stage)) for p in self.stage.rglob('*') if p.is_file()}, names)
+
+    def test_extract_refuses_links_duplicates_and_manifest_drift(self):
+        items = [
+            archive([('public/other.js', (tarfile.SYMTYPE, '../../outside'))]),
+            archive([('public/other.js', (tarfile.LNKTYPE, 'public/app.js'))]),
+            archive([('public/app.js', b'duplicate')]),
+            archive(version='4.9.0'),
+        ]
+        for index, item in enumerate(items):
+            stage = self.stage / str(index)
+            stage.mkdir()
+            with self.subTest(index=index), self.assertRaises(RuntimeError):
+                release.extract(item, stage, LATEST)
+            self.assertFalse((stage / 'public/other.js').exists())
+
+    def test_promote_and_rollback(self):
+        # Model the directory swap entirely inside the disposable fixture.
+        def exchange(stage):
+            hold = self.root / 'exchange'
+            self.app.rename(hold)
+            stage.rename(self.app)
+            hold.rename(stage)
+
+        release.extract(archive(), self.stage, LATEST)
+        with patch.object(release, 'exchange', exchange), patch.object(release, 'restart') as restart:
+            restart.side_effect = [RuntimeError('startup failed'), None]
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(RuntimeError, 'startup failed'):
+                release.promote(self.stage, self.backup)
+            self.assertEqual(restart.call_count, 2)
+            self.assertEqual(json.loads((self.app / 'package.json').read_text())['version'], '4.9.0')
+            self.assertTrue((self.stage / 'server.mjs').exists())
+            self.assertFalse(self.backup.exists())
+            restart.reset_mock(side_effect=True)
+            release.promote(self.stage, self.backup)
+            restart.assert_called_once()
+            self.assertEqual(json.loads((self.app / 'package.json').read_text())['version'], LATEST)
+            self.assertEqual(json.loads((self.backup / 'package.json').read_text())['version'], '4.9.0')
+            self.assertFalse(self.stage.exists())
+
+    def test_prompt_must_confirm_the_exact_version_before_detached_activation(self):
+        # Stand in for root, systemd and the expected flat LXC. No host commands run.
+        def command(*args, **kwargs):
+            if args == ('systemd-detect-virt', '--container'):
+                return b'lxc'
+            if args[:2] == ('systemctl', 'show'):
+                return bytes(self.app)
+            self.assertEqual(args[0], 'systemd-run')
+            return b''
+
+        class OwnedPath(type(self.app)):
+            def stat(self, **kwargs):
+                fields = list(super().stat(**kwargs))
+                fields[4] = 0  # st_uid
+                return os.stat_result(fields)
+
+        fake_app = OwnedPath(self.app)
+        with patch.object(release, 'APP', fake_app), \
+             patch.object(release, 'Path', return_value=self.root / 'not-pve'), \
+             patch.object(release.os, 'umask'), patch.object(release.os, 'geteuid', return_value=0), \
+             patch.object(release, 'healthy', return_value=True), patch.object(release, 'run', side_effect=command) as run, \
+             patch.object(release, 'lookup', return_value=(LATEST, SHA)), \
+             patch.object(release, 'install', side_effect=AssertionError('unexpected install')), \
+             contextlib.redirect_stdout(io.StringIO()):
+            for answer in ['', 'yes', 'UPDATE 4.9.0', 'UPDATE ' + LATEST]:
+                run.reset_mock()
+                with self.subTest(answer=answer), patch('builtins.input', return_value=answer):
+                    release.main(['--expect', SHA])
+                    launches = [c for c in run.call_args_list if c.args[0] == 'systemd-run']
+                    self.assertEqual(len(launches), int(answer == 'UPDATE ' + LATEST))
+                    if launches:
+                        self.assertEqual(launches[0].args[-3:], ('/usr/local/sbin/atlas-upgrade', '--apply', SHA))
+            with patch.dict(os.environ, {}, clear=True), self.assertRaises(RuntimeError):
+                release.main(['--apply', SHA])
+
+
+if __name__ == '__main__':
+    unittest.main()

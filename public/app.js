@@ -1,4 +1,5 @@
 import { trackActivity } from './activity.js';
+import { createReleaseNotice } from './release.js';
 import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo } from './access.js';
 import { showDiskGrowth } from './disk-growth.js';
 import { canRecover, showRecovery } from './recovery.js';
@@ -72,7 +73,10 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.6.1</small></span>`;
+const atlasVersion = '4.7.0';
+const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${canReport()
+  ? btn('atlasRelease', 'v' + atlasVersion, 'atlas-version', 'aria-label="Atlas ' + atlasVersion + ' · Check for updates" title="Atlas updates"')
+  : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
   guests: ['Boxes', 'Containers & VMs'],
@@ -289,6 +293,7 @@ const helpers = {
   canClosePanel: (id, quiet) => panels.canClose(id, quiet),
 };
 const desk = createWorkspace(helpers),
+  releases = createReleaseNotice(helpers, desk, atlasVersion),
   dock = createDock({
     desk,
     page: () => page,
@@ -678,11 +683,12 @@ async function request(path, body, expected = user) {
   if (account !== user) throw Error('Your session changed.');
   if (res.status === 401 && user) login(data?.error || 'Your session expired. Sign in again.');
   if (!res.ok || !data)
-    throw Error(data?.error || 'Atlas could not load this request. Refresh to check your session.');
+    throw Error(data?.error || 'Couldn’t load this page. Refresh and try again.');
   if (path === '/api/login' || path === '/api/logout') accounts?.postMessage('changed');
   return data;
 }
 function login(error = '', two = false) {
+  releases.stop();
   activity.stop();
   dismissContext();
   dismissDialogs();
@@ -718,11 +724,11 @@ function login(error = '', two = false) {
   confirmBox.replaceChildren();
   document.title = 'Sign in · Atlas';
   root.innerHTML = `<main class="signin">
-    <div class="authhead">${brand}${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}</div>
+    <div class="authhead">${brand()}${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}</div>
     <section class="authbody"><div class="loginbox">
     <p class="eyebrow">${i(two ? 'ShieldCheck' : 'Server', 15)} PROXMOX VE</p>
     <h1>${two ? 'Verify your login' : 'Sign in to Atlas'}</h1>
-    <p>${two ? 'Enter the code from your authenticator app.' : 'Use your Proxmox VE account to continue.'}</p>
+    <p>${two ? 'Enter the code from your authenticator app.' : 'Use your Proxmox username and password.'}</p>
     <form id="sign" method="post">
     ${
       two
@@ -795,6 +801,7 @@ function login(error = '', two = false) {
 function start(username, fresh = false) {
   user = username;
   activity.start(username, fresh);
+  releases.start();
   const hidden = read(sidebarKey(), []);
   hiddenPages = new Set(Array.isArray(hidden) ? hidden : []);
   beginHistory();
@@ -817,7 +824,7 @@ function shell() {
   const oldFocus = document.activeElement;
   const previous = oldFocus?.matches('aside button, header button') ? oldFocus.dataset : null;
   const pins = resources.filter((g) => g.vmid && pinned.includes(g.vmid));
-  $('aside').innerHTML = `<div class="sidehead">${brand}${ib('nav', 'X', 'Close menu', 'mobile')}</div>
+  $('aside').innerHTML = `<div class="sidehead">${brand()}${ib('nav', 'X', 'Close menu', 'mobile')}</div>
     <nav>${Object.entries({
       Workspace: ['overview', 'guests', 'consoles', 'files', 'storage'],
       Operations: ['startup', 'services', 'system', 'updates', 'health', 'errors', 'tasks'],
@@ -864,6 +871,7 @@ function shell() {
     <span class="crumb">Datacenter</span>${i('ChevronRight', 14)}<span class="crumb end">${esc(currentNode || 'Cluster')}</span>
     ${btn('search', i('Search', 16) + '<span>Search by name or ID…</span><kbd>Ctrl K</kbd>', 'searchbar', 'aria-label="Search containers & VMs"')}
     ${ib('refresh', 'RefreshCw', 'Refresh data', busy ? 'spinning' : '')}${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}`;
+  releases.paint();
   consoleChanged();
   syncArrows();
   $('aside nav').scrollTop = navScroll;
@@ -1465,7 +1473,7 @@ function rows(list = listed()) {
     if (value === null) {
       const reason =
         field === 'disk' && g.type === 'qemu'
-          ? 'Proxmox inventory does not report usage inside a VM.'
+          ? 'Proxmox doesn’t report how much space files use inside a VM.'
           : g.status !== 'running'
             ? 'No live reading while offline.'
             : 'No measurement available.';
@@ -1581,7 +1589,7 @@ function search() {
 function sidebarSettings() {
   modal(
     'Sidebar pages',
-    `<p>Choose shortcuts for this browser. Hiding a page keeps its permissions and data intact.</p>
+    `<p>Choose which pages appear in this browser. Hiding a page doesn’t change access or delete data.</p>
   <div class="op-choices">${Object.entries(pages)
     .filter(([k]) => pageAllowed(k))
     .map(
@@ -1623,18 +1631,19 @@ function settings() {
   modal(
     'Preferences',
     `<div class="setting">Refresh interval${select('interval', 'Manual', { 1: 'Live · 1 second', 5: '5 seconds', 10: '10 seconds', 30: '30 seconds', 60: '1 minute', 120: '2 minutes' }, interval || 'all')}</div>
-    <p>Live checks visible metrics every second. Proxmox may report the same reading more than once. Console meters otherwise refresh every five seconds. Storage and Services refresh on demand.</p>
+    <p>Live checks every second. Proxmox may repeat a reading. Otherwise, console meters refresh every five seconds. Refresh Storage and Services manually.</p>
     <div class="setting"><label for="idleMinutes">Sign out when idle</label><div class="select">
       <select id="idleMinutes" aria-label="Sign out when idle">${Array.from(idleOptions, ([minutes, label]) => `<option value="${minutes}"${minutes === idleValue ? ' selected' : ''}>${label}</option>`).join('')}</select>${i('ChevronDown', 14)}
     </div></div>
-    <p>Saved for this account in this browser. Only your activity in Atlas resets the timer. Console output and automatic refreshes do not count. Every session ends after 24 hours, even with Never. Proxmox, the proxy or an Atlas restart can end it sooner.</p>
+    <p>This browser remembers your choice for this account. Only your input resets the timer. Console output and automatic refreshes don’t count. Even with Never, sessions end after 24 hours. Proxmox, the proxy or an Atlas restart can sign you out sooner.</p>
     <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
     <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
     ${user === 'root@pam' && config.hostPolicyEnabled ? `<div class="setting">Host access${btn('hostAccess', 'Manage accounts', 'thin')}</div>` : access}
     <div class="setting">Power controls<span>${config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
     ${canReport() && config.filePermissionsEnabled ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
-    <p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.6.1</p>`,
+    <p>Press Ctrl+K or ⌘K to find a page, node, container or VM.</p>
+    ${canReport() ? `<div class="setting">Atlas v${atlasVersion}${btn('atlasRelease', 'Update status' + i('ChevronRight', 14), 'thin')}</div>` : `<p class="version">Atlas ${atlasVersion}</p>`}`,
   );
   const idle = overlay.querySelector('#idleMinutes');
   idle.onchange = async () => {
@@ -1948,7 +1957,7 @@ async function issuePower(a, d) {
   const g = guestsById(d.id);
   if (!canMachine(d.id, a) || g.node !== d.node || g.type !== d.kind) {
     confirmBox.close();
-    toast('Machine state changed. Refresh before retrying.');
+    toast('The machine’s status changed. Refresh and try again.');
     return;
   }
   pending = true;
@@ -2074,6 +2083,9 @@ document.addEventListener('click', async (e) => {
     $('header .mobile')?.setAttribute('aria-expanded', 'false');
   }
   switch (a) {
+    case 'atlasRelease':
+      await releases.show();
+      break;
     case 'show': {
       const f = $('input[name=password]'),
         show = f.type === 'password';
@@ -2359,7 +2371,7 @@ installContext({
     hiddenPages.add(key);
     save(sidebarKey(), [...hiddenPages]);
     shell();
-    toast('Page hidden · Customize in Preferences');
+    toast('Page hidden. Restore it in Preferences.');
   },
   sidebarSettings,
   showSpace: () => helpers.examineSpace({ type: 'node', node: currentNode }),

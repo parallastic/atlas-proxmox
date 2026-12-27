@@ -97,7 +97,7 @@ export async function showInfrastructure(el, view, h) {
         button('tasks', 'Task history') +
         button('errors', 'Error logs') +
         (h.canHostShell?.(node) ? button('shell', 'Host Shell') : '');
-      note = 'Management, cluster and access services have log access only here.';
+      note = 'For management, cluster and access services, you can only view logs.';
     } else if (network) {
       stats =
         stat('Active links', links.filter((r) => on(r.active)).length + ' / ' + links.length, node, 'good') +
@@ -115,7 +115,7 @@ export async function showInfrastructure(el, view, h) {
       if (changes) note = 'The node has pending network changes. Review them before applying in Proxmox.';
       if (changes)
         rest = `<details class="card ix-diff"><summary>Pending node changes</summary><pre>${e(changes)}</pre></details>`;
-      if (!m && !changes) note = 'Choose a container or VM above to inspect its adapters.';
+      if (!m && !changes) note = 'Select a container or VM to see its network adapters.';
     } else {
       stats =
         stat('Datacenter', state(data.dc), 'Cluster firewall') +
@@ -142,7 +142,7 @@ export async function showInfrastructure(el, view, h) {
         note =
           scope === 'cluster'
             ? 'These rules affect the datacenter. New rules start disabled.'
-            : 'Select a machine to check its NIC firewall flags and policy.';
+            : 'Select a machine to see its firewall policy and which adapters have the firewall enabled.';
       if (scope !== 'cluster') acts += button('fwLog', 'Firewall log');
       if (writable && m) acts += button('policy', 'Edit policy');
       if (writable) acts += button('create', 'Add rule', '', 'primary');

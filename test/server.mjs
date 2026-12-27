@@ -80,6 +80,8 @@ test('constrained Proxmox gateway', async (t) => {
     const user = decodeURIComponent(req.headers.cookie || '').split(':')[1];
     if (!user || user === 'expired@pve') return send(null, 401);
     if (user === 'limited@pve') return send('private permission details', 403);
+    if (req.url === '/api2/json/access/permissions?path=%2F' && user === 'maintainer@pam')
+      return send({ '/': { 'Sys.Console': 1, 'Sys.Modify': 1, 'Permissions.Modify': 1, 'VM.Console': 1 } });
     if (req.url === '/api2/json/access/permissions?path=%2Fnodes%2Fpve')
       return send({ '/nodes/pve': user === 'root@pam' && hostConsole ? { 'Sys.Console': 1 } : {} });
     if (req.url.startsWith('/api2/json/access/permissions?path=%2Fvms%2F')) {
@@ -196,6 +198,44 @@ test('constrained Proxmox gateway', async (t) => {
       assert.ok(config.headers.get('cache-control').includes('no-store'));
     },
   );
+
+  await t.test('Atlas release polling is local, read-only and restricted to verified owners', async (t) => {
+    const path = join(tmp, 'release.json');
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    writeFileSync(path, JSON.stringify({
+      checkedAt: now, latest: '1000.0.0', commit: 'b'.repeat(40), mode: 'lxc', node: 'north', vmid: 144,
+    }));
+    const route = 'atlas-release';
+    const read = await launch({
+      ATLAS_RELEASE_FILE: path, ATLAS_OWNERS: 'maintainer@pam,limited@pam',
+      ATLAS_SUDO_USERS: 'maintainer@pam,limited@pam,support@pam',
+    });
+    assert.equal((await read(route)).status, 401);
+    for (const username of ['mfa@pve', 'operator@pve', 'limited@pam', 'support@pam', 'maintainer@pam', 'root@pam']) {
+      const { cookie } = await read('login', { body: { ...credentials, username } });
+      const count = calls.length;
+      const result = await read(route, { cookie });
+      const owner = ['root@pam', 'maintainer@pam'].includes(username);
+      assert.equal(result.status, owner ? 200 : username === 'mfa@pve' ? 401 : 403);
+      assert.match(result.headers.get('cache-control'), /no-store/);
+      if (!owner) {
+        assert.equal(result.data.commit, undefined);
+        continue;
+      }
+      assert.equal(result.data.status, 'available');
+      assert.equal(result.data.vmid, 144);
+      assert.equal((await read(route + '?ref=main', { cookie })).status, 400);
+      assert.equal((await read(route, { cookie, body: {} })).status, 404);
+      assert.equal((await read(route, { cookie, headers: { 'X-Atlas-Account': 'diff%40pam' } })).status, 401);
+      now += 60_000;
+      assert.equal((await read(route, { cookie })).status, 200);
+      assert.equal((await read('idle', { cookie })).data.remainingMs, 59 * 60_000);
+      assert.equal(calls.length, count);
+      await read('logout', { cookie, body: {} });
+      assert.equal((await read(route, { cookie })).status, 401);
+    }
+  });
 
   await t.test('keeps session state per browser and honours upstream permissions', async () => {
     const owner = await api('login', { body: credentials });
@@ -663,7 +703,10 @@ test('constrained Proxmox gateway', async (t) => {
         pending.push(new URL(m[1], current));
     }
     assert.ok(seen.size >= 40, 'full RFB import graph');
-    for (const name of ['targets.json', 'ca.pem', 'server.mjs', 'node_modules/ssh2/package.json', '.env']) {
+    const releaseUi = await fetch(root + '/release.js');
+    assert.equal(releaseUi.status, 200);
+    assert.match(releaseUi.headers.get('content-type'), /javascript/);
+    for (const name of ['targets.json', 'ca.pem', 'server.mjs', 'release.mjs', 'status.json', 'node_modules/ssh2/package.json', '.env']) {
       assert.equal((await fetch(root + '/' + name, { headers: { cookie } })).status, 404);
     }
     const out = await fetch(root + '/api/logout', {

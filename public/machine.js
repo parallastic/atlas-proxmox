@@ -175,7 +175,7 @@ export async function editMachine(g, helpers) {
             ${control('startupDelay', 'min="0" placeholder="Default"')}
             ${control('shutdownTimeout', 'min="0" placeholder="Default"')}
           </div>
-          <small>Lower numbers start first on this host. Blank orders start last. The delay is the wait before the next machine starts. Shutdown follows the reverse order.</small>`
+          <small>Lower numbers start first. Leave the order blank to start last. Delay sets how long the host waits before starting the next machine. Shutdown runs in reverse.</small>`
         }
       </section>
       <section>

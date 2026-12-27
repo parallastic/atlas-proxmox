@@ -90,7 +90,7 @@ export async function showMetric(key, h) {
             ])
           : disk
             ? fill(h, used, total) +
-              `<p>The root filesystem holds Proxmox itself and any directories on the same mount. Storage aliases may share these bytes.</p>` +
+              `<p>Proxmox and any folders on this filesystem share the same disk space. Several storage names can refer to that space.</p>` +
               facts(
                 h
                   .stores()
@@ -102,7 +102,7 @@ export async function showMetric(key, h) {
             : '') +
       (disk
         ? `<div class="op-caption"><button type="button" class="thin" data-jump="storage">View storage</button>${hasHostAccess(h) ? '<button type="button" class="primary" data-folders>Top folders</button>' : ''}</div>`
-        : `<h3>${cpu ? 'CPU consumers · core equivalents' : ram ? 'Memory consumers' : 'Running machines · uptime'}</h3><div class="op-list">${
+        : `<h3>${cpu ? 'CPU use by machine' : ram ? 'Memory use by machine' : 'Running machines · uptime'}</h3><div class="op-list">${
             top
               .map((g) => {
                 const u = cpu ? g.cpu : g.mem,
@@ -117,7 +117,7 @@ export async function showMetric(key, h) {
                 return `<button type="button" data-action="guest" data-id="${g.vmid}" class="op-line">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 16)}<span class="name">${esc(displayName(g))}<small> ${g.vmid}</small></span><span>${esc(right)}${cpu || ram ? fill(h, u, max, cpu ? 'orange' : 'purple') : ''}</span></button>`;
               })
               .join('') || h.empty('No running machines')
-          }</div>${cpu ? '<p>Percentages use each machine’s assigned CPUs. Host services also use CPU.</p>' : ''}`);
+          }</div>${cpu ? '<p>Each percentage is relative to the CPUs assigned to that machine. Host services use CPU too.</p>' : ''}`);
     const folders = output.querySelector('[data-folders]');
     if (folders) folders.onclick = () => h.examineSpace({ node, type: 'node' });
   }
@@ -173,7 +173,7 @@ export async function showOperations(el, view, h) {
   jump(el, h);
   const box = el.querySelector('[data-report]');
   function table(title, rows, cols) {
-    if (!rows) return '<h3>' + title + '</h3><p>Proxmox did not return this section.</p>';
+    if (!rows) return '<h3>' + title + '</h3><p>Proxmox didn’t return data for this section.</p>';
     if (!rows.length) return '<h3>' + title + '</h3><p>No entries.</p>';
     return `<h3>${title} · ${rows.length}</h3><div class="scroll"><table><thead><tr>${Object.values(cols)
       .map((v) => '<th>' + v + '</th>')
@@ -225,7 +225,7 @@ export async function showOperations(el, view, h) {
       'beforeend',
       '<p>Read at ' +
         time(Date.now()) +
-        ' · Right-click a row to copy it. Dashes indicate an unset or unavailable value.</p>',
+        ' · Right-click a row to copy it. A dash means the value is missing or unavailable.</p>',
     );
     const search = el.querySelector('input');
     search.oninput = () => {
@@ -254,7 +254,7 @@ export async function connectHost(node, h) {
       el.textContent = 'Connected as ' + name + ' for this sign-in.';
       return;
     }
-    el.innerHTML = `<form><p>Connect to ${esc(node)} as <strong>${esc(name)}</strong> until sign-out. Use this host’s password.${name !== 'root' && canUseSudo(h) ? ' Approved container actions use sudo.' : ''}</p><label>Host password<input type="password" autocomplete="off" required maxlength="4096"></label><button type="submit" class="primary">Connect</button><p role="alert"></p></form>`;
+    el.innerHTML = `<form><p>Enter the password for <strong>${esc(name)}</strong> on ${esc(node)}. The connection lasts until you sign out.${name !== 'root' && canUseSudo(h) ? ' Approved container actions use sudo.' : ''}</p><label>Host password<input type="password" autocomplete="off" required maxlength="4096"></label><button type="submit" class="primary">Connect</button><p role="alert"></p></form>`;
     const input = el.querySelector('input'),
       button = el.querySelector('button');
     input.focus();
@@ -298,7 +298,7 @@ export async function showCapacity(s, h) {
   const el = overlay.querySelector('.op-volume');
   if (s.plugintype !== 'dir' || s.shared === 1) {
     el.textContent =
-      'This backend manages its own capacity. Expand the backing pool separately. Atlas growth supports local directory storage on linear ext4 LVM volumes.';
+      'Expand this pool in its storage manager. Atlas can only expand local directories on ext4 filesystems backed by linear LVM volumes.';
     return;
   }
   try {
