@@ -138,6 +138,16 @@
   color: var(--dim);
   font-size: .84rem;
 }
+.hr-updates .hr-list-age {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  flex-wrap: wrap;
+}
+.hr-list-age strong { color: var(--fg); }
+.hr-list-age small { display: block; margin-top: 4px; color: var(--dim); }
+.hr-list-age .thin { color: var(--orange); background: var(--tint); }
 .hr-updates .hr-access-line span { color: var(--fg); }
 .hr-updates .hr-access-line strong { font-weight: 500; }
 .hr-updates .hr-update-main > .hr-commands { margin-top: auto; }
@@ -168,6 +178,8 @@
   overflow-wrap: anywhere;
 }
 .ub-dialog:has(.ub-output) { width: min(1080px, 96vw); }
+.ub-dialog:has(.ub-refresh) { width: min(455px, 96vw); }
+.ub-dialog .ub-refresh .ub-foot { justify-content: flex-end; }
 .ub-dialog :is(.modalhead, .ub-tools, .ub-foot, .ub-caption) {
   display: flex;
   align-items: center;

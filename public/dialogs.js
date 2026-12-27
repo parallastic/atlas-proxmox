@@ -144,7 +144,7 @@ function openMenu(select, initial = '', key = '') {
   const grid = pane?.closest(terminal ? '.ac-grid' : '.xf-grid');
   const search = machine || select.options.length >= 8;
   const dialog = document.createElement('dialog');
-  dialog.className = 'atlas-menu';
+  dialog.className = terminal ? 'atlas-menu ac-menu' : 'atlas-menu';
   const label = labelOf(select);
   dialog.setAttribute('aria-label', label);
   dialog.innerHTML = `${
@@ -191,7 +191,7 @@ function openMenu(select, initial = '', key = '') {
     if (pane && box.width && (end <= start || bottom <= top ||
         box.right < start || box.left > end || box.bottom < top || box.top > bottom))
       return close();
-    const ideal = Math.max(box.width + 2, machine ? 330 : search ? 252 : 176);
+    const ideal = Math.max(box.width + 2, terminal ? 372 : machine ? 330 : search ? 252 : 176);
     const w = Math.min(end - start, pane ? 520 : Infinity, ideal);
     const above = box.top - top - 7,
       below = bottom - box.bottom - 7;
@@ -253,7 +253,9 @@ function openMenu(select, initial = '', key = '') {
       row.setAttribute('aria-selected', String(option.selected));
       row.dataset.index = option.index;
       row.title = name;
-      const parts = machine && name.match(/^(.*?) · (LXC \d+|VM \d+|Host)( · [\w.-]+)?$/);
+      const parts = terminal && option.dataset.kind
+        ? [name, option.dataset.name, option.dataset.kind]
+        : machine && name.match(/^(.*?) · (LXC \d+|VM \d+|Host)( · [\w.-]+)?$/);
       const symbol = !parts
         ? 'Boxes'
         : parts[2] === 'Host'
@@ -263,7 +265,16 @@ function openMenu(select, initial = '', key = '') {
             : 'Box';
       row.innerHTML = `${machine ? icon(symbol, 16) : ''}<span></span>${parts ? '<small></small>' : ''}${icon('Check', 16)}`;
       row.querySelector('span').textContent = parts ? parts[1] + (parts[3] || '') : name;
-      if (parts) row.querySelector('small').textContent = parts[2];
+      if (terminal) {
+        row.dataset.symbol = symbol;
+        row.setAttribute('aria-label', name);
+        if (option.dataset.detail) {
+          const detail = document.createElement('small');
+          detail.textContent = option.dataset.detail;
+          row.querySelector('span').append(detail);
+        }
+      }
+      if (parts) row.querySelector(':scope > small').textContent = parts[2];
       (parent || list).append(row);
       if (option.disabled || g?.disabled) row.setAttribute('aria-disabled', 'true');
       else {

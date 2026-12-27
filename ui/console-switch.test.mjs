@@ -140,3 +140,14 @@ test('a disconnected tile switches in one step and keeps its focus slot', t => {
   assert.equal(tile(101).hidden, true);
   assert.equal(find('.atlas-ask'), null);
 });
+
+test('connected terminals without a recognized empty prompt still warn before disconnecting', async t => {
+  const h = workspace(t);
+  h.desk.add(h.guests[0]);
+  tile(100).dataset.state = 'Connected';
+  select(100, 101);
+  assert.match(find('.atlas-ask').textContent, /Running commands may stop/);
+  find('.atlas-ask .thin').click();
+  await tick();
+  assert.deepEqual(h.order(), [100]);
+});

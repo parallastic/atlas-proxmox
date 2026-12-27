@@ -42,6 +42,32 @@ def metadata_time():
         pass
     return latest or None
 
+def refresh_time():
+    # Package mtimes can be publication dates. Only consider a recorded
+    # successful refresh, never a directory change or a scheduled attempt.
+    def trusted(info):
+        return stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022 and 0 < info.st_mtime <= time.time()+300
+    latest = 0
+    try:
+        stamp = os.lstat("/var/lib/apt/periodic/update-success-stamp")
+        if trusted(stamp):
+            latest = stamp.st_mtime_ns
+    except OSError:
+        pass
+    try:
+        fd = os.open("/run/atlas-package-jobs/lists",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,"rb") as f:
+            info = os.fstat(fd)
+            if trusted(info) and info.st_mtime_ns >= latest:
+                if f.read(8) == b"true":
+                    latest = info.st_mtime_ns
+                else:
+                    issues.append(["","refresh"])
+                    return None
+    except OSError:
+        pass
+    return latest // 1000000000 or None
+
 def safe_label(value):
     return value if value and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_+. -]{0,62}",value) else ""
 
@@ -136,11 +162,12 @@ def upgrades():
     return history,True,bool(start)
 
 metadata = metadata_time()
+refreshed = refresh_time()
 rows, partial, inventory = package_rows()
 history, available, truncated = upgrades()
 shown = rows[:2000]
 names = {p["name"] for p in shown}
-print(json.dumps(dict(metadata=metadata,metadataBasis="index",inventory=inventory,holds=holds,
+print(json.dumps(dict(metadata=metadata,metadataBasis="index",refreshed=refreshed,inventory=inventory,holds=holds,
     sources=list(sources),sourceRows=[r for r in source_rows if r[0] in names],
     issues=issues[:100],issueCount=len(issues),installedCount=len(inventory),packages=shown,packageCount=len(rows),
     partial=partial,history=history[:50],historyCount=len(history),
@@ -180,11 +207,10 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
     502,
     invalid,
   );
-  const metadata =
-    Number.isSafeInteger(data.metadata) && data.metadata > 0 && data.metadata <= checked + 300
-      ? data.metadata
-      : null;
-  const metadataState = !metadata ? 'missing' : checked - metadata > 48 * 3600 ? 'stale' : 'fresh';
+  const timestamp = t => Number.isSafeInteger(t) && t > 0 && t <= checked + 300 ? t : null;
+  const metadata = timestamp(data.metadata);
+  const refreshed = metadata && data.metadataBasis === 'index' ? timestamp(data.refreshed) : null;
+  const metadataState = !metadata ? 'missing' : checked - Math.max(metadata, refreshed || 0) > 48 * 3600 ? 'stale' : 'fresh';
   const inventory = [];
   const installedVersions = new Map();
   if (data.inventory !== undefined) {
@@ -247,6 +273,7 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
     history.push({ name, date, from, to });
   }
   const reasons = {
+    refresh: 'The last Atlas list refresh did not finish successfully. Check the job output and retry if needed.',
     expired: 'A cached repository release has expired. Refresh the package lists and check for source errors.',
     release: 'Could not check a repository release. Verify source availability and the machine clock.',
     bindings: 'python3-apt is missing. Installed versions come from dpkg only.',
@@ -307,8 +334,10 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
     metadataBasis: data.metadataBasis === 'index' ? 'index' : 'legacy',
     installedCount: data.installedCount ?? 0,
     metadata,
+    refreshed,
     metadataState,
     verified,
+    incomplete: incomplete || data.packageCount > packages.length,
     issues,
     partial: !verified || data.packageCount > packages.length,
     packages,

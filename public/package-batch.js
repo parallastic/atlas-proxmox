@@ -221,7 +221,24 @@ function Progress({ model, job, stop, close, pending, recheck }) {
       btn('done', active ? 'Hide' : 'Done', close)));
 }
 
-export function PackageBatch({ model, machine, checking, invalidate, recheck, verify }) {
+// Keep the shortcut separate from the fleet chooser. It has no upgrade mode
+// or default selection, even when a machine disappears during review.
+function RefreshReview({ plan, machine, close, start }) {
+  const target = plan.targets.find(t => t.type === machine.type && t.node === machine.node &&
+    t.vmid === machine.vmid && (t.type === 'node' || t.name === (machine.name ?? '')));
+  const reason = target ? target.reason : 'The machine changed. Refresh the inventory and try again.';
+  return h('div', { className: 'ub-view ub-refresh' },
+    h('div', { className: 'ub-intro' },
+      h('h3', null, title(machine), machine.vmid ? ' · ' + machine.node : ''),
+      h('p', null, reason || 'Download the latest package lists and check this machine again. No packages will be installed.')),
+    h('div', { className: 'ub-foot' },
+      btn('back', reason ? 'Close' : 'Cancel', close),
+      target && eligible(target) && btn('start', 'Refresh lists', () =>
+        start({ review: plan.review, mode: 'refresh', targets: [target.key], confirm: true }),
+      { className: 'primary' }, 'RefreshCw')));
+}
+
+export function usePackageBatch({ model, machine, checking, invalidate, recheck, verify }) {
   const { helpers, active } = model;
   const config = helpers.config?.() || {};
   const denied = helpers.user?.() !== 'root@pam' ? 'Package updates require root@pam.'
@@ -234,6 +251,8 @@ export function PackageBatch({ model, machine, checking, invalidate, recheck, ve
   const sequence = useRef(0);
   const sending = useRef(false);
   const resume = useRef(null);
+  const [single, setSingle] = useState(null);
+  const follow = useRef(null);
   const close = () => {
     resume.current = null;
     if (view === 'plan') {
@@ -267,6 +286,7 @@ export function PackageBatch({ model, machine, checking, invalidate, recheck, ve
       setPlan(null);
       setView('plan');
     } else if (op === 'start') {
+      follow.current = single ? { key: body.targets[0] } : null;
       resume.current = null;
       setJob(null);
       setView('run');
@@ -277,7 +297,18 @@ export function PackageBatch({ model, machine, checking, invalidate, recheck, ve
       if (op === 'plan') setPlan(data);
       else {
         setJob(data.id ? restoreLogs(job, data) : null);
-        if (data.state === 'finished') invalidate(data);
+        if (op === 'start' && follow.current) follow.current.id = data.id;
+        if (data.state === 'finished') {
+          invalidate(data);
+          const expected = follow.current;
+          follow.current = null;
+          const t = data.targets[0];
+          if (expected?.id && expected.id === data.id && data.mode === 'refresh' && data.targets.length === 1 &&
+              t.key === expected.key && t.state === 'succeeded' && recheck) {
+            setView('');
+            recheck(data.targets);
+          }
+        }
       }
     } catch (e) {
       if (request !== sequence.current || !active()) return;
@@ -306,21 +337,30 @@ export function PackageBatch({ model, machine, checking, invalidate, recheck, ve
   const needsReview = job?.targets.filter(t => ['failed', 'unknown'].includes(t.state)).length;
   const outputLabel = error ? 'Check status' : running ? 'View progress · ' + remaining + ' left'
     : needsReview ? 'Last run · ' + attention(needsReview) : 'Last run';
-  return [
+  function planFor(target) {
+    if (reason || error || running || sending.current) return;
+    setSingle(target);
+    send('plan');
+  }
+  const controls = [
     (job || error) && btn('output', outputLabel,
       () => setView('run'), { key: 'output' }, 'SquareTerminal'),
-    !running && btn('open', 'Update all', () => send('plan'), {
+    !running && btn('open', 'Update all', () => planFor(null), {
       key: 'open', className: 'primary', ...disabledProps(reason || (error && 'Check the previous request before starting again.')),
     }, 'Download'),
-    view && h(BatchDialog, { key: 'dialog', close, title: view === 'plan' ? 'Update packages' : 'Package output' },
+    view && h(BatchDialog, { key: 'dialog', close,
+      title: view !== 'plan' ? 'Package output' : single ? 'Refresh package lists?' : 'Update packages' },
       error && view === 'plan' ? h('div', { className: 'ub-intro', role: 'alert' },
         h('h3', null, 'Couldn’t load machines'), h('p', null, error),
         btn('retry', 'Try again', () => send('plan'), {}, 'RefreshCw'))
         : error ? h('div', { className: 'ub-intro', role: 'alert' }, h('h3', null, 'Couldn’t confirm the package status'),
         h('p', null, error), h('p', null, 'Check the latest status before starting another update.'),
         btn('status', 'Check status', () => { setView('run'); send('status'); }, {}, 'RefreshCw'))
+        : view === 'plan' && plan && single ? h(RefreshReview, { plan, machine: single, close, start: body => send('start', body) })
         : view === 'plan' && plan ? h(Review, { plan, close, machine, access, resume: resume.current, start: body => send('start', body) })
         : view === 'run' && job ? h(Progress, { model, job, close, pending, recheck, stop: () => send('stop', { id: job.id }) })
         : h('div', { className: 'ub-intro', role: 'status' }, pending ? 'Checking machines…' : 'No package updates recorded for this session.')),
   ];
+  return { controls, denied, refresh: () => planFor(machine),
+    blocked: reason || (running && 'Wait for the current job to finish.') || (error && 'Check the previous request first.') };
 }

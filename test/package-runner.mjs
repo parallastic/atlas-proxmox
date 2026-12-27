@@ -99,7 +99,10 @@ with tempfile.TemporaryDirectory() as d:
             try: exec(worker, {})
             except SystemExit as e: assert e.code == 1
             assert (directory / nonce).stat().st_mode & 0o777 == 0o600
-            if scenario == "full-run": assert list(directory.iterdir()) == [directory / nonce]
+            if scenario == "full-run": assert set(directory.iterdir()) == {directory / nonce, directory / "lists"}
+            if (directory / "lists").exists():
+                assert (directory / "lists").stat().st_mode & 0o777 == 0o600
+                result["refreshed"] = json.loads((directory / "lists").read_text())
         result["last"] = control("status")
         result["retryAfterExit"] = control("start")
     print(json.dumps(dict(result=result, calls=calls, progress=progress)))
@@ -114,8 +117,9 @@ function simulate(scenario, mode = 'upgrade', vmid = 123) {
   });
   assert.equal(child.status, 0, child.stderr || child.error?.message);
   const { result, calls, progress } = JSON.parse(child.stdout);
-  const parsed = Object.fromEntries(Object.entries(result).map(([k, v]) => [k, parsePackageResult(JSON.stringify(v))]));
-  return { ...parsed, calls, progress };
+  const { refreshed, ...reports } = result;
+  const parsed = Object.fromEntries(Object.entries(reports).map(([k, v]) => [k, parsePackageResult(JSON.stringify(v))]));
+  return { ...parsed, calls, progress, refreshed };
 }
 
 test('detached package job reports running and final status, redacts output and rejects duplicate starts', () => {
@@ -145,14 +149,17 @@ test('a failed progress write does not interrupt APT or leave partial reports', 
 
 test('refresh-only and failed updates never invoke upgrade', () => {
   const r = simulate('success', 'refresh');
+  assert.equal(r.refreshed, true);
   assert.deepEqual(r.calls, ['start', 'update']);
   assert.equal(r.last.state, 'succeeded');
   const bad = simulate('fail-update');
+  assert.equal(bad.refreshed, false);
   assert.deepEqual(bad.calls, ['start', 'update']);
   assert.equal(bad.last.state, 'failed');
   assert.equal(bad.last.phase, 'refresh');
   assert.equal(bad.last.exitCode, 100);
   const upgrade = simulate('fail-upgrade');
+  assert.equal(upgrade.refreshed, true);
   assert.equal(upgrade.last.state, 'failed');
   assert.equal(upgrade.last.phase, 'upgrade');
   assert.equal(upgrade.last.exitCode, 100);

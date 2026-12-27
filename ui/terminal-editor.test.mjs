@@ -151,3 +151,36 @@ test('OSC 7 accepts a validated local path, resets on output or reconnect and ig
     assert.equal(read(), undefined);
   }
 });
+
+test('switching can skip the warning only at a local empty prompt on the live cursor line', async t => {
+  const { write, atPrompt, reset } = shell(t, { type: 'lxc', name: 'jellyfin' });
+  assert.equal(atPrompt(), false);
+  await write('\x1b[32mroot@jellyfin\x1b[0m:~# ');
+  assert.equal(atPrompt(), true);
+  reset(); // A submitted line has not been echoed back yet.
+  assert.equal(atPrompt(), false);
+  await write('\r\nalex@jellyfin:~/App Data$ ');
+  assert.equal(atPrompt(), true);
+  await write('ls -l');
+  assert.equal(atPrompt(), false);
+  await write('\x1b[5D'); // The cursor is before a pending command.
+  assert.equal(atPrompt(), false);
+  await write('\r\n\x1b]7;file://jellyfin/root\x07');
+  assert.equal(atPrompt(), false);
+  for (const line of ['Password: ', 'root@remote:~# ', 'custom> ', 'root@jellyfin:~# sleep 60', '']) {
+    await write('\r\n' + line);
+    assert.equal(atPrompt(), false);
+  }
+  await write('\x1b[?1049h\r\nroot@jellyfin:~# ');
+  assert.equal(atPrompt(), false);
+});
+
+test('host shell prompt recognition supports a short local hostname and an absolute directory', async t => {
+  const { write, atPrompt } = shell(t, { type: 'node', node: 'pve.example' });
+  await write('root@pve:/etc/pve# ');
+  assert.equal(atPrompt(), true);
+  await write('apt-get update\r\n');
+  assert.equal(atPrompt(), false);
+  await write('Fetched lists\r\nroot@pve:/etc/pve# ');
+  assert.equal(atPrompt(), true);
+});

@@ -109,8 +109,8 @@ function safePaste(value) {
   );
 }
 
-// Advisory navigation for the folder button only. The Files API still
-// authorizes the machine and path. Never send probes to an interactive PTY.
+// Local prompt hints for folder navigation and switching terminals. The
+// Files API still checks the machine and path. Never send a probe to a PTY.
 export function terminalDirectory(term, guest) {
   const host = (guest.type === 'node' ? guest.node : guest.name)?.toLowerCase();
   const local = name => host && [host, host.split('.')[0]].includes(name.toLowerCase());
@@ -133,23 +133,25 @@ export function terminalDirectory(term, guest) {
   });
   const lineFeed = term.onLineFeed(() => { reported = undefined; pending = false; });
   const switched = term.buffer.onBufferChange(reset);
-  function read() {
+  function read(promptOnly = false) {
     const buffer = term.buffer.active;
     if (pending || buffer.type !== 'normal') return;
     // Only examine the live cursor line, never scrollback, commands or titles.
     const row = buffer.getLine(buffer.baseY + buffer.cursorY);
-    if (!row || row.isWrapped) return reported;
+    if (!row || row.isWrapped) return promptOnly ? undefined : reported;
     const line = row.translateToString(false, 0, buffer.cursorX);
     const prompt = /^([a-z_][a-z0-9_-]{0,31})@([a-z\d.-]+):(\/[^#$]*|~(?:\/[^#$]*)?)([#$]) $/i.exec(line);
-    if (!prompt) return /^[^ @]+@[^ :]+:/.test(line) ? undefined : reported;
+    if (!prompt) return promptOnly || /^[^ @]+@[^ :]+:/.test(line) ? undefined : reported;
     const [, user, hostname, path, end] = prompt;
     if (!local(hostname) || (user === 'root') !== (end === '#') ||
         row.translateToString(true).trimEnd() !== line.trimEnd()) return;
     const home = user === 'root' ? '/root' : '/home/' + user;
-    return reported ?? directory(path.startsWith('~') ? home + path.slice(1) : path);
+    return (!promptOnly && reported) || directory(path.startsWith('~') ? home + path.slice(1) : path);
   }
   return {
     read, reset,
+    // An OSC 7 directory on its own does not imply an idle shell.
+    atPrompt: () => !!read(true),
     dispose() { reset(); osc.dispose(); lineFeed.dispose(); switched.dispose(); },
   };
 }
@@ -378,6 +380,10 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
     lastRows,
     unacknowledged = 0;
   const active = () => valid() && live && ws.readyState === WebSocket.OPEN;
+  // The displayed prompt can lag behind input or queued terminal output.
+  // Only trust it once xterm has parsed output after the latest activity.
+  let activity = 0, parsed = -1;
+  t.atPrompt = () => active() && !ws.bufferedAmount && parsed === activity && locationHint.atPrompt();
   function size() {
     if (!active()) return;
     const { cols, rows } = term;
@@ -388,6 +394,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   }
   const send = (data, binary = false) => {
     if (!active() || !data.length) return;
+    activity++;
     if (!binary && /[\r\n\x03\x04]/.test(data)) locationHint.reset();
     const bytes = inputBytes(data, binary);
     if (ws.bufferedAmount + bytes.length > 256 * 1024)
@@ -445,14 +452,15 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
     }
     if (typeof e.data === 'string' || !e.data.byteLength) return;
     const bytes = new Uint8Array(e.data);
+    const frame = ++activity;
     unacknowledged += bytes.byteLength;
-    if (unacknowledged < ackInterval) return term.write(bytes);
     // xterm parses writes in order. Acknowledge only when it finishes this
     // checkpoint, so the relay can pause a fast source behind a slow pane.
-    const ack = unacknowledged;
-    unacknowledged = 0;
+    const ack = unacknowledged >= ackInterval ? unacknowledged : 0;
+    if (ack) unacknowledged = 0;
     term.write(bytes, () => {
-      if (active()) ws.send(JSON.stringify({ ack }));
+      parsed = frame;
+      if (ack && active()) ws.send(JSON.stringify({ ack }));
     });
   };
   const retryHint =
@@ -469,6 +477,7 @@ function releaseTerminal(t) {
   t.editor = null;
   t.locationHint?.dispose();
   t.locationHint = null;
+  t.atPrompt = null;
   t.releaseDisplay?.();
   t.releaseDisplay = null;
   t.observer?.disconnect();

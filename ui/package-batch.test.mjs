@@ -47,7 +47,7 @@ async function fixture(user = 'root@pam', config = { packageBatchEnabled: true }
   const model = {
     node: 'alpha', active: () => true, owner: true, mapped: false, machines: [host('alpha')],
     label: t => t.name, invalidateReports: job => f.invalidations.push(job.id), results: () => null,
-    scan: indices => f.scans.push(indices),
+    scan: indices => { f.scans.push(indices); },
     openPackageShell: t => f.shells.push([t.key]), openAllPackageShells: rows => f.shells.push(rows.map(t => t.key)),
     helpers: {
       user: () => f.user, config: () => f.config,
@@ -58,7 +58,7 @@ async function fixture(user = 'root@pam', config = { packageBatchEnabled: true }
         if (action === 'status') return f.job;
         if (action === 'stop') return f.job = { ...f.job, state: 'stopping' };
         assert.equal(action, 'start');
-        f.job = makeJob(f.inventory.filter(t => body.targets.includes(t.key)));
+        f.job = { ...makeJob(f.inventory.filter(t => body.targets.includes(t.key))), mode: body.mode };
         if (f.start) return f.start();
         return f.job;
       },
@@ -73,6 +73,96 @@ async function fixture(user = 'root@pam', config = { packageBatchEnabled: true }
   await f.open();
   return f;
 }
+
+const refreshLists = () => find('[data-hr=refreshLists]');
+async function staleLists(overrides = {}) {
+  const f = await fixture();
+  const checked = Math.floor(Date.now() / 1000);
+  const report = {
+    checked, metadata: checked - 74 * 3600, metadataBasis: 'index', metadataState: 'stale',
+    refreshed: null, verified: false, partial: true, incomplete: false, issues: [],
+    packages: [], packageCount: 0, inventory: [['example:amd64', '1.0']], installedCount: 1,
+    ...overrides,
+  };
+  f.model.mapped = undefined;
+  f.model.machines = inventory.slice(0, 2);
+  f.model.results = g => g.vmid === 101 ? report : undefined;
+  f.calls.length = 0;
+  await f.open();
+  await click(find('[data-check-id="101"]'));
+  return f;
+}
+
+test('old lists alone show their age and a cancellable refresh for just this LXC', async () => {
+  const f = await staleLists();
+  const info = find('.hr-info');
+  assert.match(info.textContent, /74 hours/);
+  assert.doesNotMatch(info.textContent, /Needs verification|Update status uncertain/);
+  assert.equal(info.querySelector('.hr-why'), null);
+  await click(refreshLists());
+  assert.match(find('dialog').textContent, /app-101/);
+  assert.match(find('dialog').textContent, /No packages will be installed/);
+  assert.doesNotMatch(find('dialog').textContent, /app-201|Install upgrades/);
+  assert.equal(find('dialog input[type=radio]'), null);
+  assert.ok(control('start'));
+  await click('back');
+  assert.equal(find('dialog'), null);
+  assert.deepEqual(f.calls, [['status', {}], ['plan', {}]]);
+  assert.deepEqual(f.scans, []);
+});
+
+test('confirmed list refresh never upgrades and automatically checks only the refreshed LXC', async () => {
+  const f = await staleLists();
+  await click(refreshLists());
+  await click('start');
+  assert.deepEqual(f.calls.filter(([op]) => op === 'start'), [
+    ['start', { review: 'review', mode: 'refresh', targets: ['lxc:101'], confirm: true }],
+  ]);
+  assert.deepEqual(f.scans, []);
+  f.job = { ...makeJob([inventory[1]], 'finished'), mode: 'refresh' };
+  for (let attempts = 0; !f.scans.length && attempts < 60; attempts++)
+    await new Promise(resolve => setTimeout(resolve, 60));
+  assert.deepEqual(f.invalidations, ['job']);
+  assert.deepEqual(f.scans, [[1]]);
+  assert.equal(find('dialog'), null);
+});
+
+test('a failed list refresh keeps its error in view without scheduling another check', async () => {
+  const f = await staleLists();
+  f.start = () => {
+    f.job.state = 'finished';
+    Object.assign(f.job.targets[0], { state: 'failed', exitCode: 100, log: 'APT could not contact the mirror.' });
+    return f.job;
+  };
+  await click(refreshLists());
+  await click('start');
+  assert.match(find('dialog pre').textContent, /could not contact the mirror/);
+  assert.deepEqual(f.scans, []);
+});
+
+test('a changed or protected LXC cannot be refreshed from its previous report', async () => {
+  for (const change of [{ node: 'beta' }, { name: 'replacement' }, { reason: 'Protected machine' }]) {
+    const f = await staleLists();
+    f.inventory = inventory.map(t => t.vmid === 101 ? { ...t, ...change } : t);
+    await click(refreshLists());
+    assert.match(find('dialog').textContent, change.reason ? /Protected machine/ : /machine changed/i);
+    assert.ok(!control('start') || control('start').disabled);
+    assert.deepEqual(f.calls, [['status', {}], ['plan', {}]]);
+  }
+});
+
+test('a successful refresh supersedes unchanged package timestamps but preserves real errors', async () => {
+  const fresh = { refreshed: Math.floor(Date.now() / 1000) - 30, metadataState: 'fresh',
+    verified: true, partial: false };
+  await staleLists(fresh);
+  assert.doesNotMatch(find('.hr-info').textContent, /74 hours|Needs verification|Update status uncertain/);
+  assert.equal(find('.hr-info .hr-why'), null);
+  const issue = 'A repository release has expired.';
+  await staleLists({ ...fresh, verified: false, partial: true, incomplete: true, issues: [issue] });
+  assert.ok(find('.hr-info .hr-why').textContent.includes(issue));
+  await staleLists({ incomplete: true, issues: [issue] });
+  assert.ok(find('.hr-info .hr-why').textContent.includes(issue));
+});
 
 test('connect a missing host in the chooser and keep the original selection and mode', async () => {
   const f = await fixture();

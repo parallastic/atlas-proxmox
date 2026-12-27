@@ -2,21 +2,22 @@ import { disabledProps } from './page-help.js';
 import { createElement as h, createRoot, flushSync, memo, useLayoutEffect, useMemo, useRef, useState } from './react.js';
 import { Icon } from './react-ui.js';
 import { reveal } from './motion.js';
-import { PackageBatch } from './package-batch.js';
+import { usePackageBatch } from './package-batch.js';
 
 const now = () => Math.floor(Date.now() / 1000);
 const stamp = (t) => (t ? new Date(t * 1000).toLocaleString() : '—');
+// APT keeps the repository's timestamp when an index hasn't changed.
+const listTime = r => Math.max(r.metadata || 0, r.refreshed || 0);
+const oldLists = r => r.metadata && (r.metadataState === 'stale' || now() - listTime(r) > 172800);
+const age = r => Math.max(48, Math.floor((now() - listTime(r)) / 3600)) + ' hours';
+const onlyOldLists = r => !!r && oldLists(r) && !r.incomplete && !r.issues?.length &&
+  r.checked && now() - r.checked <= 86400 && r.packageCount === r.packages.length;
 
 function verification(r) {
   const list = [];
   if (!r.metadata || r.metadataState === 'missing')
     list.push('Can’t tell when APT last updated its lists. Check the package lists and the machine’s clock.');
-  else if (r.metadataState === 'stale' || now() - r.metadata > 172800)
-    list.push(
-      'The APT index is ' +
-        Math.max(48, Math.floor((now() - r.metadata) / 3600)) +
-        ' hours old. Refresh package lists on this machine.',
-    );
+  else if (oldLists(r)) list.push('Package lists are ' + age(r) + ' old. Refresh them on this machine.');
   if (now() - r.checked > 86400) list.push('Last checked over 24 hours ago. Select “Check now” to refresh.');
   if (r.issues?.length) list.push(...r.issues);
   if (!list.length && !r.verified)
@@ -28,7 +29,7 @@ function verification(r) {
 const reportStale = (r) =>
   !r.metadata ||
   r.metadataState !== 'fresh' ||
-  now() - r.metadata > 172800 ||
+  oldLists(r) ||
   !r.checked ||
   now() - r.checked > 86400;
 const reportIssue = (r) => !!r && (r.error || reportStale(r) || !r.verified || r.partial);
@@ -111,6 +112,7 @@ const tabs = {
 const brief = (r) => {
   if (!r) return 'Not checked';
   if (r.error) return 'Check failed';
+  if (onlyOldLists(r)) return 'Lists ' + age(r) + ' old' + (r.packageCount ? ' · ' + r.packageCount + ' found' : '');
   if (reportIssue(r))
     return 'Needs verification' + (r.packageCount ? ' · ' + r.packageCount + ' found' : '');
   const security = r.packages.filter((p) => p.security).length;
@@ -120,7 +122,8 @@ const matches = (r, filter) => {
   if (filter === 'all') return true;
   if (filter === 'unchecked') return !r;
   if (filter === 'failed') return !!r?.error;
-  if (filter === 'verify') return !!reportIssue(r);
+  if (filter === 'refresh') return !!r && !!oldLists(r);
+  if (filter === 'verify') return !!reportIssue(r) && !onlyOldLists(r);
   if (!r || r.error) return false;
   if (filter === 'updates') return r.packageCount > 0;
   if (filter === 'held') return !!r.holds?.length || r.packages.some((p) => p.held);
@@ -141,7 +144,7 @@ const packageFilters = {
 
 const scopes = {
   all: 'All machines', updates: 'Updates found', security: 'Security updates', held: 'Held packages',
-  verify: 'Needs verification', failed: 'Check failed', unchecked: 'Not checked',
+  refresh: 'Old lists', verify: 'Needs verification', failed: 'Check failed', unchecked: 'Not checked',
 };
 const sorting = { default: 'Recommended', name: 'Name A–Z', reverse: 'Name Z–A' };
 const commands = [
@@ -177,6 +180,7 @@ function Coverage({ reports, scope, narrow }) {
     ['updates', 'With updates'],
     ['security', 'Security updates'],
     ['held', 'With holds'],
+    ['refresh', 'Old lists'],
     ['verify', 'Needs verification'],
   ];
   return h('div', { className: 'hr-counts hr-coverage', 'aria-label': 'Filter machines by package status' },
@@ -199,7 +203,8 @@ function Targets({ model, reports, visible, selected, pending, scope, query, nar
     h('div', { className: 'hr-machines', ref: list, role: 'region', 'aria-label': 'Machines', tabIndex: 0 },
       model.machines.map((g, idx) => {
         const r = reports[idx];
-        const tone = r?.error ? 'hr-red' : reportIssue(r) || r?.packageCount ? 'hr-amber' : r ? 'hr-green' : '';
+        const tone = r?.error ? 'hr-red' : onlyOldLists(r) && !r.packageCount ? ''
+          : reportIssue(r) || r?.packageCount ? 'hr-amber' : r ? 'hr-green' : '';
         return h('button', {
           key: idx, type: 'button', className: 'hr-check' + (idx === pending ? ' hr-checking' : ''),
           'data-machine': idx, 'data-check-id': g.vmid || 0, 'aria-pressed': idx === selected,
@@ -211,7 +216,7 @@ function Targets({ model, reports, visible, selected, pending, scope, query, nar
       h('div', { className: 'hr-empty', hidden: !!visible.length }, 'No matching machines.')));
 }
 
-function ReportInfo({ model, report: r, title, checking, showCommands }) {
+function ReportInfo({ model, report: r, title, checking, showCommands, batch }) {
   const { helpers, node, copy } = model;
   if (!r) return h('div', { className: 'hr-note' }, icon('Info'), h('span', null,
     checking ? 'Comparing installed versions with APT lists…'
@@ -223,9 +228,18 @@ function ReportInfo({ model, report: r, title, checking, showCommands }) {
       helpers.go && action('cluster', 'Check host connection', connect));
   }
   const review = reportIssue(r);
+  const old = onlyOldLists(r);
+  const refresh = batch.denied
+    ? action('showCommands', 'View commands', showCommands, { title: batch.denied }, icon('SquareTerminal'))
+    : action('refreshLists', 'Refresh lists', batch.refresh, disabledProps(batch.blocked), icon('RefreshCw', 14));
+  if (old) return h('div', { className: 'hr-meta hr-list-age' },
+    h('div', null, h('strong', null, 'Package lists are ', age(r), ' old'),
+      h('small', null, r.packageCount ? r.packageCount + ' found in saved lists' : 'No updates in saved lists',
+        ' · Checked ', stamp(r.checked))),
+    refresh);
   const summary = r.metadataState === 'missing' ? 'Package index missing'
     : r.packageCount ? r.packageCount + (review ? ' candidates in cached lists' : ' available')
-      : review ? 'Update status uncertain' : 'No newer versions in local lists';
+      : review ? 'Incomplete package check' : 'No updates found';
   const why = verification(r);
   if (r.packageCount > r.packages.length)
     why.push('Showing ' + r.packages.length + ' of ' + r.packageCount + ' candidates. Check this machine directly for the rest.');
@@ -233,10 +247,12 @@ function ReportInfo({ model, report: r, title, checking, showCommands }) {
     h('div', { key: 'meta', className: 'hr-meta' },
       h('strong', { className: review ? 'hr-amber' : r.packageCount ? '' : 'hr-green' }, summary),
       h('small', null, 'Checked ', stamp(r.checked), ' · ',
-        r.metadataBasis === 'index' ? 'Newest package index ' : 'Index estimate ', stamp(r.metadata))),
+        r.refreshed && r.refreshed >= r.metadata ? 'Lists refreshed ' :
+          r.metadataBasis === 'index' ? 'Newest package index ' : 'Index estimate ', stamp(listTime(r)))),
     why.length > 0 && h('div', { key: 'why', className: 'hr-why' },
       h('strong', null, 'Needs verification'),
       h('ul', null, why.map((message, idx) => h('li', { key: idx }, message))),
+      !batch.denied && (oldLists(r) || !r.metadata) && refresh,
       action('showCommands', 'View commands', showCommands),
       action('copyIssues', 'Copy reasons', () => copy(title + ' · ' + stamp(r.checked) + '\n' + why.join('\n')))),
   ];
@@ -306,9 +322,9 @@ function listText(report, mode, all, shown) {
         : 'The dpkg log is unavailable.'
       : mode === 'installed'
         ? 'Couldn’t read the list of installed packages.'
-        : reportIssue(report)
-          ? 'No newer versions appeared in the local lists. Check that the lists are up to date.'
-          : 'No newer versions in the local lists.';
+        : onlyOldLists(report) ? 'Refresh lists to check the repositories for newer versions.'
+          : reportIssue(report) ? 'No candidates to display. Review the check above.'
+            : 'No newer versions in the local lists.';
   return { caption, emptyText };
 }
 
@@ -381,8 +397,8 @@ const PackageList = memo(function PackageList({ mode, all, report, shown, setFil
       className: 'hr-versions' + (mode === 'installed' ? ' hr-installed' : ''),
       ref: list, onScroll: syncScroll, 'data-mode': mode, role: 'region', tabIndex: 0, 'aria-label': 'Package list',
     },
-      summary && h('div', { className: 'hr-result-count' }, summary.caption),
-      summary && h('div', { className: 'hr-row hr-columns' },
+      summary && all.length > 0 && h('div', { className: 'hr-result-count' }, summary.caption),
+      summary && all.length > 0 && h('div', { className: 'hr-row hr-columns' },
         headings[mode].map(text => h('span', { key: text }, text))),
       summary && !shown.length && h('div', { className: 'hr-empty' }, summary.emptyText),
       chunks),
@@ -399,7 +415,8 @@ function Packages({ model, report, title, filters, setFilters, check }) {
   const shown = useMemo(() => all ? selectRows(all, filters) : [], [all, filters]);
   function copyFiltered() {
     const details = reportIssue(report) ? ' (unverified)\n' + verification(report).join('\n') : '';
-    const header = [model.node, title, tabs[mode], stamp(report.checked), 'Index ' + stamp(report.metadata)].join(' · ');
+    const header = [model.node, title, tabs[mode], stamp(report.checked), 'Index ' + stamp(report.metadata),
+      ...(report.refreshed ? ['Lists refreshed ' + stamp(report.refreshed)] : [])].join(' · ');
     return model.copy(header + details + '\n' + headings[mode].join('\t') + '\n'
       + shown.map(row => row.cells.join('\t')).join('\n'));
   }
@@ -412,7 +429,7 @@ function Packages({ model, report, title, filters, setFilters, check }) {
       Object.entries(tabs).map(([tab, text]) =>
         action(tab, text + (rows && tab !== 'sources' ? ' · ' + rows[tab].length : ''),
           () => activate(tab), { key: tab, 'aria-pressed': tab === mode }))),
-    h('div', { key: 'filters', className: 'hr-toolbar hr-pkg-filters', hidden: !rows },
+    h('div', { key: 'filters', className: 'hr-toolbar hr-pkg-filters', hidden: !all?.length },
       search('Package, version or source', query, value => setFilters({ ...filters, query: value })),
       h('span', { className: 'hr-pkg-options' },
         picker('packageFilter', 'Package filter', packageFilters[mode], filter, value => setFilters({ ...filters, filter: value }))),
@@ -454,7 +471,7 @@ function HostAccess({ model, access, verify, connect }) {
       !pending && h('small', null, 'Checks read local APT lists. Nothing is downloaded or installed.')));
 }
 
-function Details({ model, selected, pending, report, filters, setFilters, check, access, verify, connect }) {
+function Details({ model, selected, pending, report, filters, setFilters, check, access, verify, connect, batch }) {
   const { helpers, node, machines, copy } = model;
   const g = machines[selected];
   const title = model.label(g);
@@ -480,7 +497,7 @@ function Details({ model, selected, pending, report, filters, setFilters, check,
         access === 'ready' && action('checkOne', 'Check now', check, disabledProps(pending != null && 'Wait for the current package check to finish.'), icon('RefreshCw', 14)))),
     access !== 'ready' ? h(HostAccess, { model, access, verify, connect })
       : h('div', { className: 'hr-info' },
-        h(ReportInfo, { model, report, title, checking: selected === pending, showCommands })),
+        h(ReportInfo, { model, report, title, checking: selected === pending, showCommands, batch })),
     access === 'ready' && report && !report.error && h(Packages, { model, report, title, filters, setFilters, check }),
     h(Commands, { title, copy, commandRef,
       open: terminal && helpers.copyToConsole && ((command, source) => helpers.copyToConsole(g, command, source)) }));
@@ -567,6 +584,16 @@ function Updates({ model }) {
     setScope(id);
     setQuery(text);
   }
+  const batch = usePackageBatch({ model, verify, machine: machines[displayed], checking: pending != null,
+    recheck: ready && pending == null && (targets => {
+      narrow('all', '');
+      run(machines.flatMap((machine, idx) => targets.some(t => t.node === node && t.type === machine.type &&
+        t.vmid === machine.vmid && ['succeeded', 'failed'].includes(t.state)) ? [idx] : []));
+    }),
+    invalidate: job => {
+      model.invalidateReports?.(job);
+      setProgress(current => ({ ...current }));
+    } });
   return h('section', { className: 'card hr-section hr-plan hr-updates',
     onClickCapture: e => {
       if (!active()) {
@@ -585,16 +612,7 @@ function Updates({ model }) {
         ready && action('checkAll', visible.length === machines.length ? 'Check all' : 'Check filtered',
           () => run(visible), disabledProps(pending != null
             ? 'A package check is already running.' : !visible.length && 'No machines match the current filters.'), icon('RefreshCw')),
-        h(PackageBatch, { model, verify, machine: machines[displayed], checking: pending != null,
-          recheck: ready && pending == null && (targets => {
-            narrow('all', '');
-            run(machines.flatMap((machine, idx) => targets.some(t => t.node === node && t.type === machine.type &&
-              t.vmid === machine.vmid && ['succeeded', 'failed'].includes(t.state)) ? [idx] : []));
-          }),
-          invalidate: job => {
-            model.invalidateReports?.(job);
-            setProgress(current => ({ ...current }));
-          } }))),
+        batch.controls)),
     ready && h(Coverage, { reports, scope, narrow }),
     h('div', { className: 'hr-summary hr-check-status', role: 'status' },
       ready ? status : machines.length + (machines.length === 1 ? ' host' : ' machines') + ' on ' + node + ' · Package checks require host access.'),
@@ -604,7 +622,7 @@ function Updates({ model }) {
         ? h('div', { className: 'hr-update-main' }, h('div', { className: 'hr-empty' },
           h('p', null, 'No machines match these filters.'),
           action('clearMachineFilters', 'Clear filters', () => narrow('all', ''))))
-        : h(Details, { model, selected: displayed, pending, access, verify, connect, report: reports[displayed],
+        : h(Details, { model, selected: displayed, pending, access, verify, connect, batch, report: reports[displayed],
           filters, setFilters, check: () => run([displayed]) })));
 }
 

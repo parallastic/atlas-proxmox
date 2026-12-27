@@ -9,19 +9,21 @@ import collections, fcntl, json, os, re, subprocess, sys, tempfile, time
 directory, job, mode = sys.argv[1:]
 tail = collections.deque(maxlen=120)
 phase = "starting"
-def publish(state, **fields):
-    data = dict(state=state, phase=phase, log="\n".join(tail)[-12000:], **fields)
+def store(filename, data):
     name = None
     try:
         with tempfile.NamedTemporaryFile(dir=directory, mode="w", delete=False) as out:
             name = out.name
             json.dump(data, out)
-        os.replace(name, os.path.join(directory, job))
+        os.replace(name, os.path.join(directory, filename))
     except OSError:
         if name:
             try: os.unlink(name)
             except OSError: pass
         raise
+
+def publish(state, **fields):
+    store(job, dict(state=state, phase=phase, log="\n".join(tail)[-12000:], **fields))
 
 # Serialize Atlas workers on this machine. APT still enforces its own locks.
 lock = os.open(directory, os.O_DIRECTORY | os.O_RDONLY)
@@ -39,6 +41,9 @@ if mode == "upgrade":
                               "-o", "APT::Get::AllowUnauthenticated=false", "upgrade"]))
 for phase, args in steps:
     publish("running")
+    if phase == "refresh":
+        # Do not reuse a prior success during a new or interrupted download.
+        store("lists", False)
     try:
         proc = subprocess.Popen(["/usr/bin/apt-get", "-o", "Acquire::Retries=0",
                                  "-o", "Dpkg::Use-Pty=0", *args], env=env,
@@ -67,6 +72,10 @@ for phase, args in steps:
             except OSError: pass
             next_write = time.monotonic() + 0.5
     code = proc.wait()
+    if phase == "refresh":
+        # An unchanged repository can leave old Packages file dates in place.
+        # Record the strict update result separately from any upgrade result.
+        store("lists", code == 0)
     if code != 0:
         publish("failed", exitCode=code, message="APT " + phase + " failed. Review the output before retrying.")
         sys.exit(1)

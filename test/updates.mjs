@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { packageProbe, updateCommand, updateReport } from '../src/updates.mjs';
@@ -23,6 +23,27 @@ const base = {
 const pkg = { name: 'demo:amd64', installed: '1:2.0~rc1-1', candidate: '1:2.0-1', security: true, held: true };
 const log = { date: '2026-01-01 12:03:04', name: 'demo:amd64', from: '1.2.3', to: '1.2.4' };
 const report = (extra) => updateReport({ ...base, ...extra }, check, now);
+test('only recent successful refreshes with existing package indexes clear the age warning', () => {
+  const old = { metadata: now - 74 * 3600, metadataBasis: 'index' };
+  assert.equal(report(old).incomplete, false);
+  const recent = { ...old, refreshed: now - 60 };
+  assert.equal(report(recent).verified, true);
+  assert.equal(report(recent).metadata, old.metadata);
+  assert.equal(report(recent).refreshed, now - 60);
+  assert.equal(report(recent).metadataState, 'fresh');
+  for (const refreshed of [null, '123', now + 301, now - 49 * 3600])
+    assert.equal(report({ ...old, refreshed }).metadataState, 'stale');
+  for (const metadata of [null, 0, now + 301]) {
+    const missing = report({ ...recent, metadata });
+    assert.equal(missing.metadataState, 'missing');
+    assert.equal(missing.verified, false);
+  }
+  for (const reason of ['expired', 'refresh', 'bindings']) {
+    const result = report({ ...recent, issues: [['', reason]] });
+    assert.equal(result.verified, false);
+    assert.equal(result.incomplete, true);
+  }
+});
 test('only pinned numeric targets can enter a fixed read-only, low priority command', () => {
   assert.doesNotMatch(packageProbe, /'|apt-get|apt update|\.commit\(|\.update\(/);
   const host = updateCommand({});
@@ -96,11 +117,16 @@ test('APT candidates, exact architectures, trusted origins, held state and recen
   const tmp = mkdtempSync(join(tmpdir(), 'atlas-updates-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const lists = join(tmp, 'lists'),
-    history = join(tmp, 'dpkg.log');
+    history = join(tmp, 'dpkg.log'),
+    atlasStamp = join(tmp, 'atlas-stamp'),
+    aptStamp = join(tmp, 'apt-stamp');
   mkdirSync(lists);
   const invoke = (rows) => {
     const program = packageProbe
       .replaceAll('/var/lib/apt/lists', lists)
+      .replaceAll('/run/atlas-package-jobs/lists', atlasStamp)
+      .replaceAll('/var/lib/apt/periodic/update-success-stamp', aptStamp)
+      .replace('info.st_uid == 0', 'info.st_uid == os.getuid()')
       .replaceAll('/var/log/dpkg.log', history);
     const child = spawnSync('python3', ['-I', '-B', '-c', fixture + program], {
       input: JSON.stringify(rows),
@@ -159,6 +185,21 @@ test('APT candidates, exact architectures, trusted origins, held state and recen
   utimesSync(join(lists, 'repo_Packages.xz'), 1, 1);
   writeFileSync(join(lists, 'new-unrelated-file'), '');
   assert.equal(invoke([['same', 'amd64', '1.0', '1.0']]).metadataState, 'stale');
+  const recheck = () => invoke([['same', 'amd64', '1.0', '1.0']]);
+  writeFileSync(atlasStamp, 'true', { mode: 0o600 });
+  assert.equal(recheck().verified, false, 'expired releases remain visible');
+  rmSync(join(lists, 'secret_InRelease'));
+  assert.equal(recheck().verified, true, 'refresh validates unchanged package files');
+  writeFileSync(atlasStamp, 'false');
+  assert.match(recheck().issues[0], /refresh/);
+  writeFileSync(aptStamp, '', { mode: 0o644 });
+  utimesSync(atlasStamp, 2, 2);
+  assert.equal(recheck().verified, true, 'more recent APT success supersedes a failed job');
+  chmodSync(aptStamp, 0o666);
+  assert.equal(recheck().verified, false);
+  rmSync(atlasStamp);
+  symlinkSync(aptStamp, atlasStamp);
+  assert.equal(recheck().refreshed, null);
 });
 
 test('candidate versions must agree with the dpkg inventory and source labels exclude URLs', () => {
@@ -185,6 +226,7 @@ test('old host helpers and expanded candidate reports have explicit completeness
   const packages = Array.from({ length: 350 }, (_, i) => ({ ...pkg, name: 'p' + i + ':amd64' }));
   const old = report({ packages: packages.slice(0, 200), packageCount: 350 });
   assert.equal(old.partial, true);
+  assert.equal(old.incomplete, true);
   assert.equal(old.metadataBasis, 'legacy');
   const full = report({ packages, packageCount: 350 });
   assert.equal(full.packages.length, 350);

@@ -209,13 +209,16 @@ export function createWorkspace({
 
   const switchLabel = (g, shell = '') =>
     g.type === 'node' ? g.node + shell + ' · Host' : name(g) + shell + ' · ' + label(g);
+  const switchKind = g => g.type === 'node' ? 'Host' : kind(g) + ' ' + g.vmid;
 
   function switchOptions(open) {
     const active = new Set(open.map(t => String(t.g.vmid)));
     const group = (title, items) => items.length ? `<optgroup label="${title}">${items.join('')}</optgroup>` : '';
     const option = (g, id, reason = '', shell = '') => {
       const text = switchLabel(g, shell) + (reason ? ' · ' + reason : '');
-      return `<option value="${esc(id)}"${reason ? ' disabled' : ''}>${esc(text)}</option>`;
+      const primary = (g.type === 'node' ? g.node : name(g)) + shell;
+      const detail = [g.type === 'node' ? '' : g.node, reason].filter(Boolean).join(' · ');
+      return `<option value="${esc(id)}" data-kind="${esc(switchKind(g))}" data-name="${esc(primary)}" data-detail="${esc(detail)}"${reason ? ' disabled' : ''}>${esc(text)}</option>`;
     };
     const running = open.map(t => option(t.g, t.id, t.parked ? 'Offline' : '', t.shell ? ' #' + t.shell : ''));
     const hosts = [], containers = [], vms = [];
@@ -274,8 +277,11 @@ export function createWorkspace({
         return canClosePanel(panelKey(t.id));
       };
       if (!canLeave()) return;
-      if (t.panel || ['Connected', 'Connecting'].includes(t.el.dataset.state)) {
-        const message = `Disconnect ${titleFor(t)} and open ${option.label} in its place? Running commands may stop.` +
+      const state = t.el.dataset.state;
+      const idle = state === 'Connected' && t.atPrompt?.();
+      if (!idle && (t.panel || state === 'Connected' || state === 'Connecting')) {
+        const message = `Disconnect ${titleFor(t)} and open ${option.label} in its place?` +
+          (t.native && state === 'Connected' ? ' Running commands may stop.' : '') +
           (t.panel ? ' Its companion panel will also close.' : '');
         if (!await ask(message, { title: 'Switch console?', confirmLabel: 'Switch console' })) return;
         if (tiles.get(t.id) !== t || !canLeave()) return;
@@ -871,7 +877,10 @@ export function createWorkspace({
     el.innerHTML = `<div class="ac-bar">
       <span class="ac-grip" tabindex="0" role="slider" aria-valuemin="1" title="Drag onto a pane or use arrow keys to swap"></span>
       <span class="ac-indicator" role="status"></span><div class="ac-meta">
-        <div class="select ac-switch"><h2></h2><select class="ac-target"></select>${i('ChevronDown', 14)}</div>
+        <div class="select ac-switch" data-type="${g.type}">
+          ${i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 15)}
+          <h2></h2>${g.type === 'node' ? '' : '<small>' + esc(switchKind(g)) + '</small>'}
+          <select class="ac-target"></select>${i('ChevronDown', 14)}</div>
         <span class="ac-usage"><span>CPU <b>—</b></span><span>RAM <b>—</b></span></span>
       </div>
 <div class="ac-quick">
