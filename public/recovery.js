@@ -1,3 +1,4 @@
+import { isOwner } from './access.js';
 import { ask } from './dialogs.js';
 
 const demoData = new Map();
@@ -8,7 +9,7 @@ export function canRecover(g, kind, h) {
   const config = h.config();
   if (config.protectedIds?.includes(+g.vmid)) return false;
   if (kind === 'snapshot') return h.demo || !!config.snapshotEnabled;
-  return kind === 'backup' && (h.demo || (!!config.backupEnabled && h.user() === 'root@pam'));
+  return kind === 'backup' && (h.demo || (!!config.backupEnabled && isOwner(h)));
 }
 
 export function demoRecoverySnapshots(g) {
@@ -246,7 +247,7 @@ export async function showRecovery(g, kind, h) {
     const allowed =
       !info.unavailable &&
       !cfg.protectedIds?.includes(+g.vmid) &&
-      (demo || (cfg.rollbackEnabled && cfg.snapshotEnabled && cfg.powerEnabled && account === 'root@pam'));
+      (demo || (cfg.rollbackEnabled && cfg.snapshotEnabled && cfg.powerEnabled && isOwner(h)));
     draw(`<div class="rc-buttons">${canRecover(g, 'snapshot', h) ? button('new', 'Take snapshot') : ''}${canRecover(g, 'backup', h) ? button('backup', 'Back up') : ''}</div>
       ${allowed ? '' : '<p>Snapshot restore is locked. Check the machine state, protection and administrator settings.</p>'}
       <p>${info.snapshots.length ? info.snapshots.length + ' snapshot' + (info.snapshots.length === 1 ? '' : 's') + ' · Newest first' : 'No snapshots yet.'}</p>

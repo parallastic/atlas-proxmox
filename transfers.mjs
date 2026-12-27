@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 // One upload per Atlas instance. Only an authenticated session may access its own job.
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
@@ -72,11 +73,7 @@ export function createTransfers({ base, ca, app, pve, Problem, check, isActive, 
 
   async function checkSpace(remaining) {
     const stat = await statfs(tmpdir());
-    check(
-      stat.bavail * stat.bsize >= remaining + reserve,
-      507,
-      'Not enough temporary space on the Atlas server.',
-    );
+    check(stat.bavail * stat.bsize >= remaining + reserve, 507, 'Not enough temporary space on the Atlas server.');
   }
   function checkAvailable(avail, size, location) {
     const bytes = typeof avail === 'string' && /^\d+$/.test(avail) ? Number(avail) : avail;
@@ -112,7 +109,7 @@ export function createTransfers({ base, ca, app, pve, Problem, check, isActive, 
     checkAvailable(target.avail, size, 'the destination storage');
     // Only the host administrator needs the additional node status query.
     // Storage-only accounts may not be allowed to inspect the node.
-    if (session.username === 'root@pam') {
+    if (isOwner(session)) {
       const host = await pve('/nodes/' + node + '/status', session);
       valid(job);
       checkAvailable(host?.rootfs?.avail, size, 'the Proxmox host for temporary files');
@@ -188,11 +185,7 @@ export function createTransfers({ base, ca, app, pve, Problem, check, isActive, 
     );
     job.busy = true;
     try {
-      check(
-        /^application\/octet-stream$/i.test(req.headers['content-type'] || ''),
-        415,
-        'Send binary file data.',
-      );
+      check(/^application\/octet-stream$/i.test(req.headers['content-type'] || ''), 415, 'Send binary file data.');
       const expected = Math.min(chunkSize, job.size - job.received);
       const bytes = await readBody(req, expected);
       check(bytes.length === expected, 400, 'Incomplete file chunk.');

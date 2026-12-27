@@ -1,3 +1,4 @@
+import { isOwner } from './access.js';
 import { demoRecoverySnapshots } from './recovery.js';
 
 export function createManagement({
@@ -116,7 +117,7 @@ export function createManagement({
   }
 
   const realm = (u) => u.userid.split('@').at(-1);
-  const allowedAccess = (u) => demo || user() === 'root@pam' || user() === u.userid;
+  const allowedAccess = (u) => isOwner({ demo, user, config }) || user() === u.userid;
   const expiresSoon = (u) =>
     state(u) === 'Enabled' && Number(u.expire) > 0 && u.expire * 1000 - Date.now() <= 30 * 86400000;
   const names = (u) => [u.firstname, u.lastname].filter(Boolean).join(' ');
@@ -385,7 +386,10 @@ export function createManagement({
         inspectAccess(u);
       });
     };
-    if (!enabled('profileEnabled') || (!demo && !u.editable)) {
+    if (
+      !enabled('profileEnabled') ||
+      (!demo && (!u.editable || (u.userid === 'root@pam' && user() !== 'root@pam')))
+    ) {
       modal(esc(u.userid), actions + meta([...identity, ...entries.map(([k, label]) => [label, u[k] || '—'])]));
       bind();
       return;

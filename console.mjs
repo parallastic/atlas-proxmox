@@ -169,7 +169,7 @@ export function createConsole({ base, ca, app, pve, getSession, check, protected
       }
       if (!valid(session) || getSession(req) !== session || entry.expires <= Date.now()) return finish(403);
       connected = true;
-      entry.expires = session.expires;
+      entry.expires = Infinity; // Reservation redeemed. Follow the session’s rolling idle deadline.
       clearTimeout(timer);
       // Relay uncompressed frames and only the headers needed by the browser.
       socket.write(

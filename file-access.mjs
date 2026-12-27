@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -59,7 +60,7 @@ export function createFileAccess({ env, targets, permitted, check, isActive, pve
   async function handle(session, body) {
     const authorize = () =>
       check(
-        enabled && isActive(session) && session.username === 'root@pam',
+        enabled && isActive(session) && isOwner(session),
         403,
         'Only the host administrator can manage file permissions.',
       );

@@ -126,7 +126,7 @@ function commands(target, helpers) {
     add('Console settings', 'SlidersHorizontal', button('options'));
     add(button('focus')?.getAttribute('aria-label') || 'Focus console', 'Monitor', button('focus'));
     add(button('full')?.getAttribute('aria-label') || 'Full screen', 'Scan', button('full'));
-    machineActions(tile, Number(tile.dataset.acId));
+    if (!tile.dataset.acId.startsWith('node:')) machineActions(tile, Number(tile.dataset.acId));
     add('Close console', 'X', button('close'));
   } else if (boot || reportMachine) {
     const el = boot || reportMachine;
@@ -156,14 +156,21 @@ function commands(target, helpers) {
     const side = machine.matches('.sideconsole');
     heading = machine.querySelector('.name,.sidejump span,.pinlink span')?.textContent;
     const id = Number(machine.dataset.id || machine.dataset.tile);
-    if (!Number.isSafeInteger(id) || id < 1) return;
-    if (side) add('Show console', 'SquareTerminal', machine.querySelector('[data-action=jumpConsole]'));
-    else add('Open details', 'Info', machine);
-    machineActions(machine, id);
-    if (side) add('Close console', 'X', machine.querySelector('[data-action=closeConsole]'));
+    if (side && machine.dataset.tile?.startsWith('node:')) {
+      add('Show host shell', 'SquareTerminal', machine.querySelector('[data-action=jumpConsole]'));
+      add('Close host shell', 'X', machine.querySelector('[data-action=closeConsole]'));
+    } else {
+      if (!Number.isSafeInteger(id) || id < 1) return;
+      if (side) add('Show console', 'SquareTerminal', machine.querySelector('[data-action=jumpConsole]'));
+      else add('Open details', 'Info', machine);
+      machineActions(machine, id);
+      if (side) add('Close console', 'X', machine.querySelector('[data-action=closeConsole]'));
+    }
   } else if (node) {
     heading = node.dataset.node;
     add('Open node', 'Server', node);
+    if (helpers.canHostShell?.(heading))
+      add('Host Shell', 'SquareTerminal', node, () => helpers.hostShell(node.dataset.node));
     if (helpers.goNode) {
       const links = helpers.canReport?.()
         ? {
@@ -177,7 +184,13 @@ function commands(target, helpers) {
             updates: 'Updates',
             errors: 'Error logs',
           }
-        : { overview: 'Overview', guests: 'Containers & VMs', storage: 'Storage' };
+        : {
+            overview: 'Overview',
+            guests: 'Containers & VMs',
+            storage: 'Storage',
+            ...(helpers.canHost?.() ? { updates: 'Updates' } : {}),
+            ...(helpers.canInspectContainers?.() ? { errors: 'Container errors' } : {}),
+          };
       for (const [key, title] of Object.entries(links))
         add(title, 'ChevronRight', node, () => helpers.goNode(node.dataset.node, key));
       if (helpers.isMapped?.(node.dataset.node))
@@ -200,7 +213,8 @@ function commands(target, helpers) {
       (b) => b.dataset.store === heading,
     );
     add('Browse storage', 'FolderOpen', store);
-    if (helpers.canReport?.()) add('Host folder sizes', 'Folder', volume, helpers.showSpace);
+    if (helpers.canHost?.() || helpers.canReport?.())
+      add('Host folder sizes', 'Folder', volume, helpers.showSpace);
     add('Refresh storage', 'RefreshCw', document.querySelector('header [data-action=refresh]'));
   } else if (metric) {
     heading = metric.firstElementChild.textContent;

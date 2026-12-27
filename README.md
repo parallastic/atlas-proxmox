@@ -4,7 +4,11 @@ Atlas runs on its own address alongside Proxmox VE. Use your Proxmox account to 
 
 For an existing installation, see [Feature settings](#feature-settings) and [Automatic host sign-in](#automatic-host-sign-in). For a fresh install, start with [Install on your own network](#install-on-your-own-network).
 
-## Version 4.2.0
+## Version 4.3.0
+
+The terminal installer detects the machine where it runs. Use a Proxmox node to pick or create an LXC, run the wizard inside a container, or choose Docker Compose on a separate Linux machine.
+
+Open **Consoles → Add console → Host Shell** to work on a node. Set **Preferences → Sign out when idle** to change the one-hour default. Optional [named Linux accounts and sudo](#named-linux-accounts-and-sudo) let operators use their own host identity. Existing root installations need no new helper.
 
 Check the version next to the Atlas logo. Click CPU, memory, root disk or running machines in **Overview** for details. In **Preferences**, choose **Sidebar pages → Customize** to show or hide shortcuts. **Live · 1 second** requests visible readings once per second. Proxmox can report the same reading several times. Folder scans and package queries run only on request.
 
@@ -12,7 +16,7 @@ Check the version next to the Atlas logo. Click CPU, memory, root disk or runnin
 
 ## Install on your own network
 
-Atlas runs on a separate Linux machine with Docker Compose v2. Choose a machine your own reverse proxy can reach. Use your own Proxmox server, network and login. The original Proxmox site stays available. The demo is optional.
+Atlas runs inside a Linux container or on a separate Linux machine with Docker Compose v2. Choose a private address that your reverse proxy can reach. Use your own Proxmox server, network and login. The original Proxmox site stays available. The demo is optional.
 
 ### Get Atlas
 
@@ -21,19 +25,37 @@ Atlas runs on a separate Linux machine with Docker Compose v2. Choose a machine 
 
 ### Run setup
 
-Use a private installation directory accessible only to its owner. Install Bash, Docker with Compose v2, curl, flock and OpenSSL. Git and the OpenSSH client are needed for private clone updates. On the Atlas machine run this once if the helper has not run it already.
+Review the downloaded scripts first. Keep the installation directory private. From a trusted shell in the extracted directory or checkout, run the following command.
 
 ```sh
 bash setup.sh
 ```
 
-1. Enter the private IPv4 address of the **Atlas Docker host** and a port. The default port is `8787`. If the proxy runs directly on that same host network, enter `127.0.0.1` to keep the HTTP port on loopback. A Newt container has a separate loopback by default.
+The installer shows your environment and the available choices. Use `bash setup.sh --detect` to print the detected environment or `bash setup.sh --preview` for an introduction without changing settings. Set `NO_COLOR=1` for a monochrome terminal.
+
+| Where you run it | What to choose |
+|---|---|
+| Proxmox host as root | **Existing LXC** lists local containers. Pick a running ID, check its hostname and type `INSTALL <id>`. **Create an LXC** proposes an available cluster ID and checks it again before creation. |
+| Inside a supported LXC as root | **Native install** runs Atlas as a systemd service in that container. You can also use an existing Docker installation. |
+| Other Linux machine | **Guided install** uses Docker Compose v2. **Prepare only** writes settings for a later start. |
+
+**New LXC.** Choose an unused ID, hostname, storage pool, Linux bridge with DHCP and optional VLAN. Review the template and resources. The proposed container is unprivileged with one vCPU, 768 MiB RAM, 8 GiB of disk and start on boot. The wizard selects an installed Debian 13 or 12 standard template for the node architecture. If needed it offers a catalog download. Typing `CREATE <id>` authorizes the listed download, creation and startup. The installer leaves the new container in place if you cancel or a later step fails. Fix any network or prerequisite problem, then choose **Existing LXC** to retry. Reserve its DHCP address before relying on the proxy target.
+
+**Native LXC.** Use a trusted, preferably dedicated Debian 12, Debian 13 or Ubuntu 24.04 container with systemd and access to package sources. From the host, the wizard copies the release and public cluster CA to a temporary directory through `pct exec`. Git credentials, private keys, existing settings and file maps stay behind. The LXC can install missing distribution tools after confirmation. It uses an existing Node.js 24 and npm when available, otherwise it downloads the official Linux Node 24 archive and checks its SHA-256 against the Node distribution manifest. npm installs locked dependencies with scripts disabled. There is no need to enable Docker nesting, a privileged container or an SSH server in the new LXC.
+
+The native service uses `/etc/atlas.env`, the release linked at `/opt/atlas/current`, public certs in `/opt/atlas/certs` and private state in `/var/lib/atlas`. Use `systemctl status atlas` or `journalctl -u atlas -n 50` in the container. After editing settings use `systemctl restart atlas`. The file and node setup scripts below target Compose. For native access, use the manual target map instructions with `SFTP_TARGETS_FILE=./certs/targets.json` in `/etc/atlas.env` and the public map at `/opt/atlas/certs/targets.json`. The service account must be able to read the map. Never put secrets in the map. Generate the optional sudo installer from a trusted checkout with Node 24 or Compose.
+
+**Docker Compose.** Install Bash, Docker with Compose v2, curl, flock and OpenSSL on the Linux machine. Git and the OpenSSH client are needed for private clone updates.
+
+### Connect the application
+
+1. Enter the private IPv4 address of the **Atlas LXC or Docker host** and a port. Native services use ports 1024–65535. The default port is `8787`. If the proxy runs directly on that same host network, enter `127.0.0.1` to keep the HTTP port on loopback. A Newt container has a separate loopback by default.
 2. Enter a new HTTPS hostname you control, such as `atlas.example.net`. Then enter the Proxmox API address, such as `https://pve.lan:8006`. Atlas must be able to resolve that address and verify its certificate. The optional original UI address controls the Proxmox link after sign-in.
-3. For the default Proxmox CA, run `cat /etc/pve/pve-root-ca.pem` in the trusted Proxmox shell. Choose `paste`, paste the public certificate including its BEGIN and END lines, then type `DONE` on its own line. A public CA file path also works. Never copy a private key. For a publicly trusted certificate skip this prompt.
-4. Start the service. The script prints the exact local target. In **your** Pangolin dashboard, create a separate protected HTTPS resource for the new hostname and choose your own site. Enter the printed HTTP host and port in its target, enable authentication and restrict access to your admin identity. Keep the WebSocket routes covered. No Pangolin API key is needed.
+3. When installing from the host, press Enter to use the supplied public cluster CA. If your server uses a publicly trusted certificate, enter `system` at that prompt. Otherwise, to supply the Proxmox CA manually, run `cat /etc/pve/pve-root-ca.pem` in the trusted Proxmox shell. Choose `paste`, paste the public certificate including its BEGIN and END lines, then type `DONE` on its own line. A public CA file path also works. Never copy a private key. For a publicly trusted certificate skip this prompt.
+4. Review the settings. **Choose features** lets you change console, power, snapshot, backup, machine settings, upload and workspace options. Start the service. The script prints the exact local target. In **your** Pangolin dashboard, create a separate protected HTTPS resource for the new hostname and choose your own site. Enter the printed HTTP host and port in its target, enable authentication and restrict access to your admin identity. Keep the WebSocket routes covered. No Pangolin API key is needed.
 5. Only sign in through the HTTPS hostname. Check the inventory, open a console and compare with native Proxmox. The local health check only confirms that Atlas responded. It cannot verify your proxy policy or Proxmox credentials.
 
-To review settings before launching, run `bash setup.sh --prepare`. Make changes in `.env` and apply with `docker compose up --build -d`. Setup preserves existing configuration. To stop Atlas, use `docker compose down`. Keep your original access route for recovery.
+For Compose, to review settings before launching, run `bash setup.sh --prepare`. Make changes in `.env` and apply with `docker compose up --build -d`. Setup preserves existing configuration. To stop Atlas, use `docker compose down`. Keep your original access route for recovery.
 
 ### Privacy and access
 
@@ -41,13 +63,15 @@ This is a privileged administration tool. Review the code and updates before use
 
 The proxy-to-Atlas HTTP hop is unencrypted. Keep it on the same trusted host where possible. A published LAN port can be reached directly by other devices unless filtered. Restrict it to the proxy with Docker-aware network rules and test from a second device. Never forward that port on your router. Consult the [Docker port publishing guidance](https://docs.docker.com/engine/network/port-publishing/) before exposing a port.
 
-The installer leaves host SSH integration and optional write features off. Console access still permits actions allowed by Proxmox and the signed-in shell. Use a dedicated, least-privilege account and MFA where supported. Start without host access. Only if the host already allows root SSH password sign-in and you accept that privilege, run `bash setup-files.sh` for host and selected LXC file access. It prints a read-only command to collect the node name, public SSH fingerprint and container IDs locally. You can remove IDs before confirming. VM browsing needs the QEMU guest agent and separate settings described below.
+The installer leaves host SSH integration off. Optional write features start off unless explicitly selected. Console access still permits actions allowed by Proxmox and the signed-in shell. Use a dedicated, least-privilege account and MFA where supported. Start without host access. If the host already accepts the intended Linux account over password SSH and you accept that privilege, run `bash setup-files.sh` for host and selected LXC file access. It prints a read-only command to collect the node name, public SSH fingerprint and container IDs locally. You can remove IDs before confirming. VM browsing needs the QEMU guest agent and separate settings described below.
 
 New Compose installations use `PERSIST_WORKSPACE=0`. Paths, visit counts, pinned machine IDs and saved layouts stay in memory for the tab. Display preferences can still persist. Use `1` to remember shortcuts and layouts in a personal browser. Changing this flag does not erase older browser storage. Clear the site's data in the browser to remove old values. Keep local credentials, certificates, private inventory and live backups out of Git and any ZIP you share. Send only the original distribution or a clean export from Git.
 
 ### Get updates
 
-From a clone run `bash update.sh --check` to see changes, then `bash update.sh` to review and apply them. Save work first. Replacing the Atlas service disconnects consoles and ends Atlas sign-ins. Each installation chooses when to update. The repo owner can publish new code by committing reviewed source files and pushing to `main`. No update is pushed into a friend's network.
+**Native LXC.** Get the latest source in the original checkout with `git pull --ff-only` or extract a new release into a fresh directory. Review the changes. Run `bash setup.sh --update-lxc` from that directory on the Proxmox host or inside the LXC. Confirm the selected target. The wizard checks for its own installation marker, preserves local settings and keeps one previous release. A failed startup check triggers rollback. Separately managed Atlas services need their original deployment method.
+
+**Docker Compose.** From a clone run `bash update.sh --check` to see changes, then `bash update.sh` to review and apply them. Save work first. Replacing the Atlas service disconnects consoles and ends Atlas sign-ins. Each installation chooses when to update. The repo owner can publish new code by committing reviewed source files and pushing to `main`. No update is pushed into a friend's network.
 
 ## File permissions
 
@@ -73,7 +97,7 @@ Extract the ZIP and double-click `Atlas-Demo.html` at its root. This standalone 
 
 ### Work with several consoles
 
-Open **Consoles → Add console** and select a running container or VM. On a wide screen, two panes fill the workspace side by side and four form a 2 × 2 grid. Additional rows scroll. Narrow screens stack the panes. The workspace has 12 slots. A console uses one slot and its optional Files or Errors panel uses one more. A pair fills a row. Other consoles share the next available row. Switching pages keeps the consoles connected. A refresh closes panes for machines that stop, move to another node or become unavailable. At the limit, close one before adding another. Choose **Full grid** to cover the page with the console grid. Your browser controls stay accessible. Move to the top center and select **Exit grid** to return. **Esc** goes to the focused terminal or VM. Outside the console, **Esc** exits the grid. Use a pane’s focus control for one machine, then **All consoles** to return to the grid.
+Open **Consoles → Add console** and select a running container, VM or **Host Shell** for an online node. You can also right-click a node and select **Host Shell**. Check the node name before typing. This uses the native Proxmox terminal with `Sys.Console` permission and works independently of Atlas SSH file access. Named users may see the node’s own Linux login prompt. Atlas does not automatically elevate the shell. On a wide screen, two panes fill the workspace side by side and four form a 2 × 2 grid. Additional rows scroll. Narrow screens stack the panes. The workspace has 12 slots. A console uses one slot and its optional Files or Errors panel uses one more. A pair fills a row. Other consoles share the next available row. Switching pages keeps the consoles connected. A refresh closes panes for machines that stop, move to another node or become unavailable. At the limit, close one before adding another. Choose **Full grid** to cover the page with the console grid. Your browser controls stay accessible. Move to the top center and select **Exit grid** to return. **Esc** goes to the focused terminal or VM. Outside the console, **Esc** exits the grid. Use a pane’s focus control for one machine, then **All consoles** to return to the grid.
 
 Drag a console title or its dotted grip to another console or panel. Its companion moves with it. With the grip focused, use the arrow keys to move it one place or Home and End to move to the top or bottom. The blue border shows the active pane.
 
@@ -107,7 +131,7 @@ Each console starts with its own machine selected. If you change the target in t
 
 | Connection | What to sign in with | What you can do |
 | --- | --- | --- |
-| **Host files** | Your Atlas `root@pam` session on the configured host | Browse the Proxmox server itself without another prompt. Changes affect the host. |
+| **Host files** | Your eligible PAM session on the configured host | Browse the Proxmox server itself without another prompt. Changes affect the host. |
 | **Via host** | The same Atlas session, or a separate host root login when automatic access is off | Browse a mapped LXC through the host. Protected containers default to read-only. Check **Preferences → File permissions** for overrides. |
 | **Container login** or **VM login** | A username and password inside that machine | Work with files permitted for that account. Available for machines with a direct SFTP mapping. |
 | **Host SFTP** | A separate host username and password after signing in as `root@pam` | Browse the host when automatic sign-in is off. |
@@ -246,8 +270,14 @@ PROTECTED_IDS=100,101
 ### Proxy and sessions
 
 - Preserve the browser's `Origin` and `X-Atlas-Account` headers, cookies and query strings. Forward long-lived WebSocket upgrades for both `/api/terminal/ws` (xterm.js) and `/api/console/ws` (noVNC). Allow the authenticated `/terminal/` and `/novnc/` assets through the same proxy. Disable caching and avoid logging request bodies, cookies and query strings. Allow request bodies up to 12 MiB for file transfers and timeouts of at least 105 seconds for slow chunk transfers.
-- Atlas checks permissions using the signed-in account's Proxmox ticket. The server keeps session state in memory. Use one instance. Sessions last up to 110 minutes, pending TOTP prompts last two minutes, and restarting Atlas signs everyone out. The native Proxmox UI has its own sign-in session. Use it for WebAuthn or OpenID Connect.
+- Atlas checks permissions using the signed-in account's Proxmox ticket. The server keeps session state in memory. Use one instance. Pending TOTP prompts last two minutes. Restarting Atlas signs everyone out. The native Proxmox UI has its own sign-in session. Use it for WebAuthn or OpenID Connect.
 - Interactive consoles can send keystrokes to a machine. Leave them off for monitoring-only deployments. Host the gateway only on a machine you trust with credentials and file data.
+
+### Idle sign-out
+
+**Preferences → Sign out when idle** defaults to **1 hour**. Choose 5, 10, 15, 30 or 45 minutes, 1 hour, 90 minutes, 2, 4, 8, 12 or 24 hours, or **Never**. This preference is saved for the signed-in account in that browser. Tabs sharing a session share its deadline. Mouse, keyboard, touch, scrolling and paste activity count. Metrics refreshes and incoming console output do not. Save work before leaving. Expiry ends access to the session and closes its console and file connections.
+
+Atlas renews the Proxmox ticket using the existing ticket while the session remains valid. **Never** turns off the idle deadline. A failed renewal, session revocation, restart or separate proxy sign-in policy can still require a new login. Closing the browser may leave a **Never** session and its host connection running on the server. Sign out explicitly. Anyone with access to an unlocked browser can use the session. Keep a finite timeout on shared devices.
 
 ## Feature settings
 
@@ -255,7 +285,11 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 
 | Setting | Default | Scope |
 | --- | --- | --- |
-| `ENABLE_CONSOLE` | 1 | Interactive consoles require `VM.Console`. The workspace holds 12 panes. Each relay separately permits up to 12 open or reserved connections per username. |
+| `ENABLE_NODE_SHELL` | 1 | Show native Host Shell for nodes. Requires `ENABLE_CONSOLE=1` and `Sys.Console` on the node. |
+| `ATLAS_SUDO_USERS` | Unset | Comma-separated local PAM names eligible for named access, such as `operator@pam`. |
+| `ATLAS_OWNERS` | Unset | Subset of those names eligible for owner features. Reserve for fully trusted administrators. |
+| `ATLAS_ACCESS_POLICY` | Unset | Absolute file path for switches. Compose sets `/var/lib/atlas/uploads/host-access.json`. For a manual install use a private, writable state directory. |
+| `ENABLE_CONSOLE` | 1 | Machine consoles require `VM.Console`. The workspace holds 12 panes. Each relay separately permits up to 12 open or reserved connections per username. |
 | `ENABLE_POWER` | 0 | Start, graceful shutdown and restart for containers and VMs. Allows `root@pam` to hard reset a running VM. |
 | `ENABLE_NODE_RESTART` | 0 | Restart a Proxmox node. Requires `ENABLE_POWER=1`, `root@pam` and typed confirmation. |
 | `ENABLE_MACHINE_SETTINGS` | 0 | Allow `root@pam` to review and edit supported machine settings. Includes descriptions independently of the notes switch. |
@@ -271,7 +305,7 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_AGENT_FILES` | 0 | Open an existing file by absolute path inside a VM using the running QEMU guest agent. Maximum 40 KiB, with an additional encoded request size limit. |
 | `ENABLE_VM_EXPLORER` | 0 | Allow **Browse VM** for `root@pam` on eligible VMs using fixed programs through QEMU agent execution. |
 | `SFTP_TARGETS_FILE` | Unset | Path to the private JSON map of verified SSH destinations and permitted containers. |
-| `FILE_SESSION_NODE` | Unset | Reuse a verified `root@pam` login for one pinned API node and its mapped LXCs. Requires the matching host entry in `SFTP_TARGETS_FILE`. |
+| `FILE_SESSION_NODE` | Unset | Reuse a verified, eligible PAM login for one pinned API node and its mapped LXCs. Requires the matching host entry in `SFTP_TARGETS_FILE`. |
 | `PROTECTED_IDS` | Empty | Comma-separated IDs excluded from power controls, snapshot creation, rollback, backup, disk growth, direct SFTP, VM agent files and disc operations. A mapped container can still be read through **Via host**. |
 
 **Protection applies to individual machines.** With machine settings enabled, a protected VM allows edits to its name, tags and description. A protected LXC also allows increases to existing numeric settings for cores, memory and swap. An unlimited core count stays unlimited. Console access and notes remain available when enabled and authorized. A node restart still interrupts protected machines. These controls cannot limit an administrator with host file access or access to the original interface. Use Proxmox permissions and OS accounts to limit access.
@@ -333,8 +367,8 @@ Set `SFTP_TARGETS_FILE=./certs/targets.json` to enable the destinations you choo
 Use the public fingerprint for the SSH host key that the server presents. For example, on a trusted local console, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` for an Ed25519 host key. Copy just the `SHA256:` field with its 43 unpadded Base64 characters. Verify changed keys independently. Keep passwords and private keys out of the target map. People using the explorer never need to supply SSH keys.
 
 - **Container login** and **VM login** use a numeric machine ID, such as `105`. The running VM or container must accept password-based SFTP from Atlas. The Proxmox user needs `VM.Console`. Choose a machine account with only the necessary file permissions. For direct SFTP alone, omit the node entry and leave `FILE_SESSION_NODE` unset.
-- **Host files** and **Host SFTP** use `node:<exact Proxmox node name>`. Atlas requires `root@pam` with `Sys.Console` on that node. The host must accept password-based SSH from Atlas. Without automatic host sign-in, the explorer prompts for a host account.
-- **Via host** also requires `VM.Console` for the running LXC on that node and a root SSH connection to the node. For IDs in `containers`, Atlas uses `pct exec` to start `/usr/lib/openssh/sftp-server` inside the container. The container needs no SSH listener. Protected IDs use the server’s read-only mode by default. For a deliberate file-only exception, add a numeric `writableProtected` array to that node in `certs/targets.json`. Each ID must be present in both `PROTECTED_IDS` and that node’s `containers` list. Only the root host bridge can write those files. Other protection settings remain unchanged. A file editor with root access can still alter critical system files. If the host disallows root password login, leave automatic access off and use direct SFTP with a limited account where appropriate.
+- **Host files** and **Host SFTP** use `node:<exact Proxmox node name>`. Atlas requires an eligible PAM account with `Sys.Console` on that node. The host must accept password-based SSH from Atlas. Without automatic host sign-in, the explorer prompts for a host account.
+- **Via host** also requires `VM.Console` for the running LXC on that node and a root SSH connection or matching named helper access to the node. For root access to IDs in `containers`, Atlas uses `pct exec` to start `/usr/lib/openssh/sftp-server` inside the container. The container needs no SSH listener. Protected IDs use the server’s read-only mode by default. For a deliberate file-only exception, add a numeric `writableProtected` array to that node in `certs/targets.json`. Each ID must be present in both `PROTECTED_IDS` and that node’s `containers` list. The host bridge must also allow writes to those files. Other protection settings remain unchanged. A file editor with root access can still alter critical system files. If the host disallows root password login, use an eligible named login or direct SFTP with a limited account where appropriate.
 - **pythonReadOnly** is optional for protected LXCs with `/usr/bin/python3` but no SFTP binary. Only include IDs already in `PROTECTED_IDS`. Keep these IDs out of `containers` and direct SFTP entries. The reader excludes links, nested mounts and system paths such as `/proc`, `/dev` and `/sys`. Each container may appear under only one node.
 
 Atlas can open seven independent file browsing channels per session, one for the sidebar explorer and up to six for console pairs. After ten idle minutes a channel closes. A manual connection needs a new login. SFTP editing requires OpenSSH POSIX rename support. Replacing files can affect hard links or extended metadata.
@@ -347,11 +381,31 @@ After Proxmox verifies `root@pam` and any required authenticator code, Atlas che
 
 **Host files** and **Via host** reuse that connection. After an idle file channel closes, a folder listing or file read can reopen it automatically. Atlas never retries a write automatically. If the host connection itself closes, save your work elsewhere and sign out of Atlas, then sign back in. Verify the SSH address, host fingerprint, account policy and container mapping if the problem persists.
 
+### Named Linux accounts and sudo
+
+The default is no named host integration. An ordinary Proxmox account can still use the features its Proxmox rights allow. To enable named host access, start with a local Linux account and a matching enabled Proxmox PAM account. Verify the host fingerprint, enable automatic host sign-in as above, and list the exact account in `ATLAS_SUDO_USERS`, for example `operator@pam`. Recreate the Compose service after changing its environment. The user needs `Sys.Console` on the node and `VM.Console` for container access.
+
+After successful Proxmox authentication Atlas uses that same Linux username on the pinned primary host. Ordinary host files and checks run under that user. If only Linux login is needed, choose **Linux login** below and omit the helper. For approved container operations Atlas calls a fixed helper with `sudo -n`. A denied operation fails without a password prompt or fallback to another identity.
+
+1. From a trusted checkout with Node.js or the updated Compose image, generate the installer in a private directory. Run `umask 077` then `bash setup-sudo.sh > "$HOME/atlas-sudo-install.py"`. Review the file and transfer it securely to `/root/atlas-sudo-install.py` on the intended Proxmox node.
+2. On that node, with sudo and visudo installed, run the preview as root. Replace the example user and IDs with the full desired list for this node.
+
+   ```bash
+   /usr/bin/python3 -ISB /root/atlas-sudo-install.py --users operator --write 101 --read-only 102
+   ```
+
+3. Review the exact access list. Use comma-separated names and IDs. Omit unused flags. Use `--python-read-only` for mapped Python readers. Repeat with `--apply` to replace all prior Atlas helper assignments on this node. All listed helper users share its container list. Writes grant root file access inside those containers. Match these limits to the private target map. The Atlas file policy can narrow them further.
+4. As `root@pam`, open **Preferences → Host access → Manage accounts**. Control named sign-ins, sudo and node shells. Set each account to **Off**, **Linux login**, **Sudo** or **Owner** within its configured limit. Changing access ends affected sessions. Check these settings after changing the environment lists, especially when adding users to an existing policy.
+
+**Owner access is equivalent to root on the host when you enable administrator files.** Only for trusted Proxmox administrators, include the account in both `ATLAS_SUDO_USERS` and `ATLAS_OWNERS`, then add its Linux name to `--owners` in the reviewed node installer command. Atlas checks cluster-wide administrator rights for owner features. **Administrator files** explicitly opens unrestricted root SFTP. Host files normally open as the named Linux user. Owner features include administrative reports, file policy and enabled machine operations described for `root@pam` in this guide. Only `root@pam` can change the Atlas host access policy or edit the root account.
+
+Atlas switches only control Atlas. Unix users can call their authorized helper directly outside Atlas. Turning off sudo in Atlas leaves those Unix grants and Proxmox ACLs in place. To revoke them, update the node rules and Proxmox permissions separately. Run the installer with `--remove --apply` to remove all Atlas helper grants on that node. Recheck assignments before reusing a container ID.
+
 ### Additional nodes in the same cluster
 
-One Proxmox API endpoint provides the cluster inventory. For optional host access, first set up the primary node with `bash setup-files.sh`. Run `bash setup-node.sh` once per additional node from the same Compose directory. The helper uses Python 3, flock and Docker Compose. Follow its instructions to check the node name, public SSH fingerprint and allowed LXC IDs from a trusted shell. Each host must already permit root password SSH from Atlas on port 22. Leave this integration off for hosts where that is inappropriate.
+One Proxmox API endpoint provides the cluster inventory. For optional host access, first set up the primary node with `bash setup-files.sh`. Run `bash setup-node.sh` once per additional node from the same Compose directory. The helper uses Python 3, flock and Docker Compose. Follow its instructions to check the node name, public SSH fingerprint and allowed LXC IDs from a trusted shell. Each host must already permit the intended account to use password SSH from Atlas on port 22. Install any required helper rules separately on each node. Leave this integration off for hosts where that is inappropriate.
 
-Sign in as `root@pam`, choose **Cluster → Host access** for that node and enter its own host password for this session. The primary password is never forwarded to another node. After a migration, review the private target map and file permissions for both nodes. This setup covers one cluster per Atlas instance.
+Sign in as `root@pam` or an eligible named PAM user, choose **Cluster → Host access** for that node and enter its own host password for this session. The primary password is never forwarded to another node. After a migration, review the private target map and file permissions for both nodes. This setup covers one cluster per Atlas instance.
 
 ### Optional VM agent access
 

@@ -1,3 +1,4 @@
+import { isOwner } from './access.js';
 // Disk readings and disclosure state belong to the current sign-in only.
 const snapshots = new Map();
 const pending = new Map();
@@ -115,8 +116,8 @@ export async function showStorage(el, helpers) {
   const token = (el.storageRequest = Symbol());
   const node = currentNode(),
     account = user();
-  if (!node || (!demo && account !== 'root@pam')) {
-    if (!demo && account !== 'root@pam') clearStorage();
+  if (!node || !isOwner(helpers)) {
+    if (!isOwner(helpers)) clearStorage();
     el.replaceChildren();
     return;
   }

@@ -1,3 +1,4 @@
+import { isOwner, canUseHost } from './authority.mjs';
 import { isIP } from 'node:net';
 import { readStartup } from './machine.mjs';
 
@@ -55,7 +56,12 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
   async function handle(session, action, body) {
     const active = () => check(isActive(session), 401, 'Sign in again.');
     active();
-    check(session.username === 'root@pam', 403, 'This report requires the host administrator.');
+    check(
+      isOwner(session) ||
+        (canUseHost(session) && action === 'errors' && body.type === 'lxc' && Number.isSafeInteger(body.vmid)),
+      403,
+      'This report requires the host administrator.',
+    );
     const { node } = body;
     only(body, ['errors', 'interfaces'].includes(action) ? ['node', 'type', 'vmid'] : ['node']);
     const base = guestPath({ node, type: 'node' }, true);

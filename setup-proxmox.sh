@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Placement and host-side transport. Never run a service installer on the PVE node.
+atlas_environment() {
+  local kind='' marker=''
+  if command -v systemd-detect-virt >/dev/null; then
+    kind=$(systemd-detect-virt --container 2>/dev/null || :)
+  fi
+  if [[ -r /run/systemd/container ]]; then marker=$(< /run/systemd/container); fi
+  if [[ $kind == lxc || $kind == lxc-libvirt || $marker == lxc || $marker == lxc-libvirt ]]; then
+    printf 'lxc\n'
+  elif [[ -d /etc/pve/local ]] ||
+    { command -v pct >/dev/null && command -v pvesh >/dev/null && command -v pveversion >/dev/null; }; then
+    printf 'proxmox\n'
+  else
+    printf 'linux\n'
+  fi
+}
+
+atlas_host_intro() {
+  atlas_text "${atlas_green}Proxmox VE host${atlas_reset}   Atlas runs inside a container."
+  atlas_note 'Atlas installs its packages and service in the selected LXC.'
+}
+atlas_confirm() {
+  ask "Type $1 to continue or press Enter to cancel"
+  [[ $answer == "$1" ]] || { atlas_text 'Cancelled.'; exit 0; }
+}
+atlas_existing_lxc() {
+  local name state id action=INSTALL
+  if [[ $operation == update ]]; then action=UPDATE; fi
+  atlas_title 'Local containers'
+  pct list
+  ask 'Running LXC ID on this node'
+  id=$answer
+  [[ $id =~ ^[1-9][0-9]{2,8}$ ]] || fail 'Use a numeric LXC ID.'
+  state=$(pct status "$id") || fail 'Choose an LXC on this node.'
+  [[ $state == 'status: running' ]] || fail 'Start that LXC first, then run setup again.'
+  name=$(pct config "$id" | sed -nE 's/^hostname: ([A-Za-z0-9.-]+)$/\1/p')
+  [[ -n $name ]] || fail 'Could not confirm the LXC name.'
+  atlas_title "LXC $id  /  $name"
+  if [[ $action == INSTALL ]]; then
+    atlas_text 'Use a trusted Debian or Ubuntu LXC with systemd.'
+    atlas_text 'Setup can install missing tools, a Node runtime and Atlas.'
+    atlas_text 'It will add an atlas.service unit inside this container.'
+    pct exec "$id" --keep-env 0 -- /bin/sh -ec '
+      test -d /run/systemd/system && test ! -e /opt/atlas &&
+      test ! -e /etc/atlas.env && test ! -e /etc/systemd/system/atlas.service
+    ' || fail 'Choose a systemd container without an existing Atlas installation.'
+  else
+    atlas_text 'This updates a native wizard installation and restarts Atlas.'
+    atlas_text 'Open consoles will disconnect and users will sign in again.'
+    pct exec "$id" --keep-env 0 -- test -f /opt/atlas/.atlas-native-v1 ||
+      fail 'Choose a container installed by the native Atlas installer.'
+  fi
+  atlas_confirm "$action $id"
+  atlas_ctid=$id
+}
+
+# Only distribute release code and static assets. No .git, private settings,
+# SSH data, node_modules, target maps, saved file policies or certificates.
+atlas_send_lxc() (
+  local id=$1 work token terminal=linux script=setup.sh arg=--native f
+  local -a cmd=(pct exec "$id" --keep-env 0 --)
+  local -a files=(setup.sh setup-ui.sh setup-proxmox.sh setup-native.sh .env.example
+    Dockerfile compose.yaml package.json package-lock.json LICENSE-Lucide.txt
+    authority.mjs console.mjs disk-growth.mjs file-access.mjs health.mjs host-bridge.mjs
+    idle.mjs lxc-read-only.mjs machine.mjs manage.mjs operations.mjs recovery.mjs
+    server.mjs sftp.mjs space.mjs storage.mjs terminal.mjs transfers.mjs updates.mjs
+    vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
+  for f in "${files[@]}"; do
+    [[ -f $f && ! -L $f && ! -L public ]] || fail "Missing or unsafe release file $f."
+  done
+  if [[ $operation == update ]]; then script=setup-native.sh; arg=--update; fi
+  token=$(< /proc/sys/kernel/random/uuid)
+  [[ $token =~ ^[a-f0-9-]{36}$ ]] || fail 'Could not allocate an installation directory.'
+  work="/root/.atlas-install-$token"
+  case ${TERM:-} in
+    *256color*|xterm*|screen*|tmux*) terminal=xterm-256color ;;
+    dumb) terminal=dumb ;;
+  esac
+  atlas_title "Preparing LXC $id"
+  atlas_note 'Waiting for the container and its network.'
+  for _ in {1..30}; do
+    if "${cmd[@]}" /bin/sh -ec 'test -d /run/systemd/system && test -n "$(hostname -I)"' >/dev/null 2>&1; then break; fi
+    sleep 1
+  done
+  "${cmd[@]}" /bin/sh -ec 'test -d /run/systemd/system && test -n "$(hostname -I)"' ||
+    fail "LXC $id needs systemd and a network address. Check its network and retry with the existing LXC option."
+  "${cmd[@]}" /bin/mkdir -m 700 -- "$work"
+  trap '"${cmd[@]}" /bin/rm -rf -- "$work" || printf "Check temporary files in LXC %s at %s\n" "$id" "$work" >&2' EXIT
+  atlas_text 'Copying the release without any saved settings or logins.'
+  tar -cf - -- "${files[@]}" | "${cmd[@]}" /bin/tar --no-same-owner -xf - -C "$work"
+  if [[ $operation == install && -f /etc/pve/pve-root-ca.pem ]]; then
+    # Extract only a public certificate, even if the source PEM contains more.
+    openssl x509 -in /etc/pve/pve-root-ca.pem -outform PEM |
+      "${cmd[@]}" /bin/sh -ec 'umask 077; cat > "$1/cluster-ca.pem"' sh "$work"
+    atlas_note 'The public cluster CA is available for TLS verification.'
+  fi
+  atlas_ok "Source copied. Continuing inside LXC $id."
+  "${cmd[@]}" /usr/bin/env "TERM=$terminal" "NO_COLOR=${NO_COLOR:+1}" LANG=C.UTF-8 \
+    /bin/bash "$work/$script" "$arg"
+)
+
+atlas_host_setup() {
+  local atlas_ctid='' tool
+  [[ $atlas_tty == yes ]] || fail 'Run setup from a terminal to choose and confirm an LXC.'
+  [[ $EUID == 0 ]] || fail 'Use a root Proxmox shell to manage containers.'
+  for tool in pct pvesh pveversion tar openssl; do
+    command -v "$tool" >/dev/null || fail "Missing Proxmox tool $tool."
+  done
+  atlas_host_intro
+  if [[ $operation == update ]]; then
+    atlas_existing_lxc
+  else
+    while true; do
+      atlas_title 'Where should Atlas run?'
+      atlas_option 1 'Existing LXC' 'Choose a running container by ID'
+      atlas_option 2 'Create an LXC' 'New unprivileged Debian container'
+      atlas_option 3 'How it works' 'See what runs inside the container'
+      atlas_option U 'Update Atlas' 'Keep settings and replace the app'
+      atlas_option Q 'Quit' 'Leave this node unchanged'
+      printf '\n'
+      ask 'Choose [1]'
+      case ${answer,,} in
+        ''|1) atlas_existing_lxc; break ;;
+        2) source ./setup-create.sh; atlas_create_lxc; break ;;
+        3) atlas_info ;;
+        u) operation=update; atlas_existing_lxc; break ;;
+        q) exit 0 ;;
+        *) atlas_text 'Select a listed option.' ;;
+      esac
+    done
+  fi
+  [[ $atlas_ctid =~ ^[1-9][0-9]{2,8}$ ]] || fail 'No valid LXC ID was selected.'
+  atlas_send_lxc "$atlas_ctid"
+}
+
+atlas_lxc_menu() {
+  atlas_text "${atlas_green}Linux container${atlas_reset}   Install in this LXC"
+  atlas_note 'To choose another ID, run setup in the Proxmox host shell.'
+  while true; do
+    atlas_title 'Choose a setup mode'
+    atlas_option 1 'Native install' 'Node.js 24 as a systemd service'
+    atlas_option 2 'Docker Compose' 'Use your existing Docker installation'
+    atlas_option 3 'Prepare only' 'Save a local configuration'
+    atlas_option 4 'How it works' 'Connections, permissions and privacy'
+    if [[ -f /opt/atlas/.atlas-native-v1 ]]; then atlas_option U 'Update Atlas' 'Keep settings and restart Atlas'; fi
+    atlas_option Q 'Quit' 'Leave this container unchanged'
+    printf '\n'
+    ask 'Choose [1]'
+    case ${answer,,} in
+      ''|1) runtime=native; return ;;
+      2) runtime=docker; return ;;
+      3) prepare=yes; return ;;
+      4) atlas_info ;;
+      u) if [[ -f /opt/atlas/.atlas-native-v1 ]]; then operation=update; return; fi ;;
+      q) exit 0 ;;
+      *) atlas_text 'Select a listed option.' ;;
+    esac
+  done
+}

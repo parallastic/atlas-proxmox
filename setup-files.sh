@@ -3,6 +3,10 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
+if [[ -t 0 && -f setup-ui.sh && ! -L setup-ui.sh ]]; then
+  source ./setup-ui.sh
+  atlas_banner 'Host file access'
+fi
 die() { printf '%s\n' "$*" >&2; exit 1; }
 [[ -f .env && ! -L .env ]] || die 'Run bash setup.sh first.'
 [[ ! -L certs && ! -e certs/targets.json && ! -L certs/targets.json ]] || die 'Existing file map or nonstandard certs directory. Keep it and follow README.md for manual setup.'
@@ -14,8 +18,8 @@ pve_url=$(sed -n 's/^PVE_URL=//p' .env)
 host=${BASH_REMATCH[1]}
 printf 'Optional file access through %s on SSH port 22\n' "$host"
 cat <<'HELP'
-This reuses a successful root@pam login for host files and selected LXC files.
-Use only if this exact Proxmox node already allows root password SSH from Atlas.
+This reuses an eligible PAM login for host files and selected LXC files.
+The selected account must already allow password SSH on this node.
 It can write and permanently delete files. No SSH service or login settings are changed.
 Run this read-only line on the trusted Proxmox node in its own shell.
 
@@ -52,4 +56,4 @@ docker compose --env-file "$env_tmp" -f compose.yaml config --quiet
 ln "$map_tmp" certs/targets.json
 mv -- "$env_tmp" .env
 docker compose --env-file .env -f compose.yaml up -d
-echo 'Sign in again as root@pam. Choose Host files or Via host in File explorer.'
+echo 'Sign in again with your eligible PAM account. Choose Host files or Via host in File explorer.'

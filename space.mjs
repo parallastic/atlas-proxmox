@@ -1,7 +1,7 @@
 // Fixed program shared by the host and containers. No request data is included
 // in the command string. Read a policy flag and individual folder names from
 // stdin. Refuse an interrupted request before starting a walk.
-const program = String.raw`
+export const program = String.raw`
 export LC_ALL=C
 unset CDPATH
 IFS= read -r restricted || exit 11
@@ -224,7 +224,7 @@ export async function scanFolder(client, target, path, { check, Problem, watch }
     }
     const fail = () => finish(null, new Problem(502, 'The host could not complete this disk scan.'));
     try {
-      client.exec(command, (err, s) => {
+      client.exec(target.scanCommand ?? command, (err, s) => {
         if (err || finished) {
           s?.close();
           return fail();

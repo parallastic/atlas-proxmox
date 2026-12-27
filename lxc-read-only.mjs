@@ -93,13 +93,13 @@ except Exception:
     fail(403)
 `;
 
-function request(client, container, action, path) {
+function request(client, container, action, path, override) {
   if (!Number.isSafeInteger(container) || !/^[1-9]\d{2,8}$/.test(String(container)) || readerProgram.includes("'"))
     throw Error('Invalid reader setup.');
   const command = '/usr/sbin/pct exec ' + container + " -- /usr/bin/python3 -I -S -c '" + readerProgram + "'";
   return new Promise((resolve, reject) => {
     const fail = () => reject(Error('Reader unavailable.'));
-    client.exec(command, (err, stream) => {
+    client.exec(override ?? command, (err, stream) => {
       if (err) return fail();
       stream.stderr.resume();
       const chunks = [];
@@ -128,10 +128,10 @@ function request(client, container, action, path) {
   });
 }
 
-export async function readProtected(client, target, action, path, { check, Problem, validPath }) {
+export async function readProtected(client, target, action, path, { check, Problem, validPath, command }) {
   check(target.readOnly === true && target.python === true && ['connect', 'list', 'read'].includes(action), 403);
   check(validPath(path) && !/^\/(?:proc|sys|dev)(?:\/|$)/.test(path), 403, 'This path is unavailable.');
-  const reply = await request(client, target.container, action, path).catch(() => null);
+  const reply = await request(client, target.container, action, path, command).catch(() => null);
   const bad = () => {
     throw new Problem(502, 'The container reader is unavailable. Check Python 3 in the container.');
   };

@@ -24,7 +24,7 @@ async function listen(server, t) {
   return '127.0.0.1:' + server.address().port;
 }
 
-test('container terminal through the Atlas API and two WebSockets', { timeout: 15000 }, async (t) => {
+test('container and node terminals through the Atlas API and two WebSockets', { timeout: 15000 }, async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), 'atlas-term-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const key = join(tmp, 'key.pem'),
@@ -60,16 +60,22 @@ test('container terminal through the Atlas API and two WebSockets', { timeout: 1
     streams = [];
   let reply = proxy,
     status = 200,
+    acl = {},
     badGreeting = false;
   const tls = createTLS({ key: readFileSync(key), cert: readFileSync(cert) }, async (req, res) => {
     let body = '';
     for await (const bytes of req) body += bytes;
     if (req.url === '/api2/json/access/ticket') {
-      return res.end(JSON.stringify({ data: { ticket: login, CSRFPreventionToken: 'csrf' } }));
+      const username = new URLSearchParams(body).get('username');
+      return res.end(
+        JSON.stringify({
+          data: { ticket: 'PVE:' + username + ':fixture', username, CSRFPreventionToken: 'csrf' },
+        }),
+      );
     }
     requests.push({ method: req.method, path: req.url, headers: req.headers, body });
     res.writeHead(status);
-    res.end(JSON.stringify({ data: reply }));
+    res.end(JSON.stringify({ data: req.url.startsWith('/api2/json/access/permissions?') ? acl : reply }));
   });
   const wss = new WebSocketServer({ server: tls, perMessageDeflate: false });
   wss.on('connection', (socket, req) => {
@@ -86,7 +92,14 @@ test('container terminal through the Atlas API and two WebSockets', { timeout: 1
     });
   });
   const pve = 'https://' + (await listen(tls, t));
-  const env = { PUBLIC_ORIGIN: origin, PVE_CA_FILE: cert, PVE_URL: pve, ENABLE_CONSOLE: '1' };
+  const env = {
+    PUBLIC_ORIGIN: origin,
+    PVE_CA_FILE: cert,
+    PVE_URL: pve,
+    ENABLE_CONSOLE: '1',
+    ENABLE_NODE_SHELL: '1',
+    ATLAS_ACCESS_POLICY: join(tmp, 'shell-policy.json'),
+  };
   const host = await listen(createAtlas(env), t);
   const api = async (path, body, cookie = '', domain = host) => {
     const response = await fetch('http://' + domain + '/api/' + path, {
@@ -341,4 +354,127 @@ test('container terminal through the Atlas API and two WebSockets', { timeout: 1
     await done;
     assert.match((await once(connect(reserved.id), 'error'))[0].message, /403/);
   });
+
+  const node = { node: 'lab-2', type: 'node' };
+  const nodePath = '/nodes/lab-2';
+  const permissions = '/api2/json/access/permissions?path=%2Fnodes%2Flab-2';
+  const shell = () => api('terminal', node, alternate);
+  await t.test(
+    'node shells need both switches and a valid node, accepting no command or identity overrides',
+    async () => {
+      const before = requests.length;
+      for (const change of [
+        { vmid: 101 },
+        { username: 'root' },
+        { cmd: 'login' },
+        { 'cmd-opts': 'extra' },
+        { port: 5902 },
+        ...['', 'a..b', '../other', '_bad', 'foo-', '127.0.0.1', 'x'.repeat(64), null, ['lab']].map((node) => ({
+          node,
+        })),
+      ])
+        assert.equal((await api('terminal', { ...node, ...change }, alternate)).status, 400);
+      for (const disabled of [{ ENABLE_NODE_SHELL: '0' }, { ENABLE_CONSOLE: '0' }]) {
+        const endpoint = await listen(createAtlas({ ...env, ...disabled }), t);
+        assert.equal((await api('terminal', node, await signIn(endpoint), endpoint)).status, 403);
+      }
+      assert.equal(requests.length, before);
+    },
+  );
+  await t.test(
+    'only the node-specific Sys.Console grant and the same Proxmox identity can open a shell',
+    async () => {
+      const before = requests.length;
+      for (const invalid of [
+        {},
+        { '/nodes/lab': { 'Sys.Console': 1 } },
+        { [nodePath]: { 'VM.Console': 1 } },
+        { [nodePath]: { 'Sys.Console': null } },
+      ]) {
+        acl = invalid;
+        assert.equal((await shell()).status, 403);
+      }
+      assert.ok(requests.slice(before).every((req) => req.path === permissions && req.method === 'GET'));
+      acl = { [nodePath]: { 'Sys.Console': 0 } };
+      for (const invalid of [{ user: 'root@pam' }, { port: 22 }, { ticket: login }]) {
+        reply = { ...proxy, ...invalid };
+        assert.equal((await shell()).status, 502);
+      }
+      reply = proxy;
+      const { status: code, data } = await shell();
+      assert.equal(code, 200);
+      assert.deepEqual(Object.keys(data), ['id']);
+      const req = requests.at(-1);
+      assert.equal(req.path, '/api2/json/nodes/lab-2/termproxy');
+      assert.equal(req.method, 'POST');
+      assert.equal(req.body, '');
+      assert.equal(req.headers.cookie, 'PVEAuthCookie=' + login);
+      assert.equal(req.headers.csrfpreventiontoken, 'csrf');
+      const count = streams.length;
+      acl = {};
+      assert.match((await once(connect(data.id, alternate), 'error'))[0].message, /403/);
+      assert.equal(requests.at(-1).path, permissions);
+      acl = { [nodePath]: { 'Sys.Console': 1 } };
+      assert.match((await once(connect(data.id, alternate), 'error'))[0].message, /403/);
+      assert.equal(streams.length, count);
+    },
+  );
+  await t.test(
+    'the native node login is relayed without automated input and disabling shells drops only node connections',
+    async () => {
+      const admin = (await api('login', { username: 'root@pam', password: 'fixture' })).cookie;
+      const toggle = async (shell) => {
+        const { data: current } = await api('host-access', {}, admin);
+        const saved = await api(
+          'host-access',
+          {
+            revision: current.revision,
+            enabled: current.enabled,
+            sudo: current.sudo,
+            shell,
+            rows: current.rows.map(({ userid, mode }) => ({ userid, mode })),
+            confirm: true,
+          },
+          admin,
+        );
+        assert.equal(saved.status, 200);
+      };
+      const guest = connect((await api('terminal', target, alternate)).data.id, alternate);
+      await once(guest, 'message');
+      const { id } = (await shell()).data;
+      const ws = connect(id, alternate);
+      const got = [];
+      await new Promise((resolve) =>
+        ws.on('message', (chunk, binary) => {
+          got.push([chunk.toString(), binary]);
+          if (got.length === 2) resolve();
+        }),
+      );
+      assert.deepEqual(got, [
+        ['ready', false],
+        ['login: ', true],
+      ]);
+      assert.equal(requests.at(-1).path, permissions);
+      const upstream = streams.at(-1);
+      const url = new URL(upstream.path, pve);
+      assert.equal(url.pathname, '/api2/json/nodes/lab-2/vncwebsocket');
+      assert.equal(url.searchParams.get('vncticket'), ticket);
+      assert.equal(upstream.headers.cookie, 'PVEAuthCookie=' + login);
+      assert.deepEqual(upstream.input, [Buffer.from(proxy.user + ':' + ticket + '\n')]);
+      ws.send(Buffer.from('a'));
+      assert.equal((await once(ws, 'message'))[0].toString(), '0:1:a');
+      const pending = (await shell()).data.id;
+      const closed = Promise.all([once(ws, 'close'), once(upstream.socket, 'close')]);
+      await toggle(false);
+      await closed;
+      assert.equal((await shell()).status, 403);
+      assert.match((await once(connect(pending, alternate), 'error'))[0].message, /403/);
+      guest.send(Buffer.from('b'));
+      assert.equal((await once(guest, 'message'))[0].toString(), '0:1:b');
+      guest.close();
+      await toggle(true);
+      assert.equal((await shell()).status, 200);
+      await api('logout', {}, alternate);
+    },
+  );
 });

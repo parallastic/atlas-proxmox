@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 import { posix } from 'node:path';
 
 const array = (value) => (Array.isArray(value) ? value : []);
@@ -51,7 +52,7 @@ export function createStorage({ pve, check, isActive, guestPath, only, files }) 
   return async function report(session, body) {
     const active = () => check(isActive(session), 401, 'Sign in again.');
     active();
-    check(session.username === 'root@pam', 403, 'Host storage details require an administrator.');
+    check(isOwner(session), 403, 'Host storage details require an administrator.');
     only(body, ['node']);
     const base = guestPath({ type: 'node', node: body.node }, true);
     let partial = false;

@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 import { posix, win32 } from 'node:path';
 
 const name = (v) => typeof v === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,100}$/.test(v) && !v.includes('..');
@@ -48,7 +49,7 @@ function management({ pve, Problem, check, only, guestPath, config, hash }) {
     const enabled = (flag) => check(flag, 403, 'This feature is disabled on this installation.');
     if (path === '/api/manage/users') {
       only(body, []);
-      const full = session.username === 'root@pam';
+      const full = isOwner(session);
       const users = await get(full ? '/access/users?full=1' : '/access/users');
       // PVE requires User.Modify at the parent path for a metadata-only change
       // that omits groups. Never rewrite membership as part of a profile edit.
@@ -70,7 +71,7 @@ function management({ pve, Problem, check, only, guestPath, config, hash }) {
     if (path === '/api/manage/access') {
       only(body, ['userid']);
       const { userid } = body;
-      const root = session.username === 'root@pam';
+      const root = isOwner(session);
       check(typeof userid === 'string' && /^[^@!\s/\x00-\x1f]{1,128}@[\w.-]{1,64}$/.test(userid));
       check(root || session.username === userid, 403, 'Only the host administrator can inspect another account.');
       // Ask Proxmox for the final permissions. ACL entries alone cannot tell us

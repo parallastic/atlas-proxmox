@@ -874,3 +874,37 @@
     padding-inline: 5px;
   }
 }
+.ac-hosts:not([hidden]) {
+  display: grid;
+  gap: 4px;
+  max-height: 21dvh;
+  overflow: auto;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.ac-hosts button {
+  display: flex;
+  width: 100%;
+  padding: 11px;
+  gap: 12px;
+  text-align: left;
+  align-items: center;
+  color: var(--text);
+  background: var(--tint);
+  border: 1px solid color-mix(in srgb, var(--orange) 22%, transparent);
+}
+.ac-hosts button:hover:not(:disabled) {
+  border-color: var(--orange);
+}
+.ac-hosts button > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.ac-hosts small {
+  display: block;
+  margin-top: 3px;
+  font-size: 0.76rem;
+}
+.ac-hosts .type.node {
+  color: var(--orange);
+}

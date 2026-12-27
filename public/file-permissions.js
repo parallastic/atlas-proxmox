@@ -1,3 +1,4 @@
+import { isOwner } from './access.js';
 import { ask } from './dialogs.js';
 
 const endpoint = '/api/file-access';
@@ -39,7 +40,7 @@ function demoSnapshot(h, change) {
 export async function showFilePermissions(h, onChange, back) {
   const { modal, overlay, i, esc, request, user, demo } = h;
   const account = user();
-  if (!demo && account !== 'root@pam') return;
+  if (!isOwner(h)) return;
   modal(
     'File permissions',
     `<section class="fp">

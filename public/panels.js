@@ -13,7 +13,8 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     main,
     pendingInventory;
   const open = (p) => p?.el.isConnected && !p.el.closest('[hidden]');
-  const get = (id) => panes.get(Number(id));
+  const panelId = (id) => (String(id).startsWith('node:') ? id : Number(id));
+  const get = (id) => panes.get(panelId(id));
   const panelFor = (el) => get(el?.closest?.('.ac-companion')?.dataset.acFor);
   const owner = (p) => h.guests().find((g) => g.vmid === p.id && g.type === p.g.type) || p.g;
   const card = (p) => document.querySelector('.ac-tile[data-ac-id="' + p.id + '"]');
@@ -162,7 +163,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     return pendingInventory;
   }
   function ensure(g) {
-    const id = Number(g.vmid);
+    const id = panelId(g.vmid);
     if (!desk.list().some((t) => t.vmid === id && t.type === g.type)) return;
     const old = get(id);
     if (old?.el.isConnected) return old;
@@ -188,13 +189,13 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     const el = document.createElement('section');
     el.className = 'ac-companion file-split';
     el.dataset.acFor = id;
-    const label = (g.type === 'qemu' ? 'VM ' : 'LXC ') + id;
+    const label = g.type === 'node' ? 'Host · ' + g.node : (g.type === 'qemu' ? 'VM ' : 'LXC ') + id;
     el.setAttribute('aria-label', label + ' panel');
     const tab = (key, icon, text, controls) =>
       btn(key, i(icon, 15) + text, 'pane-tab', 'aria-controls="' + controls + '"');
     el.innerHTML = `<div role="separator" class="pane-handle" tabindex="0" aria-label="File pane width" aria-orientation="vertical" aria-valuemin="32" aria-valuemax="68"></div>
     <div class="pane-bar">
-     <div role="group" aria-label="Console panel">${tab('returnFiles', 'FolderOpen', 'Files', 'files-' + id)}${canReport() ? tab('returnErrors', 'TriangleAlert', 'Errors', 'consoleErrors-' + id) : ''}</div>
+     <div role="group" aria-label="Console panel">${tab('returnFiles', 'FolderOpen', 'Files', 'files-' + id)}${canReport(g) ? tab('returnErrors', 'TriangleAlert', 'Errors', 'consoleErrors-' + id) : ''}</div>
      <small>${esc(label)}</small>
      ${btn('expandFiles', i('Scan', 15) + '<span>Expand</span>', 'thin pane-expand')}
      ${ib('hideFiles', 'X', 'Close file pane')}</div>
@@ -212,7 +213,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     };
     p.tools = createTools({
       ...h,
-      fileSuffix: '-p' + id,
+      fileSuffix: '-p' + String(id).replace(':', '-'),
       request: async (path, body) => {
         if (path === '/api/sftp/targets') return inventory();
         if (!path.startsWith('/api/sftp/')) return h.request(path, body);
@@ -281,7 +282,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     return true;
   }
   function errors(g, { restore = false } = {}) {
-    if (!g || !canReport() || page() !== 'consoles') return;
+    if (!g || !canReport(g) || page() !== 'consoles') return;
     const p = ensure(g);
     if (p) reveal(p, 'errors', restore);
   }

@@ -1,3 +1,4 @@
+import { isOwner } from './access.js';
 const G = 2 ** 30;
 export async function showDiskGrowth(g, h) {
   const { overlay, modal, bytes, esc, demo, facts } = h;
@@ -7,7 +8,7 @@ export async function showDiskGrowth(g, h) {
   if (
     g.template ||
     cfg.protectedIds?.includes(+g.vmid) ||
-    (!demo && (account !== 'root@pam' || !cfg.growEnabled || !cfg.machineSettingsEnabled))
+    (!demo && (!isOwner(h) || !cfg.growEnabled || !cfg.machineSettingsEnabled))
   )
     return;
   const vm = g.type === 'qemu';

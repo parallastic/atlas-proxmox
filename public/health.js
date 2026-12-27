@@ -1,3 +1,4 @@
+import { isOwner, canReadErrors, hasHostAccess, hostName, canUseSudo } from './access.js';
 import { ask } from './dialogs.js';
 import { sampleMachineSettings } from './machine.js';
 const GiB = 1024 ** 3;
@@ -741,7 +742,7 @@ export async function showConsoleErrors(el, h, g) {
     !['lxc', 'qemu'].includes(g.type) ||
     !Number.isSafeInteger(+g.vmid) ||
     +g.vmid < 100 ||
-    (!demo && account !== 'root@pam')
+    !canReadErrors(h, g)
   ) {
     clearConsoleErrors(el);
     return;
@@ -851,7 +852,7 @@ function errorsView(root, h, data, scope, reload, docked = false) {
   // Keep the inputs and their keyboard focus in place on an in-pane refresh.
   if (!keep)
     root.innerHTML = `<section class="card hr-section">
- <div class="panelhead"><div><h2>${esc(title)}</h2><small class="hr-log-state" aria-live="polite"></small></div><div class="controls">${docked ? '' : scopePicker(h, scope, 'logScope', 'Host and tasks')}${refresh(h)}</div></div>
+ <div class="panelhead"><div><h2>${esc(title)}</h2><small class="hr-log-state" aria-live="polite"></small></div><div class="controls">${docked ? '' : isOwner(h) ? scopePicker(h, scope, 'logScope', 'Host and tasks') : scopePicker(h, scope, 'logScope', 'Choose a container', false)}${refresh(h)}</div></div>
  <div class="hr-toolbar">${find(h, docked ? 'Search logs' : 'Search errors or services')}${select(prefix + 'Severity', 'All levels', { error: 'Errors only', warning: 'Warnings only' }, 'all')}${select(prefix + 'Source', 'All sources', sources, 'all')}${select(prefix + 'Age', 'All loaded', { 3600: 'Last hour', 86400: 'Last 24 hours', 604800: 'Last 7 days' }, 'all')}${action('copyAll', i('Copy', 15) + 'Copy filtered')}</div>
  <div class="hr-log-notices"></div>
  <div class="hr-summary" role="status"></div><div class="hr-events"></div>
@@ -952,8 +953,18 @@ export async function showReport(el, page, h, scope, setScope) {
     return showReport(el, page, h, g, setScope);
   };
   el.className = 'hr';
+  if (!isOwner(h) && !(hasHostAccess(h) && ['updates', 'errors'].includes(page))) {
+    el.textContent = 'This report requires administrator access.';
+    return;
+  }
   if (page === 'updates') return updatePage(el, h, active);
   el.onclick = null;
+  // A scoped operator never requests the global node or Atlas logs.
+  if (page === 'errors' && !canReadErrors(h, guest)) {
+    el.innerHTML = `<section class="card hr-section"><div class="panelhead"><h2>Container errors</h2>${scopePicker(h, null, 'logScope', 'Choose a container', false)}</div>${note(h, 'Choose a running container to inspect its journal and recent tasks.')}</section>`;
+    el.querySelector('#logScope').onchange = (e) => reload(lookup(h, e.target.value) || null);
+    return;
+  }
   el.innerHTML =
     '<div class="hr-placeholder" role="status">' +
     { startup: 'Reading boot order…', errors: 'Reading logs…', health: 'Checking storage and backups…' }[page] +
@@ -1003,7 +1014,7 @@ export function showSpace(g, h) {
   const { esc, i, modal, overlay, bytes, request, demo } = h;
   modal(
     'Folder sizes',
-    `<div class="hr hr-space"><div class="sub">${esc(g.type === 'node' ? g.node + ' · Host' : name(g) + ' · ' + machine(g) + ' · ' + g.node)}</div><section></section></div>`,
+    `<div class="hr hr-space"><div class="sub">${esc(g.type === 'node' ? g.node + ' · Host' + (hostName(h) && hostName(h) !== 'root' ? ' · As ' + hostName(h) : '') : name(g) + ' · ' + machine(g) + ' · ' + g.node)}</div><section></section></div>`,
     'drawer',
   );
   const root = overlay.querySelector('.hr-space section');
@@ -1191,11 +1202,14 @@ function verification(r) {
 function updatePage(root, h, active) {
   const { i, esc, currentNode, demo, request, target } = h;
   const node = currentNode();
+  const includeContainers = canUseSudo(h);
   const machines = [
     { type: 'node', node },
     ...h
       .guests()
-      .filter((g) => g.type === 'lxc' && g.node === node && !g.template && g.status === 'running')
+      .filter(
+        (g) => includeContainers && g.type === 'lxc' && g.node === node && !g.template && g.status === 'running',
+      )
       .sort((a, b) => a.vmid - b.vmid),
   ];
   const label = (g) => (g.vmid ? name(g) + ' · ' + machine(g) : node + ' · Host');
@@ -1208,7 +1222,7 @@ function updatePage(root, h, active) {
     shown = [];
   const $ = (s) => root.querySelector(s);
   root.innerHTML = `<section class="card hr-section">
- <div class="panelhead"><div><h2>Package updates</h2><small>Host and running containers · Debian and Ubuntu</small></div><div class="controls">
+ <div class="panelhead"><div><h2>Package updates</h2><small>${includeContainers ? 'Host and running containers' : 'Host only'} · Debian and Ubuntu</small></div><div class="controls">
  ${action('checkAll', i('RefreshCw', 15) + 'Check all')}${action('stop', 'Stop after this machine', 'hidden')}</div></div>
  ${note(h, 'Reads each machine’s local APT index and compares it with installed packages. No downloads or installations. Index times are estimates.')}
  <div class="hr-summary" role="status"></div><div class="hr-update-grid"><div class="hr-machines"></div><div class="hr-update-main">

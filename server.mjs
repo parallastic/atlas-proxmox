@@ -1,3 +1,5 @@
+import { createIdle, hasOwnerRights } from './idle.mjs';
+import { isRoot, isOwner, canUseHost, createAuthority } from './authority.mjs';
 import { createDiskGrowth } from './disk-growth.mjs';
 import { createOperations } from './operations.mjs';
 import { createRecovery } from './recovery.mjs';
@@ -42,6 +44,9 @@ const assets = new Map([
   ['logo.svg', 'image/svg+xml'],
   ...[
     'app.js',
+    'access.js',
+    'activity.js',
+    'host-access.js',
     'dialogs.js',
     'services.js',
     'health.js',
@@ -254,13 +259,34 @@ export function createAtlas(env = process.env) {
       ?.split(/;\s*/)
       .find((p) => p.startsWith(cookie + '='))
       ?.slice(cookie.length + 1);
-  const isActive = (s) => !!s?.ticket && s.expires > Date.now() && sessions.get(s.key) === s;
+  const idle = createIdle({ sessions, check, pve, sweep: () => sweep() });
+  const { isActive } = idle;
   const getSession = (req) => {
     const s = sessions.get(getId(req));
     return isActive(s) ? s : null;
   };
   const hash = (data) => createHash('sha256').update(data).digest('hex');
-  const options = { base, ca, app, env, pve, check, Problem, only, config, isActive, getSession, guestPath, hash };
+  const authority = createAuthority(env, check, (modified) => {
+    for (const [key, s] of sessions) if (modified(s.username)) idle.remove(key);
+    sweep();
+  });
+  Object.defineProperty(config, 'nodeShellEnabled', { enumerable: true, get: () => authority.shell });
+  const options = {
+    authority,
+    base,
+    ca,
+    app,
+    env,
+    pve,
+    check,
+    Problem,
+    only,
+    config,
+    isActive,
+    getSession,
+    guestPath,
+    hash,
+  };
   const consoles = createConsole({ ...options, protectedIds: [] });
   const terminals = createTerminal(options);
   const files = createFiles(options);
@@ -274,7 +300,7 @@ export function createAtlas(env = process.env) {
   // Only active requests use slots. There is no background service discovery.
   const scans = new WeakMap();
   async function getServices(session, body) {
-    check(session.username === 'root@pam', 403, 'Only the host administrator can view services.');
+    check(canUseHost(session), 403, 'Host access is required to view container services.');
     only(body, ['node', 'vmid']);
     const path = guestPath({ ...body, type: 'lxc' });
     const count = scans.get(session) || 0;
@@ -358,17 +384,6 @@ export function createAtlas(env = process.env) {
     if (!['/api/history', '/api/status', '/api/upload/status', '/api/upload/chunk'].includes(path))
       only(query, []);
     const route = method + ' ' + path;
-    if (route === 'GET /api/config') {
-      // The login screen only needs to know how to present the OTP form.
-      // Keep machine IDs and the original management URL behind sign-in.
-      const viewer = getSession(req);
-      return viewer
-        ? viewer.username === 'root@pam'
-          ? config
-          : { ...config, configuredNodes: [] }
-        : { atlas: true, fileSessionEnabled: config.fileSessionEnabled };
-    }
-
     const id = getId(req);
     const session = sessions.get(id);
     // A browser shares its cookie across tabs. A control opened before an
@@ -381,24 +396,33 @@ export function createAtlas(env = process.env) {
         'Account changed in another tab. Reload to continue.',
       );
     }
+    if (route === 'GET /api/config') {
+      const viewer = getSession(req);
+      if (!viewer) return { atlas: true, fileSessionEnabled: config.fileSessionEnabled };
+      return {
+        ...config,
+        hostAccess: canUseHost(viewer),
+        atlasOwner: isOwner(viewer),
+        sudoEnabled: viewer.sudoEnabled === true,
+        hostPolicyEnabled: isRoot(viewer) && authority.enabled,
+        configuredNodes: canUseHost(viewer) ? config.configuredNodes : [],
+      };
+    }
     function setSession(next) {
-      sessions.delete(id);
+      idle.remove(id);
       sweep();
       const key = next ? randomBytes(32).toString('hex') : '';
-      const seconds = next ? (next.challenge ? 120 : 6600) : 0;
-      if (next) sessions.set(key, { ...next, key, expires: Date.now() + seconds * 1000 });
+      if (next) idle.start(key, next);
+      // A completed sign-in uses a browser session cookie. The server alone
+      // controls its rolling idle deadline and upstream ticket rotation.
+      const lifetime = !next ? '; Max-Age=0' : next.challenge ? '; Max-Age=120' : '';
       res.setHeader(
         'Set-Cookie',
-        cookie +
-          '=' +
-          key +
-          '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' +
-          seconds +
-          (secure ? '; Secure' : ''),
+        cookie + '=' + key + '; Path=/; HttpOnly; SameSite=Strict' + lifetime + (secure ? '; Secure' : ''),
       );
       return sessions.get(key);
     }
-    const active = session && session.expires > Date.now();
+
     if (route === 'POST /api/logout') {
       only(await jsonBody(req), []);
       setSession(null);
@@ -420,7 +444,11 @@ export function createAtlas(env = process.env) {
         );
         check(typeof data.password === 'string' && data.password.length > 0 && data.password.length <= 4096);
       } else {
-        check(active && session.challenge && otp, 401, 'Verification expired. Sign in again.');
+        check(
+          session?.challenge && session.expires > Date.now() && otp,
+          401,
+          'Verification expired. Sign in again.',
+        );
         ({ username, challenge } = session);
       }
       throttle(req.socket.remoteAddress, username);
@@ -437,6 +465,12 @@ export function createAtlas(env = process.env) {
           return { tfa: true };
         }
         auth = await ticket({ password: 'totp:' + otp, 'tfa-challenge': challenge });
+        if (!data.password)
+          check(
+            sessions.get(id) === session && session.expires > Date.now(),
+            401,
+            'Verification expired. Sign in again.',
+          );
       }
       check(
         auth.ticket?.startsWith('PVE:') &&
@@ -449,7 +483,17 @@ export function createAtlas(env = process.env) {
       );
       check(!auth.username || auth.username === username, 401, 'The verified Proxmox account changed.');
       const verified = setSession({ username, ticket: auth.ticket, csrf: auth.CSRFPreventionToken });
-      if (files.sessionEnabled && auth.username === 'root@pam' && data.password) {
+      const mode = authority.role(username);
+      if (auth.username === username && mode !== 'off' && mode !== 'root') {
+        verified.hostAccess = true;
+        verified.sudoEnabled = mode === 'sudo' || mode === 'owner';
+        if (mode === 'owner') {
+          // A named owner must also have actual Proxmox administrative rights.
+          const rights = await pve('/access/permissions?path=%2F', verified).catch(() => null);
+          verified.atlasOwner = hasOwnerRights(rights);
+        }
+      }
+      if (files.sessionEnabled && auth.username === username && canUseHost(verified) && data.password) {
         // A verified file connection can finish in parallel with the dashboard.
         // No password is stored on the Atlas session.
         void files.signIn(verified, data.password).catch(() => {});
@@ -458,8 +502,15 @@ export function createAtlas(env = process.env) {
       return { username };
     }
 
-    check(active && session.ticket, 401, 'Sign in to continue.');
+    check(isActive(session), 401, 'Sign in to continue.');
     try {
+      if (route === 'GET /api/idle') return idle.report(session);
+      if (route === 'POST /api/activity') return idle.report(session, await jsonBody(req));
+      if (route === 'POST /api/host-access') {
+        const body = await jsonBody(req);
+        check(isActive(session), 401);
+        return authority.handle(session, body);
+      }
       if (method === 'POST' && path === '/api/file-access')
         return await files.access(session, await jsonBody(req));
       if (route === 'POST /api/disk-growth') return await diskGrowth(session, await jsonBody(req));
@@ -484,11 +535,7 @@ export function createAtlas(env = process.env) {
         );
       }
       if (method === 'POST' && path.startsWith('/api/vmfiles/')) {
-        check(
-          config.vmExplorerEnabled && session.username === 'root@pam',
-          403,
-          'VM file browsing is unavailable.',
-        );
+        check(config.vmExplorerEnabled && isOwner(session), 403, 'VM file browsing is unavailable.');
         return await vmFiles(session, path, await jsonBody(req, path === '/api/vmfiles/write' ? 1425000 : 70000));
       }
       if (method === 'POST' && path.startsWith('/api/manage/'))
@@ -506,10 +553,12 @@ export function createAtlas(env = process.env) {
           return { username: session.username };
         case 'GET /api/resources':
           return await pve('/cluster/resources', session);
+        case 'GET /api/workspace-metrics':
         case 'GET /api/metrics': {
-          const rows = await pve('/cluster/resources?type=vm', session);
+          const withNodes = path === '/api/workspace-metrics' && config.nodeShellEnabled;
+          const rows = await pve(withNodes ? '/cluster/resources' : '/cluster/resources?type=vm', session);
           return rows
-            .filter((r) => ['lxc', 'qemu'].includes(r.type))
+            .filter((r) => ['lxc', 'qemu'].includes(r.type) || (withNodes && r.type === 'node'))
             .map(({ node, type, vmid, cpu, mem, maxmem, status }) => ({
               node,
               type,
@@ -523,7 +572,7 @@ export function createAtlas(env = process.env) {
         case 'POST /api/services':
           return await getServices(session, await jsonBody(req));
         case 'POST /api/node/reboot': {
-          check(config.nodeRestartEnabled && session.username === 'root@pam', 403, 'Node restart is disabled.');
+          check(config.nodeRestartEnabled && isOwner(session), 403, 'Node restart is disabled.');
           const data = await jsonBody(req);
           only(data, ['node', 'confirmation']);
           const path = guestPath({ node: data.node, type: 'node' }, true);
@@ -551,7 +600,7 @@ export function createAtlas(env = process.env) {
             'Power controls are disabled for this machine.',
           );
           if (target.action === 'reset') {
-            check(session.username === 'root@pam', 403, 'Only the host administrator can reset a VM.');
+            check(isOwner(session), 403, 'Only the host administrator can reset a VM.');
             check(target.type === 'qemu');
           } else check(['start', 'shutdown', 'reboot'].includes(target.action));
           const upid = await pve(resource + '/status/' + target.action, session, {});
@@ -568,7 +617,7 @@ export function createAtlas(env = process.env) {
     } catch (err) {
       if (session && isActive(session)) health.record(path, err.status || 500);
       if (err.status === 401) {
-        sessions.delete(id);
+        idle.remove(id);
         sweep();
       }
       throw err;
@@ -623,15 +672,11 @@ export function createAtlas(env = process.env) {
       ? terminals.upgrade(req, socket, head)
       : consoles.upgrade(req, socket, head),
   );
-  const prune = setInterval(() => {
-    const now = Date.now();
-    for (const [id, session] of sessions) if (session.expires <= now) sessions.delete(id);
-    sweep();
-  }, 4000);
+  const prune = setInterval(idle.prune, 4000);
   prune.unref();
   server.once('close', () => {
     clearInterval(prune);
-    sessions.clear();
+    for (const key of sessions.keys()) idle.remove(key);
     sweep();
   });
   return server;

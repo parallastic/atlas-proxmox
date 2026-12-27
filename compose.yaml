@@ -9,6 +9,10 @@ services:
     ports:
       - "${ATLAS_BIND_IP:-127.0.0.1}:${ATLAS_PORT:-8787}:8787"
     environment:
+      ATLAS_SUDO_USERS: "${ATLAS_SUDO_USERS:-}"
+      ATLAS_OWNERS: "${ATLAS_OWNERS:-}"
+      ATLAS_ACCESS_POLICY: /var/lib/atlas/uploads/host-access.json
+      ENABLE_NODE_SHELL: "${ENABLE_NODE_SHELL:-1}"
       ATLAS_FILE_POLICY: /var/lib/atlas/uploads/file-access.json
       PERSIST_WORKSPACE: "${PERSIST_WORKSPACE:-0}"
       PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-http://localhost:8787}"

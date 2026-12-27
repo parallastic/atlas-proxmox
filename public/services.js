@@ -1,3 +1,4 @@
+import { canUseSudo } from './access.js';
 // One small request budget across fast page switches. Each mounted page only
 // retains its own snapshot and releases it when its section is replaced.
 let active = 0;
@@ -52,8 +53,9 @@ export async function showServices(el, helpers, focusId = null) {
   const { i, esc, guests, currentNode, user, demo, request, canMachine, openMachine } = helpers;
   const account = user(),
     node = currentNode();
-  if (!demo && account !== 'root@pam') {
-    el.innerHTML = '<div class="empty">Only the host administrator can view container services.</div>';
+  if (!canUseSudo(helpers)) {
+    el.innerHTML =
+      '<div class="empty">Container services require host access with permission to run container queries.</div>';
     return;
   }
   const list = guests()

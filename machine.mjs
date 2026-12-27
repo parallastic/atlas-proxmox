@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 import { isIP } from 'node:net';
 
 const identity = ['node', 'type', 'vmid'];
@@ -181,11 +182,7 @@ export function createMachineSettings({ pve, config, isActive, only, check, gues
   return async function handle(session, path, body) {
     const active = () => check(isActive(session), 401, 'Sign in again.');
     active();
-    check(
-      config.machineSettingsEnabled && session.username === 'root@pam',
-      403,
-      'Machine settings are restricted.',
-    );
+    check(config.machineSettingsEnabled && isOwner(session), 403, 'Machine settings are restricted.');
     const save = path === '/api/machine/save';
     check(save || path === '/api/machine/get', 404, 'Unknown settings operation.');
     only(body, save ? [...identity, 'digest', 'changes'] : identity);

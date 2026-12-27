@@ -52,8 +52,7 @@ const profiles = {
 };
 function effectiveProfile(key, link) {
   if (key !== 'auto' && Object.hasOwn(profiles, key)) return key;
-  if (link?.saveData || ['slow-2g', '2g'].includes(link?.effectiveType) || link?.downlink < 1.5)
-    return 'limited';
+  if (link?.saveData || ['slow-2g', '2g'].includes(link?.effectiveType) || link?.downlink < 1.5) return 'limited';
   if (link?.rtt >= 170 || link?.downlink < 4) return 'fast';
   return 'auto';
 }
@@ -67,8 +66,7 @@ function editingField() {
   const el = document.activeElement;
   return (
     el &&
-    (el.matches('input,textarea,select,[contenteditable]:not([contenteditable=false])') ||
-      el.isContentEditable) &&
+    (el.matches('input,textarea,select,[contenteditable]:not([contenteditable=false])') || el.isContentEditable) &&
     !el.closest('.ac-output,[hidden],dialog:not([open])')
   );
 }
@@ -99,9 +97,7 @@ function safePaste(value) {
     value.length <= pasteLimit &&
     !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(value) &&
     // UTF-8 needs at most three bytes per UTF-16 code unit.
-    (value.length <= pasteLimit / 3 ||
-      !/[^\x00-\x7f]/.test(value) ||
-      encoder.encode(value).length <= pasteLimit)
+    (value.length <= pasteLimit / 3 || !/[^\x00-\x7f]/.test(value) || encoder.encode(value).length <= pasteLimit)
   );
 }
 function displayPrefs(t, prefs) {
@@ -122,13 +118,7 @@ function watchPointer(t, prefs) {
   const hover = (e) => {
     if (e.pointerType !== 'mouse' || e.buttons || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
     t.inside = true;
-    if (
-      !prefs.hover ||
-      el.hidden ||
-      t.typing ||
-      output.contains(document.activeElement) ||
-      !document.hasFocus()
-    )
+    if (!prefs.hover || el.hidden || t.typing || output.contains(document.activeElement) || !document.hasFocus())
       return;
     if (e.target.closest('button, select, input, dialog, [contenteditable=true]')) return;
     focusConsole(t);
@@ -206,7 +196,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   };
   t.observer = new ResizeObserver(t.resize);
   t.observer.observe(box);
-  const ticket = await request('/api/terminal', { type, node, vmid });
+  const ticket = await request('/api/terminal', type === 'node' ? { type, node } : { type, node, vmid });
   if (!valid()) return;
   const url = new URL('/api/terminal/ws', location.origin);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -597,7 +587,8 @@ function configure({ prefs, toast, esc, demo, tiles, reconnect }) {
   }
   function pasteDialog(t, value = '', unconfirmed = false) {
     const { version, client } = t;
-    const typeLabel = t.g.type === 'qemu' ? 'Type into VM' : 'Type into container';
+    const typeLabel =
+      t.g.type === 'node' ? 'Type into host' : t.g.type === 'qemu' ? 'Type into VM' : 'Type into container';
     const guest = esc(t.g.name || (t.g.type === 'qemu' ? 'VM ' : 'LXC ') + t.g.vmid);
     const d = modal(
       t,

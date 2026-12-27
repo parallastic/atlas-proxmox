@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 // These are fixed guest programs. Only JSON is sent over stdin. Neither a path
 // nor file contents can change the executable or any command argument.
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -459,11 +460,7 @@ export function createVmFiles({ check, Problem, pve, config, guestPath, only, is
   return async function handle(session, path, body) {
     const active = () => check(isActive(session), 401, 'Sign in to use File explorer.');
     active();
-    check(
-      config.vmExplorerEnabled && session.username === 'root@pam',
-      403,
-      'Direct VM file access is restricted.',
-    );
+    check(config.vmExplorerEnabled && isOwner(session), 403, 'Direct VM file access is restricted.');
     const op = path.split('/').at(-1);
     check(path === '/api/vmfiles/' + op && Object.hasOwn(fields, op), 404, 'Unknown VM operation.');
     only(body, ['node', 'type', 'vmid', 'path', ...fields[op]]);

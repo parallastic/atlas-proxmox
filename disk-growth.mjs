@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 import { randomUUID } from 'node:crypto';
 
 const G = 2 ** 30;
@@ -53,7 +54,7 @@ export function createDiskGrowth({ pve, config, guestPath, isActive, check, only
     const auth = () => {
       check(isActive(session), 401, 'Sign in again.');
       check(
-        session.username === 'root@pam' &&
+        isOwner(session) &&
           config.machineSettingsEnabled &&
           config.growEnabled &&
           !config.protectedIds.includes(+body.vmid),

@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { X509Certificate } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { rootCertificates } from 'node:tls';
+
+const answers = ['127.0.0.1', '', 'Atlas.example.invalid/', 'pve.example.invalid', '', ''];
+
+function project(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'atlas setup-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = (name) => join(dir, name);
+  const read = (name) => readFileSync(file(name), 'utf8');
+  const source = new URL('../', import.meta.url);
+  const scripts = readdirSync(source).filter((name) => /^setup.*\.sh$/.test(name));
+  for (const name of [...scripts, 'compose.yaml', 'Dockerfile', '.env.example', 'package.json']) {
+    // A downloaded ZIP may lose all executable bits. Never copy a local .env.
+    let text = readFileSync(new URL(name, source), 'utf8');
+    // A developer running the tests on PVE or inside LXC has real markers outside PATH.
+    if (name === 'setup-proxmox.sh') {
+      text = text.replaceAll('/run/systemd/container', './container-marker').replaceAll('/etc/pve/local', './pve-marker');
+    }
+    writeFileSync(file(name), text, { mode: 0o600 });
+  }
+
+  // Use an isolated PATH so a missing or non-executable stub can never run real Docker or curl.
+  for (const tool of 'cat chmod cmp dirname grep ln mkdir mktemp openssl rm rmdir sed wc'.split(' ')) {
+    symlinkSync(join('/usr/bin', tool), file(tool));
+  }
+  const stub = (name, body) => writeFileSync(file(name), '#!/bin/bash\nset -eu\n' + body, { mode: 0o700 });
+  stub('docker', `
+    echo "docker $*" >> calls
+    [[ "$*" == 'compose version' ]] && exit 0
+    [[ "$*" == 'compose --env-file .env -f compose.yaml up --build -d' ]]
+    [[ ! -v ENABLE_POWER && ! -v PUBLIC_ORIGIN ]]
+    [[ $SCENARIO != build-error ]]
+  `);
+  stub('curl', `
+    echo "curl \${!#}" >> calls
+    while [[ $# -gt 0 && "$1" != -o ]]; do shift; done
+    if [[ $SCENARIO == wrong-service ]]; then echo '{}' > "$2"
+    else echo '{"atlas":true}' > "$2"; fi
+    printf 200
+  `);
+  stub('sleep', 'exit 0');
+  const run = (lines, args = [], scenario = 'ok') => {
+    const result = spawnSync('/bin/bash', ['setup.sh', ...args], {
+      cwd: dir,
+      env: {
+        PATH: dir, HOME: dir, SCENARIO: scenario,
+        ENABLE_POWER: '1', PUBLIC_ORIGIN: 'https://override.invalid',
+      },
+      input: lines.length ? lines.join('\n') + '\n' : '',
+      encoding: 'utf8',
+      timeout: 5000,
+    });
+    assert.ifError(result.error);
+    assert.doesNotMatch(result.stdout + result.stderr, /\x1b\[|Guided install|Save and start/);
+    assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith('.atlas-setup.')), []);
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr, output: result.stdout + result.stderr };
+  };
+  return { run, file, read, stub };
+}
+
+function assertDetected({ run, file }, expected) {
+  const state = () => readdirSync(file('.')).map((name) => {
+    const { mode, size, mtimeMs } = statSync(file(name));
+    return [name, mode, size, mtimeMs];
+  });
+  const before = state();
+  const { status, stdout, stderr } = run([], ['--detect']);
+  assert.equal(status, 0, stderr);
+  assert.equal(stdout, expected + '\n');
+  assert.equal(stderr, '');
+  assert.deepEqual(state(), before);
+}
+
+const pveTools = ['pct', 'pvesh', 'pveversion'];
+for (const [virt, tools, expected] of [
+  ['none', [], 'linux'],
+  ['none', pveTools, 'proxmox'],
+  ['lxc', [], 'lxc'],
+  ['lxc', pveTools, 'lxc'],
+]) {
+  test(`--detect reports ${expected} ${tools.length ? 'with' : 'without'} Proxmox tools and leaves files alone`, (t) => {
+    const fixture = project(t);
+    // systemd-detect-virt prints 'none' and exits nonzero outside a container.
+    fixture.stub('systemd-detect-virt', `echo ${virt}\nexit ${virt === 'none' ? 1 : 0}`);
+    for (const tool of tools) fixture.stub(tool, 'exit 0');
+    assertDetected(fixture, expected);
+  });
+}
+
+test('--detect honors local markers without tools and gives the container marker priority', (t) => {
+  const fixture = project(t);
+  mkdirSync(fixture.file('pve-marker'));
+  assertDetected(fixture, 'proxmox');
+  writeFileSync(fixture.file('container-marker'), 'lxc\n');
+  assertDetected(fixture, 'lxc');
+});
+
+test('--preview explains the connection without input or local changes', (t) => {
+  const { run, file, read } = project(t);
+  const before = readdirSync(file('.'));
+  const { status, output } = run([], ['--preview']);
+  assert.equal(status, 0, output);
+  assert.ok(output.includes(JSON.parse(read('package.json')).version));
+  assert.match(output, /Pangolin/);
+  assert.match(output, /Proxmox/);
+  assert.deepEqual(readdirSync(file('.')), before);
+});
+
+test('--prepare takes six answers without a menu, sets private defaults and protects an existing .env', (t) => {
+  const { run, file, read } = project(t);
+  const { status, output } = run(answers, ['--prepare']);
+  assert.equal(status, 0, output);
+  assert.match(output, /http:\/\/127\.0\.0\.1:8787/);
+  assert.match(output, /https:\/\/atlas\.example\.invalid/);
+  assert.equal(statSync(file('.env')).mode & 0o777, 0o600);
+  const saved = read('.env');
+  const defaults = (text) => text.split('\n').filter((line) => /^(ENABLE_[A-Z_]+|PERSIST_WORKSPACE)=/.test(line));
+  assert.deepEqual(defaults(saved), defaults(read('.env.example')));
+  for (const line of [
+    'ATLAS_BIND_IP=127.0.0.1', 'ATLAS_PORT=8787', 'PUBLIC_ORIGIN=https://atlas.example.invalid',
+    'PVE_URL=https://pve.example.invalid:8006', 'NATIVE_URL=', 'PVE_CA_FILE=', 'ENABLE_POWER=0',
+  ]) assert.ok(saved.split('\n').includes(line), line);
+  assert.equal(run(['127.0.0.1', '9000', ...answers.slice(2)], ['--prepare']).status, 1);
+  assert.equal(read('.env'), saved);
+  assert.ok(!existsSync(file('calls')));
+});
+
+test('redirected input retries invalid addresses and ports, accepts a public CA, and respects no', (t) => {
+  const { run, file, read } = project(t);
+  // Node's bundled public roots need no network, generated keys or personal trust store.
+  const pem = rootCertificates.find((certificate) => {
+    const root = new X509Certificate(certificate);
+    return root.ca && Date.parse(root.validTo) > Date.now();
+  });
+  assert.ok(pem);
+  const { status, output } = run([
+    '0.0.0.0', '127.0.0.1', '65536', '9000', 'http://atlas.invalid', 'atlas.invalid',
+    'https://pve.invalid/path', 'https://pve.invalid:8443', 'native.invalid', 'paste', pem, 'DONE', 'n',
+  ]);
+  assert.equal(status, 0, output);
+  assert.match(read('.env'), /^ATLAS_PORT=9000$/m);
+  assert.match(read('.env'), /^PVE_URL=https:\/\/pve\.invalid:8443$/m);
+  assert.match(read('.env'), /^NATIVE_URL=https:\/\/native\.invalid$/m);
+  assert.match(read('.env'), /^PVE_CA_FILE=\.\/certs\/pve-root-ca\.pem$/m);
+  assert.deepEqual(new X509Certificate(read('certs/pve-root-ca.pem')).raw, new X509Certificate(pem).raw);
+  assert.ok(!existsSync(file('calls')));
+});
+
+test('incomplete input, conflicting origins and invalid certificates never publish configuration', (t) => {
+  const { run, file } = project(t);
+  for (const lines of [
+    answers.slice(0, 3),
+    [...answers.slice(0, 4), 'atlas.example.invalid', ''],
+    [...answers.slice(0, 5), 'paste', 'invalid', 'DONE'],
+  ]) {
+    assert.equal(run(lines, ['--prepare']).status, 1);
+    assert.ok(!existsSync(file('.env')));
+    assert.ok(!existsSync(file('certs/pve-root-ca.pem')));
+    assert.ok(!existsSync(file('calls')));
+  }
+});
+
+for (const scenario of ['ok', 'wrong-service', 'build-error']) {
+  test(`redirected yes starts Compose and verifies Atlas locally (${scenario})`, (t) => {
+    const { run, read } = project(t);
+    const { status, output } = run([...answers, 'y'], [], scenario);
+    assert.equal(status, scenario === 'ok' ? 0 : 1, output);
+    assert.match(read('.env'), /^ENABLE_POWER=0$/m);
+    const calls = read('calls');
+    assert.match(calls, /^docker compose --env-file .env -f compose.yaml up --build -d$/m);
+    if (scenario === 'build-error') assert.doesNotMatch(calls, /^curl /m);
+    else assert.match(calls, /^curl http:\/\/127\.0\.0\.1:8787\/api\/config$/m);
+  });
+}

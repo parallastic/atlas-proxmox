@@ -1,3 +1,4 @@
+import { isOwner, canUseHost } from './authority.mjs';
 import { randomUUID } from 'node:crypto';
 
 // Return a projection of each API only. Failures on one source must never
@@ -147,7 +148,11 @@ export function createOperations({ pve, check, only, guestPath, isActive, config
   }
   return async (session, body) => {
     check(isActive(session), 401);
-    check(session.username === 'root@pam', 403, 'Host administrator access required.');
+    check(
+      isOwner(session) || (canUseHost(session) && body.view === 'cluster'),
+      403,
+      'Host administrator access required.',
+    );
     const { node, view } = body;
     const base = guestPath({ type: 'node', node }, true);
     if (view === 'capacity' || view === 'grow') return capacity(session, body, base);
@@ -189,7 +194,7 @@ export function volumeCommand(path, change, expectedMount = null) {
   const payload = Buffer.from(JSON.stringify({ path, change, expectedMount })).toString('base64');
   return "/usr/bin/python3 -I -B -c '" + volumeProgram + "' " + payload;
 }
-const volumeProgram = String.raw`
+export const volumeProgram = String.raw`
 import os, subprocess, json, sys, hashlib, base64, re, fcntl
 def read(*cmd):
     return json.loads(subprocess.check_output(cmd, timeout=8, env={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C"}))

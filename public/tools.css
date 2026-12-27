@@ -1555,3 +1555,8 @@
   .ex-crumbs .ex-root span {max-width: 68px;}
   .ex-crumbs .ex-root {position:static;}
 }
+:is(#files, .file-root) [data-f='elevated'][aria-pressed='true'] {
+  background: color-mix(in srgb, var(--red) 13%, transparent);
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 56%, transparent);
+}

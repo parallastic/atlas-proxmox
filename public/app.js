@@ -1,6 +1,9 @@
+import { trackActivity } from './activity.js';
+import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo } from './access.js';
 import { showDiskGrowth } from './disk-growth.js';
 import { canRecover, showRecovery, clearRecoveryDemo } from './recovery.js';
 import { showOperations, showMetric, showCapacity, connectHost } from './operations.js';
+import { showHostAccess } from './host-access.js';
 import { showFilePermissions } from './file-permissions.js';
 import { createPanels } from './panels.js';
 import { editMachine, machineBusy, machineDirty, canLeaveMachine } from './machine.js';
@@ -68,7 +71,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.2.0</small></span>`;
+const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.3.0</small></span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
   guests: ['Boxes', 'Containers & VMs'],
@@ -152,7 +155,7 @@ function link(label, cls = '', suffix = '') {
 const empty = (text) => `<div class="empty">${i('Inbox', 22)}<span>${esc(text)}</span></div>`;
 const stateBadge = (s) =>
   `<span class="status ${['running', 'online', 'available'].includes(s) ? 'ok' : ''}"><b></b>${esc(cap(s || 'unknown'))}</span>`;
-const typeIcon = (g) => i(g.type === 'qemu' ? 'Monitor' : 'Box', 17);
+const typeIcon = (g) => i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 17);
 const displayName = (g) => g.name || `${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid}`;
 const nodes = () => resources.filter((r) => r.type === 'node');
 const scoped = () => resources.filter((r) => r.node === currentNode);
@@ -165,9 +168,15 @@ const opsPages = ['cluster', 'network', 'firewall', 'system'];
 let hiddenPages = new Set(),
   hostRevision = 0;
 const sidebarKey = () => 'sidebar.' + (demo ? 'demo' : user);
-const pageAllowed = (key) => key in pages && (canReport() || (!reports.includes(key) && !opsPages.includes(key)));
+const pageAllowed = (key) =>
+  key in pages &&
+  (canReport() ||
+    (!reports.includes(key) && !opsPages.includes(key)) ||
+    (canHost() && ['updates', 'cluster'].includes(key)) ||
+    (key === 'errors' && canUseSudo(helpers)));
 let logScope = null;
-const canReport = () => demo || user === 'root@pam';
+const canReport = () => isOwner(helpers);
+const canHost = () => hasHostAccess(helpers);
 function setCapacity(rows) {
   if (!Array.isArray(rows)) return;
   for (const [index, s] of stores().entries()) {
@@ -178,7 +187,10 @@ function setCapacity(rows) {
     if (txt) txt.textContent = bytes(s.avail) + ' available';
   }
 }
+const activity = trackActivity({ request, login, read, save, demo });
 const helpers = {
+  idleMinutes: activity.get,
+  setIdleMinutes: activity.set,
   startupDrafts: new Map(),
   setCapacity,
   nodes,
@@ -190,6 +202,11 @@ const helpers = {
   displayName,
   metricsInterval: () => (interval === 1 ? 1000 : 5000),
   hostRevision: () => hostRevision,
+  hostPolicyChanged() {
+    hostRevision++;
+    desk.refresh();
+    shell();
+  },
   hostConnected: () => {
     hostRevision++;
     clearStorage();
@@ -198,7 +215,7 @@ const helpers = {
   taskName,
   age,
   openErrors(g, options) {
-    if (!canReport() || !g) return;
+    if (!g || !canReadErrors(helpers, g)) return;
     if (overlay.open) overlay.close();
     if (page === 'consoles' && desk.list().some((t) => t.vmid === Number(g.vmid) && t.type === g.type)) {
       return panels.errors(g, options);
@@ -259,7 +276,7 @@ const desk = createWorkspace(helpers),
   }),
   panels = createPanels(helpers, desk, {
     page: () => page,
-    canReport,
+    canReport: (g) => g.type !== 'node' && canReadErrors(helpers, g),
     expandErrors,
     selectTools(value) {
       const next = value || mainTools;
@@ -311,7 +328,7 @@ function fileTarget() {
   );
 }
 function expandErrors(g) {
-  if (!g || !canReport()) return;
+  if (!g || !canReadErrors(helpers, g)) return;
   logScope = target(g);
   go('errors', { node: g.node });
 }
@@ -485,7 +502,7 @@ function restore(index) {
   render(true);
   scrollTo(0, entry.y);
   if (page === 'consoles') {
-    if (entry.tile && desk.list().some((t) => Number(t.vmid) === entry.tile)) desk.jump(entry.tile);
+    if (entry.tile && desk.list().some((t) => String(t.vmid) === String(entry.tile))) desk.jump(entry.tile);
     else desk.grid();
   }
   refreshOnEntry(changed);
@@ -550,7 +567,7 @@ function go(next, { node = currentNode, tile = null, expanded = false } = {}) {
 }
 function consoleSelected(vmid) {
   if (page === 'consoles' && user && !overlay.open)
-    remember('consoles', { tile: vmid == null ? null : Number(vmid) });
+    remember('consoles', { tile: vmid == null ? null : String(vmid).startsWith('node:') ? vmid : Number(vmid) });
 }
 function consoleChanged() {
   const group = $('#openConsoles');
@@ -571,10 +588,10 @@ function consoleChanged() {
     group.innerHTML =
       tiles
         .map((t) => {
-          const id = Number(t.vmid),
+          const id = t.vmid,
             title = (t.name || (t.type === 'qemu' ? 'VM' : 'LXC')) + ' · ' + id;
           return `<div class="sideconsole" data-tile="${id}">
-      ${btn('jumpConsole', typeIcon(t) + `<span>${esc(t.name || (t.type === 'qemu' ? 'VM ' : 'LXC ') + id)}</span><small>${id}</small><b class="light"></b>`, 'sidejump', `data-id="${id}" aria-label="Show ${esc(title)}"`)}
+      ${btn('jumpConsole', typeIcon(t) + `<span>${esc(t.name || (t.type === 'qemu' ? 'VM ' : 'LXC ') + id)}</span><small>${t.type === 'node' ? 'Host' : id}</small><b class="light"></b>`, 'sidejump', `data-id="${id}" aria-label="Show ${esc(title)}"`)}
       ${ib('closeConsole', 'X', 'Close ' + title, 'sideclose', `data-id="${id}"`)}</div>`;
         })
         .join('') || '<p>No open consoles</p>';
@@ -593,7 +610,7 @@ if (accounts)
   accounts.onmessage = () => {
     if (user) login('Your session changed in another tab. Reload to use the current account.');
   };
-async function request(path, body) {
+async function request(path, body, expected = user) {
   if (demo) return demoRequest(path, body);
   const account = user;
   const binary = body instanceof Blob;
@@ -601,7 +618,7 @@ async function request(path, body) {
     method: body ? 'POST' : 'GET',
     body: binary ? body : body ? JSON.stringify(body) : undefined,
     headers: {
-      ...(account ? { 'X-Atlas-Account': encodeURIComponent(account) } : {}),
+      ...(expected ? { 'X-Atlas-Account': encodeURIComponent(expected) } : {}),
       ...(body ? { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' } : {}),
     },
     cache: 'no-store',
@@ -619,6 +636,7 @@ async function request(path, body) {
   return data;
 }
 function login(error = '', two = false) {
+  activity.stop();
   dismissContext();
   dismissDialogs();
   restoringFolder = false;
@@ -631,6 +649,8 @@ function login(error = '', two = false) {
   clearInterval(timer);
   seq++;
   user = '';
+  // Forget all capabilities and target names before rendering a new form.
+  config = { fileSessionEnabled: !!config.fileSessionEnabled, protectedIds: [] };
   busy = false;
   resources = [];
   tasks = [];
@@ -681,7 +701,8 @@ function login(error = '', two = false) {
     $('#err').textContent = '';
     try {
       const result = await request('/api/login', body);
-      if (result.tfa && config.fileSessionEnabled && body.username === 'root@pam' && !f.elements.otp) {
+      if (!f.isConnected) return;
+      if (result.tfa && config.fileSessionEnabled && body.username?.endsWith('@pam') && !f.elements.otp) {
         // Keep the original form while this user verifies the second factor.
         // Submit both factors together. Never cache the password in a session.
         f.elements.password.type = 'password';
@@ -706,9 +727,12 @@ function login(error = '', two = false) {
       }
       f.reset();
       if (result.tfa) return login('', true);
-      if (!config.nativeUrl) config = await request('/api/config');
-      await start(result.username);
+      const signedIn = await request('/api/config', undefined, result.username);
+      if (!f.isConnected) return;
+      config = signedIn;
+      await start(result.username, true);
     } catch (e) {
+      if (!f.isConnected) return;
       if (f.elements.otp && f.elements.password) {
         f.reset();
         return login(e.message);
@@ -720,8 +744,9 @@ function login(error = '', two = false) {
     }
   };
 }
-function start(username) {
+function start(username, fresh = false) {
   user = username;
+  activity.start(username, fresh);
   const hidden = read(sidebarKey(), []);
   hiddenPages = new Set(Array.isArray(hidden) ? hidden : []);
   beginHistory();
@@ -1048,8 +1073,8 @@ function render(keepReport = false) {
     <div class="sub">${n ? `${stateBadge(n.status)}<span>·</span>Uptime ${uptime(n.uptime)}` : esc(currentNode)}${demo ? `<span>·</span><span class="preview">Sample data</span>` : ''}</div></div>
     <div class="sync"><time>${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}</time>
     ${btn('settings', i('SlidersHorizontal', 15) + (periodicPage() && interval ? (interval === 1 ? 'Live · 1s' : interval + 's') : 'Manual'), 'thin', 'aria-label="Refresh preferences"')}</div></div>
-    ${page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && canReport() ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
-  if (reports.includes(page) && canReport()) {
+    ${page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && pageAllowed(page) ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
+  if (reports.includes(page) && pageAllowed(page)) {
     if (logScope?.node !== currentNode) logScope = null;
     showReport($('#report-' + page), page, helpers, logScope, (g) => {
       logScope = g ? target(g) : null;
@@ -1382,17 +1407,58 @@ function togglePin(id) {
   render(true);
 }
 function settings() {
+  const idleOptions = new Map([
+    [5, '5 minutes'],
+    [10, '10 minutes'],
+    [15, '15 minutes'],
+    [30, '30 minutes'],
+    [45, '45 minutes'],
+    [60, '1 hour'],
+    [90, '90 minutes'],
+    [120, '2 hours'],
+    [240, '4 hours'],
+    [480, '8 hours'],
+    [720, '12 hours'],
+    [1440, '24 hours'],
+    [0, 'Never'],
+  ]);
+  const idleValue = helpers.idleMinutes?.() ?? 60;
+  const named = canHost() && !demo && user !== 'root@pam';
+  const access = named
+    ? `<div class="setting">Host access<span>${isOwner(helpers) ? 'Atlas owner' : canUseSudo(helpers) ? 'Operator' : 'Linux login'} · ${esc(user)}</span></div>
+    <p>Host files and folder scans use your Linux permissions. ${canUseSudo(helpers) ? 'Atlas uses sudo for approved container operations.' : 'Sudo is off for this account.'}${isOwner(helpers) ? ' Choose Administrator files in the host explorer for elevated access.' : ''}</p>`
+    : '';
   modal(
     'Preferences',
     `<div class="setting">Refresh interval${select('interval', 'Manual', { 1: 'Live · 1 second', 5: '5 seconds', 10: '10 seconds', 30: '30 seconds', 60: '1 minute', 120: '2 minutes' }, interval || 'all')}</div>
     <p>Live checks visible metrics every second. Proxmox may report the same reading more than once. Console meters otherwise refresh every five seconds. Storage and Services refresh on demand.</p>
+    <div class="setting"><label for="idleMinutes">Sign out when idle</label><div class="select">
+      <select id="idleMinutes" aria-label="Sign out when idle">${Array.from(idleOptions, ([minutes, label]) => `<option value="${minutes}"${minutes === idleValue ? ' selected' : ''}>${label}</option>`).join('')}</select>${i('ChevronDown', 14)}
+    </div></div>
+    <p>Saved for this account in this browser. Only your activity in Atlas resets the timer. Console output and automatic refreshes do not count. Even with Never, Proxmox or your proxy can require another sign-in. Restarting Atlas ends the session.</p>
     <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
     <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
+    ${user === 'root@pam' && config.hostPolicyEnabled ? `<div class="setting">Host access${btn('hostAccess', 'Manage accounts', 'thin')}</div>` : access}
     <div class="setting">Power controls<span>${demo ? 'Simulated' : config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
     ${canReport() && (demo || config.filePermissionsEnabled) ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
-    ${demo ? `<div class="setting">Sample data${btn('reset', 'Reset demo', 'thin')}</div>` : ''}<p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.2.0</p>`,
+    ${demo ? `<div class="setting">Sample data${btn('reset', 'Reset demo', 'thin')}</div>` : ''}<p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.3.0</p>`,
   );
+  const idle = overlay.querySelector('#idleMinutes');
+  idle.onchange = async () => {
+    if (!idle.value || !idleOptions.has(Number(idle.value)) || !idle.isConnected) return;
+    idle.disabled = true;
+    try {
+      await helpers.setIdleMinutes(Number(idle.value));
+    } catch (err) {
+      if (idle.isConnected) {
+        idle.value = String(helpers.idleMinutes());
+        toast(err.message || 'Could not update the idle timer.');
+      }
+    } finally {
+      idle.disabled = false;
+    }
+  };
 }
 function taskDetail(t) {
   const g = guestsById(t.id);
@@ -1465,23 +1531,23 @@ function canMachine(id, action) {
   if (!g || !user) return false;
   if (['snapshot', 'backup', 'restore'].includes(action)) return canRecover(g, action, helpers);
   if (action === 'checkUpdates' || action === 'folderSizes')
-    return canReport() && g.type === 'lxc' && !g.template && g.status === 'running';
+    return canUseSudo(helpers) && g.type === 'lxc' && !g.template && g.status === 'running';
   if (action === 'grow')
     return (
       !g.template &&
       !config.protectedIds.includes(+g.vmid) &&
-      (demo || (user === 'root@pam' && config.growEnabled && config.machineSettingsEnabled))
+      (demo || (canReport() && config.growEnabled && config.machineSettingsEnabled))
     );
   if (action === 'details' || action === 'pin') return true;
-  if (action === 'errors') return canReport() && !g.template;
+  if (action === 'errors') return !g.template && canReadErrors(helpers, g);
   if (g.template) return false;
-  if (action === 'services') return g.type === 'lxc' && (demo || user === 'root@pam');
+  if (action === 'services') return g.type === 'lxc' && canUseSudo(helpers);
   if (Object.hasOwn(actions, action)) {
     if (!config.powerEnabled || config.protectedIds.includes(Number(g.vmid))) return false;
     if (action === 'start') return g.status === 'stopped';
-    return g.status === 'running' && (action !== 'reset' || (g.type === 'qemu' && (demo || user === 'root@pam')));
+    return g.status === 'running' && (action !== 'reset' || (g.type === 'qemu' && canReport()));
   }
-  if (action === 'edit') return !g.template && (demo || (config.machineSettingsEnabled && user === 'root@pam'));
+  if (action === 'edit') return !g.template && (demo || (config.machineSettingsEnabled && canReport()));
   return (
     !g.template &&
     g.status === 'running' &&
@@ -1541,7 +1607,7 @@ async function openMachine(id, action) {
 }
 function canNode(name) {
   return (
-    (demo || (user === 'root@pam' && config.powerEnabled && config.nodeRestartEnabled)) &&
+    (demo || (canReport() && config.powerEnabled && config.nodeRestartEnabled)) &&
     nodes().some((n) => n.node === name && n.status === 'online')
   );
 }
@@ -1629,7 +1695,7 @@ async function showGuest(g, restored = false) {
   $('#detail').dataset.machineId = String(g.vmid);
   $('#detail').innerHTML = `${s.reason ? `<div class="warning">${esc(s.reason.message)}</div>` : ''}
     <div class="setting">${controls}${link('Open in Proxmox', 'textbtn', `/#v1:0:=${g.type}%2F${g.vmid}:4:5:::::::`)}</div>
-    <div class="guesttools">${g.status === 'running' && (demo || config.consoleEnabled) ? btn('console', i('SquareTerminal', 16) + 'Console', 'primary') : ''}${g.status === 'running' ? btn('files', i('FolderOpen', 15) + 'Files', 'thin') : ''}${canMachine(g.vmid, 'edit') ? btn('editMachine', i('SlidersHorizontal', 15) + 'Edit settings', 'thin') : ''}${canMachine(g.vmid, 'services') ? btn('machineServices', i('Activity', 15) + 'Services', 'thin') : ''}${btn('inspect', i('Archive', 15) + 'Snapshots & notes', 'thin')}${[
+    <div class="guesttools">${g.status === 'running' && (demo || config.consoleEnabled) ? btn('console', i('SquareTerminal', 16) + 'Console', 'primary') : ''}${g.status === 'running' ? btn('files', i('FolderOpen', 15) + 'Files', 'thin') : ''}${canMachine(g.vmid, 'edit') ? btn('editMachine', i('SlidersHorizontal', 15) + 'Edit settings', 'thin') : ''}${canMachine(g.vmid, 'services') ? btn('machineServices', i('Activity', 15) + 'Services', 'thin') : ''}${!canReport() && canReadErrors(helpers, g) ? btn('machineErrors', i('TriangleAlert', 15) + 'Error logs', 'thin') : ''}${btn('inspect', i('Archive', 15) + 'Snapshots & notes', 'thin')}${[
       'snapshot',
       'backup',
       'restore',
@@ -1790,7 +1856,7 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-action]');
   if (!b || b.disabled) return;
   const d = b.dataset,
-    id = Number(d.id),
+    id = d.id?.startsWith('node:') ? d.id : Number(d.id),
     a = d.action;
   if (!['nav', 'toggleConsoles', 'closeConsole'].includes(a)) {
     $('.layout')?.classList.remove('open');
@@ -1898,6 +1964,9 @@ document.addEventListener('click', async (e) => {
       tools.pick(g);
       break;
     }
+    case 'machineErrors':
+      if (detailGuest) await openMachine(detailGuest.vmid, 'errors');
+      break;
     case 'machineServices':
       if (detailGuest) await openMachine(detailGuest.vmid, 'services');
       break;
@@ -1934,6 +2003,9 @@ document.addEventListener('click', async (e) => {
       break;
     case 'guest':
       await showGuest(guestsById(id));
+      break;
+    case 'hostAccess':
+      if (user === 'root@pam' && config.hostPolicyEnabled) await showHostAccess(helpers, settings);
       break;
     case 'filePermissions':
       if (canReport() && (demo || config.filePermissionsEnabled)) {
@@ -2016,8 +2088,8 @@ document.addEventListener('click', async (e) => {
 async function init() {
   if (demo) return start('demo@pve');
   try {
-    config = await request('/api/config');
     const session = await request('/api/session').catch(() => null);
+    config = await request('/api/config', undefined, session?.username);
     if (session) return start(session.username);
     login();
   } catch {
@@ -2032,7 +2104,18 @@ installContext({
   canNode,
   restartNode,
   canReport,
+  canHost,
+  canInspectContainers: () => canUseSudo(helpers),
   isPinned: (id) => pinned.includes(id),
+  canHostShell: (name) =>
+    (demo || config.consoleEnabled) &&
+    config.nodeShellEnabled !== false &&
+    nodes().some((n) => n.node === name && n.status === 'online'),
+  hostShell(name) {
+    const id = 'node:' + name;
+    go('consoles', { node: name, tile: id });
+    desk.add({ vmid: id });
+  },
   goNode: (name, view) => go(view, { node: name }),
   connectNode: (name) => connectHost(name, helpers),
   isMapped: (name) => config.configuredNodes?.includes(name),

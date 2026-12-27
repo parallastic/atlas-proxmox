@@ -1,4 +1,4 @@
-// Only a running LXC's native Proxmox console is supported. The browser gets
+// Relay native Proxmox LXC terminals and opt-in node shells. The browser gets
 // a single-use session ID. Both Proxmox tickets and authentication stay here.
 import { randomBytes } from 'node:crypto';
 import { WebSocket, WebSocketServer } from 'ws';
@@ -73,9 +73,17 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
     maxPayload: 64 * 1024,
   });
 
+  const enabled = (node) => config.consoleEnabled && (!node || config.nodeShellEnabled === true);
+  async function checkNode(session, path) {
+    const acl = await pve('/access/permissions?path=' + encodeURIComponent(path), session);
+    // Zero means granted on this node with propagation disabled.
+    const right = acl?.[path]?.['Sys.Console'];
+    check(right === 1 || right === 0, 403, 'Host shell requires Sys.Console on the selected node.');
+  }
+
   function prune() {
     for (const [id, entry] of streams) {
-      if (!isActive(entry.session) || Date.now() >= entry.expires) {
+      if (!enabled(entry.node) || !isActive(entry.session) || Date.now() >= entry.expires) {
         streams.delete(id);
         entry.close?.();
       }
@@ -85,19 +93,30 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
   async function open(session, target) {
     check(isActive(session), 401, 'Sign in to open a console.');
     check(config.consoleEnabled, 403, 'Consoles are disabled.');
-    only(target, ['type', 'node', 'vmid']);
-    check(target.type === 'lxc');
-    const guest = guestPath(target);
-    check(!config.consoleBlockedIds?.includes(Number(target.vmid)), 403, 'This console is disabled.');
+    const node = target.type === 'node';
+    only(target, node ? ['type', 'node'] : ['type', 'node', 'vmid']);
+    check(node || target.type === 'lxc');
+    if (node) {
+      check(typeof target.node === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(target.node));
+      check(enabled(node), 403, 'Host shells are disabled.');
+    }
+    const guest = guestPath(target, node);
+    if (!node) check(!config.consoleBlockedIds?.includes(Number(target.vmid)), 403, 'This console is disabled.');
     prune();
     let count = 0;
     for (const entry of streams.values()) if (entry.session.username === session.username) count++;
     check(count < 12, 429, 'Close another terminal or wait 30 seconds.');
     const id = randomBytes(32).toString('base64url');
-    const entry = { session, expires: Date.now() + 30_000 };
+    const entry = { session, node, expires: Date.now() + 30_000 };
     streams.set(id, entry);
     try {
-      // Proxmox applies VM.Console to this exact guest, using the viewer's account.
+      if (node) {
+        await checkNode(session, guest);
+        check(isActive(session) && streams.has(id), 401, 'Session expired.');
+        check(enabled(node), 403, 'Host shells are disabled.');
+      }
+      // Empty form only. Proxmox chooses the login prompt for the signed-in
+      // account. No node shell accepts a command or login from the browser.
       const { user, ticket, port } = (await pve(guest + '/termproxy', session, {})) || {};
       check(
         typeof user === 'string' &&
@@ -109,11 +128,13 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
           !/[\r\n\0]/.test(ticket) &&
           /^\d{1,5}$/.test(String(port)) &&
           Number(port) > 0 &&
-          Number(port) <= 65535,
+          Number(port) <= 65535 &&
+          (!node || (user === session.username && /^59\d{2}$/.test(String(port)) && ticket.length <= 512)),
         502,
         'Proxmox did not return a terminal session.',
       );
       check(isActive(session) && streams.has(id), 401, 'Session expired.');
+      check(enabled(node), 403, 'Console access is disabled.');
       entry.connection = { user, ticket, guest, port };
       entry.expires = Date.now() + 30_000;
       return { id };
@@ -123,7 +144,7 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
     }
   }
 
-  function upgrade(req, socket, head) {
+  async function upgrade(req, socket, head) {
     socket.on('error', () => socket.destroy());
     const id = wsPath.exec(req.url)?.[1];
     const entry = streams.get(id);
@@ -137,13 +158,29 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
     )
       return reject(socket);
     const details = entry.connection;
+    // Claim the reservation before another upgrade can race the ACL lookup.
     delete entry.connection;
+    if (entry.node) {
+      try {
+        check(enabled(true), 403);
+        await checkNode(entry.session, details.guest);
+        check(enabled(true) && streams.get(id) === entry && entry.expires > Date.now(), 403);
+        check(!socket.destroyed && isActive(entry.session) && getSession(req) === entry.session, 403);
+      } catch {
+        streams.delete(id);
+        if (!socket.destroyed) reject(socket);
+        return;
+      }
+    } else if (!enabled(false)) {
+      streams.delete(id);
+      return reject(socket);
+    }
     gateway.handleUpgrade(req, socket, head, (browser) => {
       const { user, ticket, guest, port } = details;
       const { session } = entry;
       // The upgrade above bound this socket to one immutable session. isActive
       // rechecks both expiry and session-map identity on every message.
-      const valid = () => isActive(session) && streams.get(id) === entry;
+      const valid = () => enabled(entry.node) && isActive(session) && streams.get(id) === entry;
       const output = { enabled: false, pending: 0 };
       let remote,
         transport,
@@ -233,7 +270,7 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
           bytes = bytes.subarray(index);
           ready = true;
           clearTimeout(deadline);
-          entry.expires = session.expires;
+          entry.expires = Infinity; // Reservation redeemed. Follow the session’s rolling idle deadline.
           browser.send('ready');
           pulse = setInterval(() => {
             if (

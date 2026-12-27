@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 
 const keys = ['type', 'vmid', 'node', 'action'];
@@ -33,7 +34,7 @@ export function createRecovery({ config, pve, isActive, guestPath, only, check }
     const path = guestPath(body);
     const { action, node, vmid, type } = body;
     const base = '/nodes/' + node;
-    const admin = session.username === 'root@pam';
+    const admin = isOwner(session);
     const protectedId = config.protectedIds.includes(+vmid);
     const rollback = admin && config.rollbackEnabled && config.powerEnabled && config.snapshotEnabled;
     const enabled = { snapshot: config.snapshotEnabled, backup: admin && config.backupEnabled, restore: rollback };

@@ -1,3 +1,4 @@
+import { createAuthority, isRoot, isOwner } from './authority.mjs';
 // The server chooses a pinned endpoint. Guest and node sessions use the SFTP
 // subsystem. A node can also run a fixed SFTP server inside an allowed LXC.
 import { createFileAccess } from './file-access.mjs';
@@ -109,10 +110,36 @@ function loadTargets(env) {
 // ssh2 1.17's SFTP codec normally attaches to a subsystem channel. Here the
 // exec channel already handles SSH flow control, so expose a virtual window.
 // No input from the request (including paths or option strings) enters exec.
-function containerSftp(client, container, readOnly, callback) {
-  if (!Number.isSafeInteger(container) || !vmid(container)) return callback(new Error('Invalid container'));
-  const command =
-    '/usr/sbin/pct exec ' + container + ' -- /usr/lib/openssh/sftp-server -d /' + (readOnly ? ' -R' : '');
+function sudoCommand(action, id) {
+  if (
+    ![
+      'check',
+      'files',
+      'files-ro',
+      'host-files',
+      'services',
+      'updates',
+      'errors',
+      'read',
+      'scan',
+      'scan-watch',
+      'volume',
+      'lvs',
+      'host-scan',
+      'host-scan-watch',
+    ].includes(action) ||
+    (id !== undefined && (!Number.isSafeInteger(id) || !vmid(id)))
+  )
+    throw Error('Invalid host action.');
+  return '/usr/bin/sudo -n -- /usr/local/libexec/atlas-host ' + action + (id === undefined ? '' : ' ' + id);
+}
+function containerSftp(client, container, readOnly, callback, privileged) {
+  if (!privileged && !container) return callback(new Error('Missing container'));
+  if (container !== undefined && (!Number.isSafeInteger(container) || !vmid(container)))
+    return callback(new Error('Invalid container'));
+  const command = privileged
+    ? sudoCommand(container ? (readOnly ? 'files-ro' : 'files') : 'host-files', container)
+    : '/usr/sbin/pct exec ' + container + ' -- /usr/lib/openssh/sftp-server -d /' + (readOnly ? ' -R' : '');
   client.exec(command, (err, channel) => {
     if (err) return callback(err);
     channel.stderr.resume();
@@ -157,7 +184,60 @@ function containerSftp(client, container, readOnly, callback) {
   });
 }
 
-export function createFiles({ check, Problem, pve, env, isActive, base }) {
+export function createFiles({
+  check,
+  Problem,
+  pve,
+  env,
+  isActive,
+  base,
+  authority = createAuthority(env, check),
+}) {
+  const role = (s) => authority.role(s?.username);
+  const named = (s) => !isRoot(s) && role(s) !== 'off' && s.hostAccess === true;
+  const hostAllowed = (s) => isRoot(s) || named(s);
+  const canSudo = (s) => named(s) && ['sudo', 'owner'].includes(role(s)) && s.sudoEnabled === true;
+  const namedOwner = (s) => canSudo(s) && role(s) === 'owner' && s.atlasOwner === true;
+  // The helper is needed only when a named user asks for privileged work.
+  // Cache its explicit ceiling per SSH connection. Every actual helper command
+  // still rechecks Unix identity and its installed policy independently.
+  async function limits(session, record) {
+    if (!record || !canSudo(session) || !(await record.ready) || !isActive(session)) return null;
+    if (!record.capabilities)
+      record.capabilities = readJSON(record, sudoCommand('check')).then((v) => {
+        if (
+          v?.ok !== true ||
+          typeof v.owner !== 'boolean' ||
+          !['write', 'readOnly', 'pythonReadOnly'].every(
+            (k) => Array.isArray(v[k]) && v[k].every((n) => Number.isSafeInteger(n) && vmid(n)),
+          )
+        )
+          return null;
+        const all = [...v.write, ...v.readOnly, ...v.pythonReadOnly];
+        if (new Set(all).size !== all.length) return null;
+        return {
+          owner: v.owner,
+          write: new Set(v.write),
+          readOnly: new Set(v.readOnly),
+          python: new Set(v.pythonReadOnly),
+        };
+      });
+    const result = await record.capabilities;
+    if (!result) record.capabilities = null;
+    return isActive(session) && hostFor(session, record.node) === record ? result : null;
+  }
+  function bounded(target, policy) {
+    const id = target.container;
+    if (!policy || (target.python ? !policy.python.has(id) : !policy.write.has(id) && !policy.readOnly.has(id)))
+      return null;
+    return {
+      ...target,
+      readOnly: target.readOnly || !policy.write.has(id),
+      fileOverride: target.fileOverride && policy.write.has(id),
+      sudo: true,
+    };
+  }
+
   const targets = loadTargets(env);
   const node = env.FILE_SESSION_NODE;
   const hostTarget = node && targets.get('node:' + node);
@@ -247,17 +327,13 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     }).finally(() => secret.fill(0));
   }
 
-  // Only the completed, TLS-validated root@pam login can bootstrap this
+  // Only a completed, TLS-validated, approved PAM login can bootstrap this
   // connection. Never forward these credentials to an LXC, VM or other node.
   function signIn(session, password) {
     return connectNode(session, password, hostTarget);
   }
   async function hostSession(session, body) {
-    check(
-      isActive(session) && session.username === 'root@pam',
-      403,
-      'Only the host administrator can connect nodes.',
-    );
+    check(isActive(session) && hostAllowed(session), 403, 'Host access is disabled for this account.');
     check(fields(body, ['node', 'password']) && typeof body.node === 'string');
     const target = targets.get('node:' + body.node);
     check(target && target.node === body.node, 403, 'Add this node to the local file map first.');
@@ -270,7 +346,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     check(isActive(session) && (await permitted(session, '/nodes/' + body.node, 'Sys.Console')), 403);
     if (body.password === undefined) return { connected: !!(await hostFor(session, body.node)?.ready) };
     check(typeof body.password === 'string' && body.password.length > 0 && body.password.length <= 4096);
-    const limitKey = 'root@pam:node:' + body.node;
+    const limitKey = session.username + ':node:' + body.node;
     prune();
     const limit = attempts.get(limitKey) || { count: 0, until: Date.now() + 60000 };
     check(++limit.count <= 6, 429, 'Too many attempts. Wait a minute.');
@@ -289,7 +365,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     const node = hostTarget?.node;
     if (
       !hostTarget ||
-      session?.username !== 'root@pam' ||
+      !hostAllowed(session) ||
       !isActive(session) ||
       typeof password !== 'string' ||
       !password ||
@@ -313,7 +389,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
           isActive(session) &&
           hostFor(session, record.node) === record
         ) {
-          await authenticate(client, hostTarget, 'root', secret, true);
+          await authenticate(client, hostTarget, session.username.slice(0, -4), secret, true);
           if (isActive(session) && hostFor(session, record.node) === record) return true;
         }
       } catch {
@@ -352,7 +428,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
         }
         resolve(sftp);
       };
-      if (container) containerSftp(client, container, readOnly, opened);
+      if (container || link.elevated) containerSftp(client, container, readOnly, opened, link.sudo);
       else client.sftp(opened);
     });
   }
@@ -577,25 +653,31 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       .filter((g) => ['qemu', 'lxc'].includes(g.type) && !g.template && targets.has(Number(g.vmid)))
       .map((g) => Number(g.vmid));
     const hosts = [];
-    if (session.username === 'root@pam') {
+    if (hostAllowed(session)) {
       for (const target of targets.values()) {
         if (!target.node || target.container) continue;
         const { node } = target;
         if (!(await permitted(session, '/nodes/' + node, 'Sys.Console'))) continue;
-        const running = target.containers.filter((cid) => runningContainer(guests, node, cid));
+        const record = hostFor(session, node);
+        if (!isRoot(session) && !record) continue;
+        const ceiling = await limits(session, record);
+        const mapped = (cid) =>
+          isRoot(session) ? targets.get('lxc:' + cid) : bounded(targets.get('lxc:' + cid), ceiling);
+        const running = target.containers.filter((cid) => mapped(cid) && runningContainer(guests, node, cid));
         const containers = [];
         for (let i = 0; i < running.length; i += 4) {
           const batch = running.slice(i, i + 4);
           const allowed = await Promise.all(batch.map((cid) => permitted(session, '/vms/' + cid, 'VM.Console')));
           containers.push(...batch.filter((_, index) => allowed[index]));
         }
-        const writableProtected = containers.filter((cid) => targets.get('lxc:' + cid).fileOverride);
-        const pythonReadOnly = containers.filter((cid) => targets.get('lxc:' + cid).python);
+        const writableProtected = containers.filter((cid) => mapped(cid).fileOverride);
+        const pythonReadOnly = containers.filter((cid) => mapped(cid).python);
         hosts.push({
           node,
+          ...(namedOwner(session) ? { elevatedAvailable: ceiling?.owner === true } : {}),
           ...(sharedTarget(target, session) ? { session: true } : {}),
           containers,
-          readOnly: containers.filter((cid) => targets.get('lxc:' + cid).readOnly),
+          readOnly: containers.filter((cid) => mapped(cid).readOnly),
           ...(writableProtected.length ? { writableProtected } : {}),
           ...(pythonReadOnly.length ? { pythonReadOnly } : {}),
         });
@@ -616,7 +698,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     const allowed = {
       targets: [],
       close: [],
-      connect: ['vmid', 'username', 'password'],
+      connect: ['vmid', 'username', 'password', 'elevated'],
       list: ['vmid', 'path'],
       read: ['vmid', 'path'],
       write: ['vmid', 'path', 'data', 'revision'],
@@ -625,19 +707,47 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       copy: ['vmid', 'path', 'destination'],
       delete: ['vmid', 'path', 'confirm'],
     };
-    check(fields(body, allowed[action]));
+    check(
+      fields(
+        body,
+        action !== 'connect' && action !== 'close' ? [...allowed[action], 'elevated'] : allowed[action],
+      ),
+    );
     if (action === 'close') {
       close(session, links);
       return {};
     }
     if (action === 'targets') return discover(session);
     const id = vmid(body.vmid) ? Number(body.vmid) : body.vmid;
-    const target = targets.get(id);
-    check(
-      target && (!target.node || session.username === 'root@pam'),
-      403,
-      'SFTP is unavailable for this machine.',
-    );
+    let target = targets.get(id);
+    check(target && (!target.node || hostAllowed(session)), 403, 'SFTP is unavailable for this machine.');
+    const elevated = body.elevated === true;
+    if (Object.hasOwn(body, 'elevated'))
+      check(
+        elevated && target.node && !target.container && namedOwner(session),
+        403,
+        'Administrator files require a named owner.',
+      );
+    if (target.node && !isRoot(session)) {
+      const current = hostFor(session, target.node);
+      check(current, 409, 'Connect your own host account in Cluster first.');
+      check(
+        !Object.hasOwn(body, 'username') && !Object.hasOwn(body, 'password'),
+        403,
+        'Use your signed-in account.',
+      );
+      if (target.container || elevated) {
+        check(await permitted(session, '/nodes/' + target.node, 'Sys.Console'), 403);
+        const ceiling = await limits(session, current);
+        if (elevated) check(ceiling?.owner, 403, 'This host has not enabled administrator files.');
+        if (target.container) target = bounded(target, ceiling);
+        check(
+          target,
+          403,
+          'This container is unavailable to your Atlas sudo helper. Check host access and the installed policy.',
+        );
+      }
+    }
     check(
       !target.readOnly || ['connect', 'list', 'read'].includes(action),
       403,
@@ -649,9 +759,11 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     const record = shared ? hostFor(session, target.node) : null;
     let link = links.get(session);
     check(!link?.busy, 409, 'Another file operation is in progress.');
+    if (!connecting && link && !!link.elevated !== elevated)
+      check(false, 409, 'Host access mode changed. Reconnect this pane before continuing.');
     if (connecting) {
       if (shared) {
-        check(fields(body, ['vmid']));
+        check(fields(body, ['vmid', 'elevated']));
         check(record, 409, reconnect);
       } else {
         check(
@@ -668,7 +780,14 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
         );
       }
       close(session, links);
-      link = { client: shared ? record.client : new Client(), shared, id, last: Date.now() };
+      link = {
+        client: shared ? record.client : new Client(),
+        shared,
+        id,
+        elevated,
+        sudo: !!target.sudo || elevated,
+        last: Date.now(),
+      };
       links.set(session, link);
       if (!shared) {
         const release = () => {
@@ -748,6 +867,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
           check,
           Problem,
           validPath,
+          command: target.sudo ? sudoCommand('read', target.container) : undefined,
         });
         link.reader = true;
         return result;
@@ -796,7 +916,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       link.last = Date.now();
     }
   }
-  function readJSON(record, command, parse = JSON.parse, timeout = 7000) {
+  function readJSON(record, command, parse = JSON.parse, timeout = 7000, input) {
     return new Promise((resolve) => {
       let stream,
         complete = false;
@@ -820,6 +940,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
         let size = 0;
         s.stderr.resume();
         s.on('error', () => done(null));
+        if (input !== undefined) s.end(input);
         s.on('data', (chunk) => {
           if ((size += chunk.length) > 2097152) return done(null);
           buffers.push(chunk);
@@ -845,7 +966,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     const record = hostFor(session, node);
     if (
       !record ||
-      session.username !== 'root@pam' ||
+      !hostAllowed(session) ||
       !isActive(session) ||
       !target ||
       target.node !== node ||
@@ -858,7 +979,9 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       permitted(session, '/vms/' + id, 'VM.Console'),
     ]);
     if (!rights.every(Boolean) || !isActive(session) || hostFor(session, record.node) !== record) return null;
-    return { target, record };
+    if (isRoot(session)) return { target, record };
+    const effective = bounded(target, await limits(session, record));
+    return effective ? { target: effective, record } : null;
   }
 
   function journalRows(output) {
@@ -888,10 +1011,12 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     const { target, record } = access;
     const rows = await readJSON(
       record,
-      '/usr/bin/timeout -k 1s 5s /usr/bin/nice -n 15 /usr/sbin/pct exec ' +
-        target.container +
-        ' -- /usr/bin/journalctl -p warning -n 120 --no-pager -o json' +
-        ' --output-fields=PRIORITY,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM,MESSAGE',
+      target.sudo
+        ? sudoCommand('errors', id)
+        : '/usr/bin/timeout -k 1s 5s /usr/bin/nice -n 15 /usr/sbin/pct exec ' +
+            target.container +
+            ' -- /usr/bin/journalctl -p warning -n 120 --no-pager -o json' +
+            ' --output-fields=PRIORITY,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM,MESSAGE',
       journalRows,
     );
     return isActive(session) && hostFor(session, record.node) === record ? rows : null;
@@ -903,9 +1028,11 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     const { target, record } = access;
     const units = await readJSON(
       record,
-      '/usr/bin/timeout -k 1s 5s /usr/bin/lxc-attach -n ' +
-        target.container +
-        ' --clear-env -- /usr/bin/systemctl list-units --state=running --type=service --no-pager -o json',
+      target.sudo
+        ? sudoCommand('services', id)
+        : '/usr/bin/timeout -k 1s 5s /usr/bin/lxc-attach -n ' +
+            target.container +
+            ' --clear-env -- /usr/bin/systemctl list-units --state=running --type=service --no-pager -o json',
     );
     if (!isActive(session) || hostFor(session, record.node) !== record) return null;
     if (!Array.isArray(units)) return { status: 'unsupported', services: [] };
@@ -949,7 +1076,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
   let readingUpdates = false;
   async function packageUpdates(session, body) {
     check(isActive(session), 401, 'Sign in again.');
-    check(session.username === 'root@pam', 403, 'Only the host administrator can check packages.');
+    check(hostAllowed(session), 403, 'Only a connected host user can check packages.');
     const container = body?.type === 'lxc';
     const keys = container ? ['node', 'type', 'vmid'] : ['node', 'type'];
     check(fields(body, keys) && keys.every((key) => Object.hasOwn(body, key)));
@@ -969,7 +1096,12 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     try {
       const { target, active } = await inspectionTarget(session, body, record);
       active();
-      const data = await readJSON(record, updateCommand(target), JSON.parse, 12000);
+      const data = await readJSON(
+        record,
+        target.sudo ? sudoCommand('updates', target.container) : updateCommand(target),
+        JSON.parse,
+        12000,
+      );
       active();
       return updateReport(data, check);
     } finally {
@@ -981,7 +1113,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
   let scanning = false;
   async function diskUsage(session, body) {
     check(isActive(session), 401, 'Sign in again.');
-    check(session.username === 'root@pam', 403, 'Only the host administrator can scan folders.');
+    check(hostAllowed(session), 403, 'Only a connected host user can scan folders.');
     const container = body?.type === 'lxc';
     const keys = container ? ['node', 'type', 'vmid', 'path'] : ['node', 'type', 'path'];
     check(fields(body, [...keys, 'watch', 'refresh']) && keys.every((key) => Object.hasOwn(body, key)));
@@ -1010,7 +1142,10 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       const { target, active } = await inspectionTarget(session, body, record);
       active();
       const restricted = target.readOnly;
-      const usage = await readFolder(record, target, body);
+      const scan = target.sudo
+        ? { ...target, scanCommand: sudoCommand(body.watch ? 'scan-watch' : 'scan', target.container) }
+        : target;
+      const usage = await readFolder(record, scan, body);
       active();
       check(restricted === target.readOnly, 409, 'File permissions changed. Refresh the folder.');
       return usage;
@@ -1029,7 +1164,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     if (
       !hostTarget ||
       !record ||
-      session.username !== 'root@pam' ||
+      !hostAllowed(session) ||
       !isActive(session) ||
       !(await record.ready) ||
       !(await permitted(session, '/nodes/' + node, 'Sys.Console')) ||
@@ -1044,7 +1179,9 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       ),
       readJSON(
         record,
-        'LC_ALL=C /usr/sbin/lvs --reportformat json --units b --nosuffix -o vg_name,lv_name,lv_size,lv_attr,pool_lv,data_percent,origin',
+        !isRoot(session) && canSudo(session)
+          ? sudoCommand('lvs')
+          : 'LC_ALL=C /usr/sbin/lvs --reportformat json --units b --nosuffix -o vg_name,lv_name,lv_size,lv_attr,pool_lv,data_percent,origin',
       ),
     ]);
     if (!isActive(session) || hostFor(session, record.node) !== record) return null;
@@ -1061,7 +1198,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     async runStorageProbe(session, node, command) {
       const record = hostFor(session, node);
       check(
-        isActive(session) && session.username === 'root@pam' && record && (await record.ready),
+        isActive(session) && isOwner(session) && record && (await record.ready),
         403,
         'Connect this host in Cluster first.',
       );
@@ -1071,7 +1208,15 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
           hostFor(session, node) === record,
         403,
       );
-      return readJSON(record, command, JSON.parse, 35000);
+      if (isRoot(session)) return readJSON(record, command, JSON.parse, 35000);
+      check(
+        namedOwner(session) && (await limits(session, record))?.owner,
+        403,
+        'This node has not enabled administrative volume access.',
+      );
+      const payload = command.slice(command.lastIndexOf(' ') + 1);
+      check(/^[a-zA-Z0-9+/]+=*$/.test(payload) && payload.length < 32768, 400);
+      return readJSON(record, sudoCommand('volume'), JSON.parse, 35000, payload + '\n');
     },
     diskUsage,
     runningServices,

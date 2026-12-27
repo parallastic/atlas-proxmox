@@ -1,3 +1,4 @@
+import { canReadErrors } from './access.js';
 import {
   getPrefs,
   configure,
@@ -16,6 +17,7 @@ export function createWorkspace({
   demo,
   toast,
   guests,
+  nodes = () => [],
   config,
   user,
   openFiles,
@@ -25,19 +27,34 @@ export function createWorkspace({
   consoleChanged = () => {},
   consoleSelected = () => {},
 }) {
+  const errorsAllowed = (g) => g.type !== 'node' && canReadErrors({ user, config, demo }, g);
   const limit = 12,
     tiles = new Map();
   let desk, grid, picker, focus, chooser, choices, hooks, monitor, readingPending, drag;
   const prefs = getPrefs();
   const actions = configure({ prefs, toast, esc, demo, tiles, reconnect: connect });
-  const name = (g) => g.name || (g.type === 'qemu' ? 'VM ' : 'LXC ') + g.vmid;
+  const nodeKey = (id) => /^node:[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$/.test(id);
+  const panelKey = (id) => (nodeKey(id) ? id : Number(id));
+  const hostRows = () =>
+    config().nodeShellEnabled === false
+      ? []
+      : nodes()
+          .filter((n) => n.status === 'online' && nodeKey('node:' + n.node))
+          .map((n) => ({ ...n, vmid: 'node:' + n.node, status: 'running', name: n.node }));
+  const name = (g) =>
+    g.type === 'node' ? 'Host Shell · ' + g.node : g.name || (g.type === 'qemu' ? 'VM ' : 'LXC ') + g.vmid;
   const kind = (g) => (g.type === 'qemu' ? 'VM' : 'LXC');
   const enabled = () => demo || config().consoleEnabled !== false;
   const locked = (g) => (config().consoleBlockedIds || []).some((id) => Number(id) === Number(g.vmid));
   const available = (g) =>
-    g && ['qemu', 'lxc'].includes(g.type) && !g.template && g.status === 'running' && enabled() && !locked(g);
-  const find = (id) => guests().find((g) => String(g.vmid) === String(id));
-  const label = (g) => `${kind(g)} ${g.vmid} · ${g.node}`;
+    g &&
+    ['qemu', 'lxc', 'node'].includes(g.type) &&
+    !g.template &&
+    g.status === 'running' &&
+    enabled() &&
+    !locked(g);
+  const find = (id) => (nodeKey(id) ? hostRows() : guests()).find((g) => String(g.vmid) === String(id));
+  const label = (g) => (g.type === 'node' ? 'Proxmox VE · Linux terminal' : `${kind(g)} ${g.vmid} · ${g.node}`);
   const button = (action, html, title, cls = 'ib') =>
     `<button type="button" class="${cls}" data-desk="${action}" aria-label="${esc(title)}" title="${esc(title)}">${html}</button>`;
   const addButton = () =>
@@ -60,8 +77,8 @@ export function createWorkspace({
       <div class="ac-grid" aria-label="Open consoles"></div>
       <dialog class="ac-picker" aria-labelledby="ac-title"><div class="modalhead">
         <h2 id="ac-title">Add console</h2>${button('dismiss', i('X'), 'Close console picker')}</div>
-        <div class="modalbody"><label class="filter finder">${i('Search', 17)}<input type="search" placeholder="Find a running container or VM" aria-label="Find a running container or VM" autocomplete="off"></label>
-        <div class="ac-choices"></div><p class="ac-note"></p></div></dialog>`;
+        <div class="modalbody"><label class="filter finder">${i('Search', 17)}<input type="search" placeholder="Find a host, container or VM" aria-label="Find a host, container or VM" autocomplete="off"></label>
+        <div class="ac-hosts"></div><div class="ac-choices"></div><p class="ac-note"></p></div></dialog>`;
     grid = desk.querySelector('.ac-grid');
     picker = desk.querySelector('.ac-picker');
     chooser = picker.querySelector('input');
@@ -85,7 +102,11 @@ export function createWorkspace({
     );
     chooser.oninput = renderChoices;
     chooser.onkeydown = (e) => {
-      if (e.key === 'Enter') choices.querySelector('button:not(:disabled)')?.click();
+      if (e.key === 'Enter') {
+        const match = choices.querySelector('button:not(:disabled)');
+        if (match) match.click();
+        else if (chooser.value.trim()) picker.querySelector('.ac-hosts button:not(:disabled)')?.click();
+      }
     };
     desk.addEventListener('click', click, { signal: hooks.signal });
     desk.addEventListener(
@@ -178,7 +199,13 @@ export function createWorkspace({
       run.started = Date.now();
       let data;
       try {
-        data = await request(demo ? '/api/resources' : '/api/metrics');
+        data = await request(
+          demo
+            ? '/api/resources'
+            : Array.from(tiles.keys()).some(nodeKey)
+              ? '/api/workspace-metrics'
+              : '/api/metrics',
+        );
       } catch {
         // No estimate is better than showing a previous reading as current.
       } finally {
@@ -187,7 +214,17 @@ export function createWorkspace({
       if (monitor !== run) return;
       if (!visible() || user() !== run.account) return stopMonitor();
       const fresh = Array.isArray(data) && Date.now() - run.started < 2 * pollMs;
-      run.data = fresh ? new Map(data.filter((g) => g?.vmid).map((g) => [String(g.vmid), g])) : null;
+      run.data = fresh
+        ? new Map(
+            data
+              .filter((g) => g?.vmid || g?.type === 'node')
+              .map((g) =>
+                g.type === 'node'
+                  ? ['node:' + g.node, { ...g, status: g.status === 'online' ? 'running' : g.status }]
+                  : [String(g.vmid), g],
+              ),
+          )
+        : null;
       for (const [id, t] of tiles) updateUsage(t, run.data?.get(id));
     }
     run.timer = setInterval(poll, pollMs);
@@ -196,6 +233,20 @@ export function createWorkspace({
 
   function renderChoices() {
     const q = chooser.value.trim().toLowerCase();
+    const hosts = picker.querySelector('.ac-hosts');
+    const htmlHosts = hostRows()
+      .filter((g) => (name(g) + ' ' + label(g)).toLowerCase().includes(q))
+      .map((g) => {
+        const exists = tiles.has(g.vmid);
+        return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" aria-label="Host Shell · ${esc(g.node)}" ${exists ? 'disabled' : ''}>
+      <span class="type node">${i('SquareTerminal', 17)}</span><span>Host Shell<small>${esc(g.node)} · Proxmox VE</small></span>${exists ? '<small>Open</small>' : i('ChevronRight', 16)}</button>`;
+      })
+      .join('');
+    if (hosts.source !== htmlHosts) {
+      hosts.innerHTML = htmlHosts;
+      hosts.source = htmlHosts;
+    }
+    hosts.hidden = !htmlHosts;
     const rows = guests()
       .filter((g) => ['qemu', 'lxc'].includes(g.type) && !g.template && g.status === 'running')
       .sort((a, b) => a.vmid - b.vmid)
@@ -205,11 +256,11 @@ export function createWorkspace({
         .map((g) => {
           const reason = locked(g) ? 'Protected' : tiles.has(String(g.vmid)) ? 'Open' : '';
           return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" ${reason ? 'disabled' : ''}>
-        <span class="type ${g.type}">${i(g.type === 'qemu' ? 'Monitor' : 'Box', 16)}</span>
+        <span class="type ${g.type}">${i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 16)}</span>
         <span>${esc(name(g))}<small>${esc(label(g))}</small></span>
         ${reason ? `<small>${reason}</small>` : i('ChevronRight', 16)}</button>`;
         })
-        .join('') || '<div class="empty">No running containers or VMs match</div>';
+        .join('') || (htmlHosts ? '' : '<div class="empty">No online hosts or running machines match</div>');
     // Updating a modal on each poll would interrupt keyboard navigation.
     if (choices.source !== html) {
       const selected = document.activeElement?.dataset.acId;
@@ -272,7 +323,7 @@ export function createWorkspace({
       let used = 0;
       for (const entry of ids.slice(0, limit)) {
         const id = String(entry?.vmid ?? entry);
-        if (!/^\d+$/.test(id) || saved.has(id)) continue;
+        if ((!/^\d+$/.test(id) && !nodeKey(id)) || saved.has(id)) continue;
         const panel = ['files', 'errors'].includes(entry?.panel) ? entry.panel : null;
         used += panel ? 2 : 1;
         if (used > limit) break;
@@ -343,7 +394,8 @@ export function createWorkspace({
   }
   function list() {
     return [...tiles.values()].map((t) => ({
-      vmid: Number(t.g.vmid),
+      vmid: panelKey(t.g.vmid),
+      node: t.g.node,
       name: name(t.g),
       type: t.g.type,
       state: t.el.dataset.state || 'Connecting',
@@ -551,8 +603,8 @@ export function createWorkspace({
        ${button('copy', i('Copy', 14) + ' Copy', 'Copy selection or remote clipboard', 'ac-mini')}
        ${button('paste', i('ArrowDownToLine', 14) + ' Paste', 'Paste text', 'ac-mini')}
       </div>
-      ${demo || user() === 'root@pam' ? button('errors', i('TriangleAlert', 16), 'Errors for ' + label(g) + (g.type === 'qemu' ? ' · Proxmox tasks' : ' · Journal and Proxmox tasks'), 'ib ac-errors') : ''}
-      ${button('files', i('FolderOpen', 16), 'Open file explorer')}
+      ${errorsAllowed(g) ? button('errors', i('TriangleAlert', 16), 'Errors for ' + label(g) + (g.type === 'qemu' ? ' · Proxmox tasks' : ' · Journal and Proxmox tasks'), 'ib ac-errors') : ''}
+      ${g.type !== 'node' || demo || config().hostAccess ? button('files', i('FolderOpen', 16), 'Open file explorer') : ''}
       ${button('options', i('SlidersHorizontal', 16), 'Console settings and reconnect')}
       ${button('focus', i('Monitor', 16), 'Focus this console')}
       ${button('full', i('Scan', 17), 'Full screen')}
@@ -566,7 +618,7 @@ export function createWorkspace({
       el,
       grip: el.querySelector('.ac-grip'),
       panel: null,
-      native: g.type === 'lxc',
+      native: g.type !== 'qemu',
       actual: false,
       cpu: el.querySelector('.ac-usage span:first-child b'),
       ram: el.querySelector('.ac-usage span:last-child b'),
@@ -597,6 +649,8 @@ export function createWorkspace({
       e.stopPropagation();
       if (Array.from(e.dataTransfer.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory))
         return toast('Choose individual files instead of folders.');
+      if (t.g.type === 'node' && !demo && !config().hostAccess)
+        return toast('Host files are not enabled for this account.');
       if (e.dataTransfer.files.length) openFiles(t.g, Array.from(e.dataTransfer.files));
     });
     updateUsage(t, monitor?.data?.get(id));
@@ -715,7 +769,7 @@ export function createWorkspace({
       mem = Math.round((g.mem / g.maxmem) * 100);
     const bar = (n) =>
       `<span class="ac-meter"><b style="width:${Math.min(100, Math.max(0, n))}%"></b></span> ${n}%`;
-    const os = g.type === 'lxc' ? 'Linux container' : 'Virtual machine';
+    const os = g.type === 'node' ? 'Proxmox host' : g.type === 'lxc' ? 'Linux container' : 'Virtual machine';
     return `<div class="ac-sample" tabindex="0" aria-label="Simulated screen, no live input">
       <div><strong>${esc(name(g))}</strong> · ${os}</div>
       <div><span>demo@${esc(name(g))}</span> ~ $ system status</div>
@@ -783,7 +837,7 @@ export function createWorkspace({
         await Promise.all(
           ready.map(async ({ g, panel }) => {
             if (panel === 'files') await openFiles(g, undefined, { restore: true });
-            if (panel === 'errors' && (demo || user() === 'root@pam')) await openErrors?.(g, { restore: true });
+            if (panel === 'errors' && errorsAllowed(g)) await openErrors?.(g, { restore: true });
           }),
         );
         break;
@@ -794,7 +848,7 @@ export function createWorkspace({
       case 'choose':
         picker.close();
         add(find(b.dataset.acId));
-        if (tiles.has(b.dataset.acId)) consoleSelected(Number(b.dataset.acId));
+        if (tiles.has(b.dataset.acId)) consoleSelected(panelKey(b.dataset.acId));
         break;
       case 'close':
         close(t.g.vmid);
@@ -807,7 +861,7 @@ export function createWorkspace({
         if (t.el.isConnected) await openFiles(t.g);
         break;
       case 'errors':
-        if (!t || (!demo && user() !== 'root@pam')) return;
+        if (!t || !errorsAllowed(t.g)) return;
         if (document.fullscreenElement) await document.exitFullscreen();
         if (!t.el.isConnected) return;
         await openErrors?.(t.g);

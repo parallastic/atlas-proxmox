@@ -1,6 +1,6 @@
+import { isOwner, hasHostAccess, hostName, canUseSudo } from './access.js';
 const inspect = (h, view, node = h.currentNode(), extra = {}) =>
   h.request('/api/operations', { view, node, ...extra });
-const admin = (h) => h.demo || h.user() === 'root@pam';
 const modalActive = (h, el) => h.overlay.open && h.overlay.contains(el);
 const time = (t) => new Date(t).toLocaleTimeString();
 const gb = 2 ** 30;
@@ -102,7 +102,7 @@ export async function showMetric(key, h) {
               )
             : '') +
       (disk
-        ? `<div class="op-caption"><button type="button" class="thin" data-jump="storage">View storage</button>${admin(h) ? '<button type="button" class="primary" data-folders>Top folders</button>' : ''}</div>`
+        ? `<div class="op-caption"><button type="button" class="thin" data-jump="storage">View storage</button>${hasHostAccess(h) ? '<button type="button" class="primary" data-folders>Top folders</button>' : ''}</div>`
         : `<h3>${cpu ? 'CPU consumers · core equivalents' : ram ? 'Memory consumers' : 'Running machines · uptime'}</h3><div class="op-list">${
             top
               .map((g) => {
@@ -136,7 +136,7 @@ export async function showMetric(key, h) {
             loadavg: [2.32, 2.41, 2.15],
             swap: { used: 0, total: 4 * gb },
           }
-        : admin(h)
+        : isOwner(h)
           ? inspect(h, 'status', node)
           : {},
     ]);
@@ -329,8 +329,10 @@ export async function showOperations(el, view, h) {
   }
 }
 export async function connectHost(node, h) {
-  if (!h.config().configuredNodes?.includes(node) || !admin(h)) return;
+  if (!h.config().configuredNodes?.includes(node) || !hasHostAccess(h)) return;
   const { overlay, esc } = h;
+  const account = h.user(),
+    name = hostName(h);
   h.modal('Host access · ' + esc(node), '<div class="op-host"><p>Checking this session…</p></div>');
   const el = overlay.querySelector('.op-host');
   const post = (password) => h.request('/api/host-session', { node, password });
@@ -338,16 +340,16 @@ export async function connectHost(node, h) {
     const state = await post();
     if (!modalActive(h, el)) return;
     if (state.connected) {
-      el.textContent = 'Host access is connected for this sign-in.';
+      el.textContent = 'Connected as ' + name + ' for this sign-in.';
       return;
     }
-    el.innerHTML = `<form><p>Connect to the pinned host ${esc(node)} as root. This session enables file access, folder sizes and system reports until sign-out.</p><label>Host password<input type="password" autocomplete="off" required maxlength="4096"></label><button type="submit" class="primary">Connect</button><p role="alert"></p></form>`;
+    el.innerHTML = `<form><p>Connect to ${esc(node)} as <strong>${esc(name)}</strong> until sign-out. Use this host’s password.${name !== 'root' && canUseSudo(h) ? ' Approved container actions use sudo.' : ''}</p><label>Host password<input type="password" autocomplete="off" required maxlength="4096"></label><button type="submit" class="primary">Connect</button><p role="alert"></p></form>`;
     const input = el.querySelector('input'),
       button = el.querySelector('button');
     input.focus();
     el.querySelector('form').onsubmit = async (e) => {
       e.preventDefault();
-      if (button.disabled) return;
+      if (button.disabled || h.user() !== account || !modalActive(h, el)) return;
       button.disabled = true;
       try {
         const response = post(input.value);
@@ -355,7 +357,7 @@ export async function connectHost(node, h) {
         await response;
         h.hostConnected();
         if (modalActive(h, el)) {
-          el.textContent = 'Connected for this session.';
+          el.textContent = 'Connected as ' + name + ' for this session.';
         }
       } catch (error) {
         if (modalActive(h, el)) {
@@ -369,7 +371,7 @@ export async function connectHost(node, h) {
   }
 }
 export async function showCapacity(s, h) {
-  if (!s || !admin(h)) return;
+  if (!s || !isOwner(h)) return;
   const { esc, overlay, demo, bytes, facts } = h;
   const node = s.node,
     storage = s.storage;

@@ -3,6 +3,10 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
+if [[ -t 0 && -f setup-ui.sh && ! -L setup-ui.sh ]]; then
+  source ./setup-ui.sh
+  atlas_banner 'Connect another node'
+fi
 die() { printf '%s\n' "$*" >&2; exit 1; }
 map=certs/targets.json
 [[ -f .env && ! -L .env && -d certs && ! -L certs && -f $map && ! -L $map ]] ||
@@ -20,7 +24,7 @@ cat <<'INFO'
 Add one trusted Proxmox node in this cluster. Atlas will verify its SSH host
 identity before using a separate password you provide in Cluster → Host access.
 The primary sign-in stays separate. No password is saved in this map.
-Only add a node that already permits root password SSH on port 22 from Atlas.
+The selected Linux account needs password SSH on port 22 from Atlas.
 
 In the additional node's trusted Proxmox shell, run this read-only command.
 
@@ -137,7 +141,7 @@ compose restart atlas
 for n in {1..15}; do
   if ready "$node" "$fingerprint"; then
     applied=no
-    printf 'Map updated. Sign in as root@pam and choose Cluster → %s → Host access to connect.\n' "$node"
+    printf 'Map updated. Sign in with your eligible PAM account and choose Cluster → %s → Host access to connect.\n' "$node"
     exit 0
   fi
   sleep 1

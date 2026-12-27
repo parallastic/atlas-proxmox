@@ -1,3 +1,4 @@
+import { hasHostAccess, hostName, isOwner, canUseSudo } from './access.js';
 import { directoryState, makeExplorer } from './explorer.js';
 import { buildArchive } from './archive.js';
 import { buildDisc } from './disc.js';
@@ -26,6 +27,15 @@ function createTools(helpers) {
   const hostSession = (g) =>
     (g?.type === 'node' ? hosts.find((h) => h.node === g.node) : bridge(g))?.session === true;
   const viaHost = () => backend === 'bridge';
+  const elevated = () => backend === 'elevated';
+  const allowElevation = (g) =>
+    g?.type === 'node' &&
+    !demo &&
+    isOwner(helpers) &&
+    canUseSudo(helpers) &&
+    helpers.user?.() !== 'root@pam' &&
+    hostSession(g) &&
+    hosts.some((host) => host.node === g.node && host.elevatedAvailable === true);
   const usingSession = () => (viaHost() || current?.type === 'node') && hostSession(current);
   const demoReadOnly = (g) =>
     demo &&
@@ -45,7 +55,7 @@ function createTools(helpers) {
     reopen ||
     (viaHost() && !!bridge(current)?.readOnly?.includes(+current.vmid)) ||
     (backend === 'sftp' && demoReadOnly(current));
-  const ssh = () => backend === 'sftp' || viaHost();
+  const ssh = () => backend === 'sftp' || viaHost() || elevated();
   const browsing = () => ssh() || backend === 'vm';
   const MiB = 1024 ** 2;
   const vmLimit = MiB;
@@ -56,7 +66,7 @@ function createTools(helpers) {
     g.type === 'qemu' &&
     !demo &&
     config().vmExplorerEnabled &&
-    helpers.user?.() === 'root@pam' &&
+    isOwner(helpers) &&
     !config().protectedIds?.includes(g.vmid);
   const windowsRoot = () =>
     backend === 'vm' && cwd === '/' && listing?.some((f) => /^[A-Za-z]:$/.test(f.name) && f.type === 'dir');
@@ -123,7 +133,7 @@ function createTools(helpers) {
   const agent = () => backend === 'agent';
   const guestName = () =>
     current.type === 'node'
-      ? 'Proxmox host · ' + current.node
+      ? 'Proxmox host · ' + current.node + (elevated() ? ' · Administrator' : '')
       : (current.name || current.type) + ' · ' + kind(current) + ' ' + current.vmid;
   const plainName = (name) =>
     name.trim() && name !== '.' && name !== '..' && !/[\\/\x00-\x1f\x7f\uFFFD]/.test(name);
@@ -196,10 +206,13 @@ function createTools(helpers) {
       .join('');
   }
   function connectionHelp(message) {
-    const admin = helpers.user?.() === 'root@pam';
+    const admin = hasHostAccess(helpers);
     const host = admin
-      ? 'Host and container browsing needs a configured Atlas connection to the node and Proxmox console permission. Sign in again after a host connection is added.'
-      : 'Host files and browsing through the host are available to root@pam. Other accounts can use configured machine logins with console permission.';
+      ? 'For host files, connect with your Linux account under Cluster → Host access. Proxmox console permission is required.' +
+        (canUseSudo(helpers)
+          ? ' Container browsing also requires an approved host connection.'
+          : ' This account can browse its own host files. For container files use a configured container login.')
+      : 'Host browsing requires an approved Linux account. You can use configured machine logins with console permission.';
     return `<details class="card ex-help" ${message ? 'open' : ''}>
       <summary>${i('Info', 16)}${message ? esc(message) : 'Missing a connection?'}</summary>
       <p>${host}</p>
@@ -339,13 +352,19 @@ function createTools(helpers) {
     if (agent()) return request('/api/manage/' + a, { ...target(current), ...extra });
     const vmid = viaHost() ? 'lxc:' + current.vmid : current.vmid;
     const gen = version;
-    const send = () => request('/api/sftp/' + a, { vmid, ...extra });
+    // Every call identifies its scope so a second tab cannot accidentally use
+    // another file pane's administrator channel.
+    if (elevated() && !allowElevation(current))
+      throw Error('Use an approved owner account and connect to this host first.');
+    const send = () => request('/api/sftp/' + a, { vmid, ...extra, ...(elevated() ? { elevated: true } : {}) });
     if (!usingSession() || (a !== 'list' && a !== 'read')) return send();
     try {
       return await send();
     } catch (err) {
       // Only a closed file channel may be reopened. Never replay changes.
       if (err.message !== 'Reopen this folder.' || gen !== version) throw err;
+      if (elevated())
+        throw Error('Administrator access expired. Choose Host files or reconnect with Administrator files.');
       await request('/api/sftp/connect', { vmid });
       if (gen !== version) throw err;
       return send();
@@ -648,7 +667,7 @@ function createTools(helpers) {
     if (gen !== version) return;
     if (!disconnect && !(await prepareSwitch())) return;
     if (gen !== version) return;
-    if (ssh() && cwd && !demo) await request('/api/sftp/close', {});
+    if (ssh() && (cwd || elevated()) && !demo) await request('/api/sftp/close', {});
     if (gen !== version) return;
     if (disconnect) clearTransfer();
     resetReopen();
@@ -751,7 +770,7 @@ function createTools(helpers) {
       if (!same || !backend) {
         if (!same && !(await prepareSwitch())) return;
         if (gen !== version) return;
-        if (!demo && ssh() && cwd) await request('/api/sftp/close', {});
+        if (!demo && ssh() && (cwd || elevated())) await request('/api/sftp/close', {});
         if (gen !== version) return;
         resetReopen();
         queue = [];
@@ -789,6 +808,14 @@ function createTools(helpers) {
         const preferBridge = via && (!sftp || hostSession(g));
         $('[data-part=methods]').innerHTML =
           (preferBridge ? viaButton + directButton : directButton + viaButton) +
+          (allowElevation(g)
+            ? button(
+                'elevated',
+                i('ShieldCheck', 14) + 'Administrator files',
+                'thin',
+                'aria-pressed="false" title="Open this host as root with sudo"',
+              )
+            : '') +
           (vmBrowse ? button('vm', 'Browse VM') : '') +
           (canDisc ? button('disc', 'Data disc') : '') +
           (qga ? button('agent', 'By path') : '');
@@ -839,19 +866,28 @@ function createTools(helpers) {
   }
 
   async function choose(method) {
-    if (method === backend && ssh() && cwd) return;
+    if (method === backend && ssh() && cwd && !elevated()) return;
     const gen = version;
-    if ((await dirty()) || gen !== version) return;
-    if (ssh() && cwd && !demo) await request('/api/sftp/close', {});
+    const changeScope = method === 'elevated' || elevated();
+    if (method === 'elevated' && !allowElevation(current)) return;
+    if (changeScope && queue.length && !(await approved('Clear the upload queue before switching host access?')))
+      return;
+    if (gen !== version || (await dirty()) || gen !== version) return;
+    if (ssh() && (cwd || elevated()) && !demo) await request('/api/sftp/close', {});
     if (gen !== version) return;
     resetReopen();
+    if (changeScope) {
+      queue = [];
+      $('[data-part=fileQueue]').replaceChildren();
+    }
     backend = method;
-    connectedAs = null;
+    connectedAs = elevated() ? 'root via sudo' : null;
     view = directoryState();
     cwd = doc = listing = dragging = null;
-    root
-      .querySelectorAll('[data-part=methods] button')
-      .forEach((b) => b.classList.toggle('chosen', b.dataset.f === backend));
+    root.querySelectorAll('[data-part=methods] button').forEach((b) => {
+      b.classList.toggle('chosen', b.dataset.f === backend);
+      if (b.dataset.f === 'elevated') b.setAttribute('aria-pressed', String(elevated()));
+    });
     if (disc()) return loadMedia();
     if (backend === 'vm') {
       $('[data-part=fileBody]').innerHTML = empty('Opening the VM file system…');
@@ -899,18 +935,23 @@ function createTools(helpers) {
 
   function loginForm() {
     const host = current.type === 'node';
+    const account = hostName(helpers) || 'root';
+    const identity =
+      viaHost() || host
+        ? 'value="' + esc(account) + '"' + (viaHost() || account !== 'root' ? ' readonly' : '')
+        : '';
     const heading = reopen ? 'Reconnect via host' : host || viaHost() ? 'Host login' : loginLabel(current);
     const instructions = reopen
       ? 'File access changed. Reconnect to ' +
         esc(current.node) +
         ' to continue. Your drafts and queued files are still here.'
       : viaHost()
-        ? 'Sign in as root on ' + esc(current.node) + ' to browse this container.'
+        ? 'Sign in as ' + esc(account) + ' on ' + esc(current.node) + ' to browse this container.'
         : host
           ? 'Use a host account. Changes here affect the Proxmox server itself.'
           : 'Use an account inside this ' + (current.type === 'lxc' ? 'container' : 'VM') + ' with file access.';
     return `<section class="card filelogin"><h2>${heading}</h2><p><strong>${esc(guestName())}</strong><br>${instructions} The connection closes after 10 idle minutes.</p><form ${part('guestLogin')} method="post">
-        <label>Username<input name="username" ${viaHost() ? 'value="root" readonly' : host ? 'value="root"' : ''} required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <label>Username<input name="username" ${identity} required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
         <label>Password<input name="password" type="password" required autocomplete="off"></label>
         <button class="primary">${viaHost() ? 'Connect via host' : 'Open files'}</button></form></section>`;
   }
@@ -934,7 +975,7 @@ function createTools(helpers) {
     });
   }
   function applyFileAccess(snapshot, vmid) {
-    if (!root || !Array.isArray(snapshot?.rows) || (!demo && helpers.user?.() !== 'root@pam')) return;
+    if (!root || !Array.isArray(snapshot?.rows) || !isOwner(helpers)) return;
     if (demo) clipboard.demoFilePermissions = snapshot;
     else {
       if (lastRequest) lastRequest.snapshot = snapshot;
@@ -1193,7 +1234,7 @@ function createTools(helpers) {
         ? 'Choose a drive, then open a folder · 1 MiB per file · Edit existing files up to 32 KiB'
         : readOnly()
           ? 'Read only · Download files up to ' + sizeLabel() + ' each'
-          : (current.type === 'node' ? 'Proxmox host · ' : '') +
+          : (elevated() ? 'Administrator · root via sudo · ' : current.type === 'node' ? 'Proxmox host · ' : '') +
             'Drop files to upload · ' +
             sizeLabel() +
             (backend === 'vm'
@@ -2193,6 +2234,7 @@ function createTools(helpers) {
       case 'bridge':
       case 'disc':
       case 'sftp':
+      case 'elevated':
       case 'agent':
         return choose(a);
       case 'eject':
