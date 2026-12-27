@@ -125,6 +125,19 @@ test('explicit native and standalone targets use the validated report, never a g
   assert.equal(f.opened.length, 0);
 });
 
+test('the confirmation hint follows the installed helper even after a dashboard upgrade', async t => {
+  const f = fixture(t);
+  for (const [mode, helper] of [['native', 3], ['lxc', 2]]) {
+    for (const enterToConfirm of [true, false, undefined, 'true']) {
+      f.report = { ...report, mode, helper, enterToConfirm };
+      await f.show();
+      assert.equal(f.text().includes('Press Enter to confirm or Q to cancel'), enterToConfirm === true);
+      assert.equal(f.text().includes('UPDATE ' + report.latest), enterToConfirm !== true);
+      assert.ok(f.command().endsWith(direct));
+    }
+  }
+});
+
 test('migration or sign-out while awaiting clipboard permission cancels shell navigation', async t => {
   const f = fixture(t);
   await f.show();

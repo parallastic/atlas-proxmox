@@ -20,39 +20,46 @@ atlas_host_intro() {
   atlas_text "${atlas_green}Proxmox VE host${atlas_reset}   Atlas runs inside a container."
   atlas_note 'Atlas installs its packages and service in the selected LXC.'
 }
-atlas_confirm() {
-  ask "Type $1 to continue or press Enter to cancel"
-  [[ $answer == "$1" ]] || { atlas_text 'Cancelled.'; exit 0; }
-}
 atlas_existing_lxc() {
   local name state id action=INSTALL
   if [[ $operation == update ]]; then action=UPDATE; fi
   atlas_title 'Local containers'
   pct list
-  ask 'Running LXC ID on this node'
-  id=$answer
-  [[ $id =~ ^[1-9][0-9]{2,8}$ ]] || fail 'Use a numeric LXC ID.'
-  state=$(pct status "$id") || fail 'Choose an LXC on this node.'
-  [[ $state == 'status: running' ]] || fail 'Start that LXC first, then run setup again.'
-  name=$(pct config "$id" | sed -nE 's/^hostname: ([A-Za-z0-9.-]+)$/\1/p')
-  [[ -n $name ]] || fail 'Could not confirm the LXC name.'
+  while true; do
+    ask 'Running LXC ID on this node or Q to cancel'
+    case ${answer,,} in n|no|q|quit|cancel) atlas_text 'Cancelled.'; exit 0 ;; esac
+    id=$answer
+    if [[ ! $id =~ ^[1-9][0-9]{2,8}$ ]]; then
+      atlas_text 'Use a numeric LXC ID.'
+    elif ! state=$(pct status "$id"); then
+      atlas_text 'Choose an LXC on this node.'
+    elif [[ $state != 'status: running' ]]; then
+      atlas_text 'Start that LXC first or choose a running container.'
+    elif ! name=$(pct config "$id" | sed -nE 's/^hostname: ([A-Za-z0-9.-]+)$/\1/p') || [[ -z $name ]]; then
+      atlas_text 'Could not confirm the LXC name. Check the ID and try again.'
+    elif [[ $action == UPDATE ]]; then
+      if pct exec "$id" --keep-env 0 -- test -f /opt/atlas/.atlas-native-v1; then break; fi
+      atlas_text "Cannot verify Atlas in LXC $id ($name). Choose a container installed by the native Atlas installer."
+    elif pct exec "$id" --keep-env 0 -- /bin/sh -ec '
+      test -d /run/systemd/system && test ! -e /opt/atlas &&
+      test ! -e /etc/atlas.env && test ! -e /etc/systemd/system/atlas.service
+    '; then
+      break
+    else
+      atlas_text "Cannot install in LXC $id ($name). Choose a systemd container without an existing Atlas installation."
+    fi
+  done
   atlas_title "LXC $id  /  $name"
   if [[ $action == INSTALL ]]; then
     atlas_text 'Use a trusted Debian or Ubuntu LXC with systemd.'
     atlas_text 'Setup can install missing tools, a Node runtime and Atlas.'
     atlas_text 'It will add an atlas.service unit inside this container.'
-    pct exec "$id" --keep-env 0 -- /bin/sh -ec '
-      test -d /run/systemd/system && test ! -e /opt/atlas &&
-      test ! -e /etc/atlas.env && test ! -e /etc/systemd/system/atlas.service
-    ' || fail 'Choose a systemd container without an existing Atlas installation.'
   else
     atlas_text 'This updates a native wizard installation and restarts Atlas.'
     atlas_text 'Open consoles will disconnect and users will sign in again.'
     atlas_note 'Atlas checks GitHub for signed releases unless you disabled checks. You choose when to install.'
-    pct exec "$id" --keep-env 0 -- test -f /opt/atlas/.atlas-native-v1 ||
-      fail 'Choose a container installed by the native Atlas installer.'
   fi
-  atlas_confirm "$action $id"
+  atlas_continue "${action,,} Atlas in LXC $id" "$action $id"
   atlas_ctid=$id
 }
 

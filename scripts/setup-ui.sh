@@ -5,6 +5,30 @@ ask() {
   IFS= read -r answer || fail 'Input ended before setup was complete.'
   answer=${answer%$'\r'}
 }
+# Only a terminal can accept the default. Keep existing typed confirmations
+# working, and retry a typo without discarding the reviewed settings.
+atlas_confirm() {
+  local action=$1 phrase=${2:-} prompt
+  if [[ $atlas_tty == yes ]]; then
+    prompt="Press Enter to $action or Q to cancel"
+  else
+    prompt="Type ${phrase:-yes} to $action or press Enter to cancel"
+  fi
+  while true; do
+    ask "$prompt"
+    if [[ -n $phrase && $answer == "$phrase" ]]; then return 0; fi
+    case ${answer,,} in
+      '') if [[ $atlas_tty == yes ]]; then return 0; fi; return 1 ;;
+      y|yes) if [[ -z $phrase || $atlas_tty == yes ]]; then return 0; fi ;;
+      n|no|q|quit|cancel) return 1 ;;
+    esac
+    [[ $atlas_tty == yes ]] || return 1
+    atlas_text 'Unrecognized answer. Try again.'
+  done
+}
+atlas_continue() {
+  atlas_confirm "$@" || { atlas_text 'Cancelled.'; exit 0; }
+}
 atlas_tty=no
 atlas_color=no
 atlas_blocks=no

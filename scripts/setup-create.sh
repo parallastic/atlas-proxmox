@@ -182,8 +182,14 @@ atlas_create_lxc() {
     atlas_text "Create and start CT $id from the installed template"
   fi
   atlas_note "$template"
-  ask "Type CREATE $id to continue, or press Enter to cancel"
-  if [[ $answer != "CREATE $id" ]]; then atlas_text 'Cancelled. No changes made.'; exit 0; fi
+  while true; do
+    ask "Type CREATE $id to create this container or press Enter to cancel"
+    if [[ $answer == "CREATE $id" ]]; then break; fi
+    case ${answer,,} in
+      ''|n|no|q|quit|cancel) atlas_text 'Cancelled. No changes made.'; exit 0 ;;
+    esac
+    atlas_text "That did not match CT $id. Try again."
+  done
   if [[ -n $download ]]; then
     atlas_id_free "$id" || fail "Cannot confirm CT ID $id is free."
     atlas_text "Downloading $download…"

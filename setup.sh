@@ -90,7 +90,7 @@ if [[ $placement == lxc && $prepare == no ]]; then
     atlas_text 'Update this native Atlas installation and restart Atlas.'
     atlas_note 'Users will sign in again. Configuration and access policies stay in place.'
     atlas_note 'Signed update checks run automatically unless you disabled them. You choose when to install.'
-    atlas_confirm UPDATE
+    atlas_continue 'update and restart Atlas' UPDATE
     exec bash ./scripts/setup-native.sh --update
   fi
 elif [[ $operation == update || $runtime == native ]]; then
@@ -119,8 +119,8 @@ if [[ $runtime == native ]]; then
   atlas_text 'Setup may install missing system tools, Node.js 24 and npm packages.'
   atlas_note 'Atlas checks GitHub for signed releases over HTTPS. You choose when to install updates.'
   atlas_note 'The service starts at boot. No Docker or SSH daemon is needed.'
-  ask 'Check prerequisites and install missing tools if needed? [y/N]'
-  case ${answer,,} in y|yes) bash ./scripts/setup-native.sh --prereqs ;; *) exit 0 ;; esac
+  atlas_continue 'check prerequisites and install missing tools'
+  bash ./scripts/setup-native.sh --prereqs
   for addr in $(hostname -I 2>/dev/null || :); do
     if private_ip "$addr" && [[ $addr != 127.0.0.1 ]]; then atlas_note "Private address for a remote proxy only: $addr"; break; fi
   done
@@ -210,8 +210,7 @@ if [[ $runtime == native && $prepare == no ]]; then
   exit 0
 fi
 if [[ $prepare == no && $guided == no ]]; then
-  ask 'Build and start Atlas with Docker Compose now? [Y/n]'
-  case ${answer,,} in ''|y|yes) ;; *) prepare=yes ;; esac
+  atlas_confirm 'build and start Atlas with Docker Compose' || prepare=yes
 fi
 if [[ $prepare == yes ]]; then
   atlas_next

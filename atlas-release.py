@@ -211,6 +211,9 @@ def monitor():
         report.pop('reason')
         report.pop('error')
         report.update(latest=latest, commit=sha, **target)
+        # The standalone helper can be older than the running dashboard.
+        if target['mode'] in ('native', 'lxc'):
+            report['enterToConfirm'] = True
         print('Latest stable Atlas version', latest, sha)
     finally:
         report['checkedAt'] = int(time.time() * 1000)
@@ -421,6 +424,30 @@ def install(sha):
             print('Atlas updated. The release report will refresh on the next timer run.', file=sys.stderr)
 
 
+def confirm_update(latest):
+    # Only a visible terminal may treat a blank line as approval. Keep the
+    # exact versioned answer for existing scripts and redirected terminals.
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    expected = 'UPDATE ' + latest
+    prompt = (f'Press Enter to update to {latest} or Q to cancel: ' if interactive
+              else f'Type {expected} to proceed, or press Enter to cancel: ')
+    while True:
+        try:
+            answer = input(prompt)
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return False
+        if answer == expected:
+            return True
+        if not interactive:
+            return False
+        if answer == '' or answer.lower() in ('y', 'yes'):
+            return True
+        if answer.strip().lower() in ('n', 'no', 'q', 'quit', 'cancel'):
+            return False
+        print('Unrecognized answer. Please try again.')
+
+
 def main(args):
     os.umask(0o077)
     if args == ['--check']:
@@ -451,7 +478,7 @@ def main(args):
     print(f'Atlas {old} → {new}\nCommit {sha}\nVerified the pinned Atlas SSH signature on v{new}.')
     print('Compare this commit ID with a trusted independent source before confirming.')
     print('Only Atlas restarts. All sessions, consoles and transfers disconnect. Settings and a rollback copy stay on disk.')
-    if input(f'Type UPDATE {new} to proceed, or press Enter to cancel: ') != 'UPDATE ' + new:
+    if not confirm_update(new):
         print('No changes made.')
         return
     run('systemd-run', '--unit=atlas-upgrade', '--collect', '--quiet', '--property=RuntimeMaxSec=1800' if native else '--property=RuntimeMaxSec=600',

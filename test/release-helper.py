@@ -221,6 +221,7 @@ class TestRelease(unittest.TestCase):
                                  (mode, helper, None, None))
                 self.assertTrue(report['signed'])
                 self.assertFalse(report['docsOnly'])
+                self.assertEqual(report.get('enterToConfirm'), True if mode != 'compose' else None)
                 status.unlink()
             self.assertEqual(verify.call_count, 3)
 
@@ -352,7 +353,7 @@ class TestRelease(unittest.TestCase):
             self.assertEqual(json.loads((self.backup / 'package.json').read_text())['version'], '4.9.0')
             self.assertFalse(self.stage.exists())
 
-    def test_prompt_must_confirm_the_exact_version_before_detached_activation(self):
+    def test_update_prompt_interactive_and_scripted_confirmation(self):
         # Stand in for root, systemd and both LXC layouts. No host commands run.
         def command(*args, **kwargs):
             if args == ('systemd-detect-virt', '--container'):
@@ -386,13 +387,31 @@ class TestRelease(unittest.TestCase):
                 release.main(['--expect', SHA])
 
     def check_confirmation(self, run, mode):
+        exact = 'UPDATE ' + LATEST
+        cases = [
+            (True, True, [''], True), (True, True, ['yes'], True), (True, True, [exact], True),
+            (True, True, ['UPDTAE ' + LATEST, ''], True),
+            (True, True, ['UPDATE 4.9.0', ' ', 'q'], False),
+            (True, True, ['NO'], False), (True, True, ['cancel'], False),
+            (True, True, [EOFError], False), (True, True, [KeyboardInterrupt], False),
+            (False, True, [''], False), (True, False, [''], False),
+            (False, False, ['yes'], False), (False, False, [exact], True),
+            (False, False, ['UPDATE 4.9.0'], False),
+        ]
         with self.subTest(mode=mode):
-            for answer in ['', 'yes', 'UPDATE 4.9.0', 'UPDATE ' + LATEST]:
+            for terminal_in, terminal_out, answers, approved in cases:
                 run.reset_mock()
-                with self.subTest(answer=answer), patch('builtins.input', return_value=answer):
+                release.lookup.reset_mock()
+                with self.subTest(answers=answers), patch('builtins.input', side_effect=answers) as prompt, \
+                     patch.object(sys.stdin, 'isatty', return_value=terminal_in), \
+                     patch.object(sys.stdout, 'isatty', return_value=terminal_out):
                     release.main(['--expect', SHA])
+                    release.lookup.assert_called_once()
+                    self.assertEqual(prompt.call_count, len(answers))
+                    self.assertIn('Press Enter to update' if terminal_in and terminal_out else 'Type ' + exact,
+                                  prompt.call_args.args[0])
                     launches = [c for c in run.call_args_list if c.args[0] == 'systemd-run']
-                    self.assertEqual(len(launches), int(answer == 'UPDATE ' + LATEST))
+                    self.assertEqual(len(launches), int(approved))
                     if launches:
                         self.assertEqual(launches[0].args[-3:], ('/usr/local/sbin/atlas-upgrade', '--apply', SHA))
                         seconds = 1800 if mode == 'native' else 600

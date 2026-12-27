@@ -166,6 +166,19 @@ test('helper 3 accepts signed wizard and standalone releases with an optional va
   assert.equal(stale.commit, null);
 });
 
+test('Enter confirmation is advertised only by a supporting LXC helper', async t => {
+  const { update } = fixture(t);
+  const base = { node: null, vmid: null, signed: true, docsOnly: false, enterToConfirm: true };
+  for (const [mode, helper] of [['native', 3], ['lxc', 2]]) {
+    const fields = { ...base, mode, helper };
+    assert.equal((await update(fields)).enterToConfirm, true);
+    for (const value of [false, undefined, 'true', 1])
+      assert.equal((await update({ ...fields, enterToConfirm: value })).enterToConfirm, undefined);
+  }
+  for (const [mode, helper] of [['compose', 2], ['native', 2], ['lxc', undefined]])
+    assert.equal((await update({ ...base, mode, helper })).enterToConfirm, undefined);
+});
+
 test('manual checks only signal the designated local file and share a cooldown', async (t) => {
   // Substitute the system files entirely. Never read or signal the installed service.
   const cache = '/var/cache/atlas-release/status.json';

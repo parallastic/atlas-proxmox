@@ -132,11 +132,11 @@ test('a detached shallow release clone can update a managed LXC only after the t
   run(clone, 'PIN=' + 'a'.repeat(40) + '; ' + command, '119\nUPDATE 119\n', 1);
   assert.equal(existsSync(join(home, 'calls')), false);
   writeFileSync(join(home, 'unmanaged'), '');
-  assert.match(run(clone, command, '119\n', 1), /native Atlas installer/);
+  assert.match(run(clone, command, '119\nq\n'), /native Atlas installer[\s\S]*Cancelled/);
   rmSync(join(home, 'unmanaged'));
-  assert.match(run(clone, command, '119\nUPDATE 123\n'), /Cancelled/);
+  assert.match(run(clone, command, '119\nUPDATE 123\nq\n'), /Cancelled/);
   assert.equal(existsSync(join(home, 'updates')), false);
-  run(clone, command, '119\nUPDATE 119\n');
+  run(clone, command, '119\nUPDTAE 119\n\n');
   staged();
   // The newly installed helper must also be able to stage the signed release
   // without a checkout. Exercise the shallow fetch and second verification in

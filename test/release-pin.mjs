@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 // Real, disposable Git repositories. Only local file transport is enabled.
-function checkout(t) {
+function checkout(t, compose = false) {
   const home = mkdtempSync(join(tmpdir(), 'atlas update-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const source = join(home, 'upstream');
@@ -30,6 +30,10 @@ function checkout(t) {
   };
   git(home, 'init', '-b', 'main', source);
   copyFileSync(new URL('../update.sh', import.meta.url), join(source, 'update.sh'));
+  if (compose) {
+    writeFileSync(join(source, '.gitignore'), '.env\ncerts/\n');
+    writeFileSync(join(source, 'compose.yaml'), 'services: {}\n');
+  }
   const commit = (label) => {
     writeFileSync(join(source, 'version'), label + '\n');
     git(source, 'add', '.');
@@ -47,8 +51,22 @@ else
   exec /usr/bin/git "$@"
 fi
 `, { mode: 0o700 });
-  writeFileSync(join(bin, 'docker'), '#!/bin/bash\ntouch "$HOME/docker-called"\nexit 1\n', { mode: 0o700 });
-  const run = (args, input = '') => {
+  if (compose) {
+    writeFileSync(join(local, '.env'), 'EXAMPLE=fixture\n');
+    mkdirSync(join(local, 'certs'));
+    writeFileSync(join(bin, 'docker'), `#!/bin/bash
+case "$*" in
+  'compose version'|*' config --quiet'|*' exec -T atlas node '*) ;;
+  *' ps -q atlas') echo abc ;;
+  'inspect '*) echo 'sha256:abc atlas:latest' ;;
+  'image tag '*|*' build atlas'|*' up -d '*) touch "$HOME/docker-changed" ;;
+  *) echo "Unexpected Docker operation: $*" >&2; exit 1 ;;
+esac
+`, { mode: 0o700 });
+  } else {
+    writeFileSync(join(bin, 'docker'), '#!/bin/bash\ntouch "$HOME/docker-called"\nexit 1\n', { mode: 0o700 });
+  }
+  const run = (args, input = '', tty = false) => {
     // An invalid pin exits before reading stdin. Preload the answer so an
     // early exit cannot race a pipe writer, while still testing a supplied yes.
     const answer = join(home, 'response');
@@ -56,7 +74,9 @@ fi
     const fd = openSync(answer, 'r');
     let r;
     try {
-      r = spawnSync('/bin/bash', ['update.sh', ...args], {
+      const cmd = tty ? ['/usr/bin/script', '-qec', 'bash update.sh ' + args.join(' '), '/dev/null']
+        : ['/bin/bash', 'update.sh', ...args];
+      r = spawnSync(cmd[0], cmd.slice(1), {
         cwd: local, env, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'], timeout: 5000,
       });
     } finally {
@@ -64,7 +84,7 @@ fi
     }
     assert.ifError(r.error);
     assert.equal(existsSync(join(home, 'docker-called')), false, 'Docker must not run');
-    return { ...r, head: git(local, 'rev-parse', 'HEAD') };
+    return { ...r, head: git(local, 'rev-parse', 'HEAD'), changed: existsSync(join(home, 'docker-changed')) };
   };
   return { run, commit, installed, next };
 }
@@ -116,3 +136,25 @@ test('source-only fast-forwards to the pinned commit only after confirmation', (
   // Enforce a pin even if main and HEAD already match.
   assert.equal(run(['--check', '--expect', installed]).status, 1);
 });
+
+for (const compose of [false, true]) {
+  test(`${compose ? 'Compose' : 'Checkout'} retries typos and accepts Enter only in a visible terminal`, (t) => {
+    const { run, installed, next } = checkout(t, compose);
+    const args = compose ? ['--expect', next] : ['--source-only', '--expect', next];
+    for (const [input, tty] of [['', false], ['\nyes\n', false], ['  \nyes\n', false],
+      ['n\n', true], ['NO\n', true], ['bad\nQ\n', true], [' \ncancel\n', true]]) {
+      const r = run(args, input, tty);
+      assert.equal(r.status, 0, r.stderr);
+      assert.equal(r.head, installed);
+      assert.equal(r.changed, false);
+      assert.match(r.stdout, /No update applied/);
+    }
+    const applied = run(args, 'yea\n\n', true);
+    assert.equal(applied.status, 0, applied.stdout + applied.stderr);
+    assert.match(applied.stdout, /Enter to continue, N to cancel/);
+    assert.match(applied.stdout, /try again/);
+    assert.equal((applied.stdout.match(/Checking the Atlas main branch/g) || []).length, 1);
+    assert.equal(applied.head, next);
+    assert.equal(applied.changed, compose);
+  });
+}

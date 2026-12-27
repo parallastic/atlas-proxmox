@@ -161,8 +161,14 @@ for (const [label, invalid, pos] of [
   });
 }
 
+test('a typo in CREATE retries at the same review without losing network settings', t => {
+  const result = run(t, ['7', '2', cidr, gateway, dns], 'yes\nCREATE 124\nCREATE 123');
+  created(result, tagged, dns);
+  assert.equal(result.review.match(/Try again/g).length, 2);
+});
+
 test('cancelling a static LXC at review skips template downloads, creation and startup', t => {
-  for (const confirmation of ['', 'CREATE 124']) {
+  for (const confirmation of ['', 'CREATE 124\nq', '  \nno', 'cancel']) {
     const result = run(t, ['7', '2', cidr, gateway, dns], confirmation, true);
     assert.deepEqual(result.calls, []);
     assert.match(result.review, /cancel/i);

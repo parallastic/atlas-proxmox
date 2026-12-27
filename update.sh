@@ -5,6 +5,29 @@ cd -- "$(dirname -- "$0")"
 export GIT_NO_REPLACE_OBJECTS=1
 
 fail() { printf 'Atlas update stopped. %s\n' "$*" >&2; exit 1; }
+confirm_update() {
+  local answer prompt='[y/N]' interactive=no
+  if [[ -t 0 && -t 1 ]]; then
+    interactive=yes
+    prompt='[Enter to continue, N to cancel]'
+  fi
+  while true; do
+    printf '%s %s ' "$1" "$prompt"
+    IFS= read -r answer || break
+    case ${answer,,} in
+      y|yes) return 0 ;;
+      n|no|q|quit|cancel) break ;;
+      '') [[ $interactive == yes ]] && return 0; break ;;
+      *)
+        # Never consume another prompt's answer from scripted input.
+        [[ $interactive == yes ]] || break
+        echo 'Please try again. Choose Y to continue or N to cancel.' ;;
+    esac
+  done
+  echo 'No update applied.'
+  return 1
+}
+
 compose() (
   # Recheck after a fast-forward or rollback. A revision can add new defaults.
   while IFS= read -r ref; do unset "${ref:2}"; done < <(grep -oE '\$\{[A-Z][A-Z0-9_]*' compose.yaml)
@@ -47,7 +70,7 @@ recover() {
 }
 
 main() {
-  local check=no source_only=no expected='' remote changes answer container details sha
+  local check=no source_only=no expected='' remote changes container details sha
   while (( $# )); do
     case $1 in
       --check) check=yes ;;
@@ -107,8 +130,7 @@ main() {
   if [[ $check == yes ]]; then return; fi
 
   if [[ $source_only == yes ]]; then
-    printf 'Update the checkout only and leave the running service unchanged? [y/N] '
-    if ! IFS= read -r answer || [[ ! ${answer,,} =~ ^(y|yes)$ ]]; then echo 'No update applied.'; return; fi
+    confirm_update 'Update the checkout only and leave the running service unchanged?' || return 0
     clean "$old" || fail 'The checkout changed. Review it and retry.'
     git merge --ff-only --no-overwrite-ignore "$next" || fail 'Fast-forward refused. Check git status.'
     clean "$expected" || fail 'Check the working tree and commit before running setup.'
@@ -129,8 +151,7 @@ main() {
   backup=${name%:latest}:atlas-rollback
   echo 'Only Atlas will restart. All sessions and consoles disconnect. Finish any transfers first.'
   echo 'Local .env and certs stay in place. On failure, restore the previous image and clean checkout.'
-  printf 'Apply this update now? [y/N] '
-  if ! IFS= read -r answer || [[ ! ${answer,,} =~ ^(y|yes)$ ]]; then echo 'No update applied.'; return; fi
+  confirm_update 'Apply this update now?' || return 0
 
   clean "$old" && [[ $(compose ps -q atlas) == "$container" ]] ||
     fail 'The checkout or running service changed. Review it and retry.'

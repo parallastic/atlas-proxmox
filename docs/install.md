@@ -27,6 +27,8 @@ Keep the checkout private. Review the scripts, then run the wizard. If you type 
 bash setup.sh
 ```
 
+In an interactive terminal, **Enter** accepts the displayed default. Review the LXC name and ID before pressing Enter to install or update. At these confirmation prompts **Q** cancels, and a typo gives you another try. Permission changes still require explicit approval.
+
 | Where you run it | What to choose |
 | --- | --- |
 | Proxmox host as root | **Create an LXC** for a dedicated container, or **Existing LXC** to select a running container. Verify the hostname and ID before confirming. |
@@ -41,7 +43,7 @@ To inspect the environment first, run `bash setup.sh --detect` or `bash setup.sh
 
 The defaults are one vCPU, 768 MiB of RAM, an 8 GiB disk and start on boot. The wizard looks for a Debian 13 or 12 standard template for your architecture and offers to download one if needed.
 
-Type `CREATE <id>` to approve the listed download, creation and startup. If you cancel after creation or a later step fails, the container stays in place. Fix the problem, choose **Existing LXC** and confirm with `INSTALL <id>`. If using DHCP, reserve the address before configuring the proxy.
+Type `CREATE <id>` to approve the listed download, creation and startup. You can retry a typo at this prompt. Enter cancels creation. If you cancel after creation or a later step fails, the container stays in place. Fix the problem, choose **Existing LXC**, check its ID and press Enter to continue. If using DHCP, reserve the address before configuring the proxy.
 
 **If a download fails with “Temporary failure resolving”**, select the affected container in Proxmox. Check **Network → net0 → Edit** for the correct bridge, VLAN, IPv4 address and gateway. Under **DNS**, check that the resolver works from this network and can resolve your local Proxmox name. Apply any pending changes. From the host, replace `<id>` in `pct exec <id> -- getent hosts deb.debian.org registry.npmjs.org` with the CT number. When both names return addresses, retry with **Existing LXC**. The address provided during container creation configures the network interface. The later Atlas bind address controls where the web service listens.
 

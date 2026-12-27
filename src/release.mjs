@@ -74,6 +74,7 @@ function report(data) {
       return { ...empty('pending', checkedAt), ...helper, latest, docsOnly: data.docsOnly, signed: data.signed };
     }
     Object.assign(helper, { signed: data.signed, docsOnly: data.docsOnly });
+    if (direct && data.enterToConfirm === true) helper.enterToConfirm = true;
   }
   // Project the allowed fields explicitly. The file is never returned verbatim.
   return { installed, status, latest, commit, checkedAt, node, vmid, mode, ...helper };

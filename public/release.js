@@ -59,7 +59,8 @@ function statusOf(data, fallback) {
       : mode === 'native'
         ? `bash update.sh --source-only --expect ${commit} && test "$(git rev-parse HEAD)" = ${commit} && bash setup.sh --update-lxc`
         : 'bash update.sh --expect ' + commit;
-  return { installed, checkedAt, latest, status, command, node, vmid, wizard };
+  const enterToConfirm = direct && signedHelper(data.helper) && data.enterToConfirm === true;
+  return { installed, checkedAt, latest, status, command, node, vmid, wizard, enterToConfirm };
 }
 
 // Resolve from the full cluster inventory at display and copy time. The node
@@ -267,8 +268,11 @@ export function createReleaseNotice(h, desk, version) {
         ? 'Run as root inside the Atlas container.'
         : 'Run in your trusted Atlas Git checkout with administrator privileges.';
     const ready = canOpen();
+    const approval = info.enterToConfirm
+      ? 'Press <strong>Enter</strong> to confirm or <strong>Q</strong> to cancel when prompted.'
+      : `When prompted, type <strong>UPDATE ${latest}</strong> to confirm or press Enter to cancel.`;
     const note = node || command.startsWith('/')
-      ? `Paste the command${ready ? ' in the new shell' : ''}. When prompted, type <strong>UPDATE ${latest}</strong> to confirm or press Enter to cancel.`
+      ? `Paste the command${ready ? ' in the new shell' : ''}. ${approval}`
       : 'Review the terminal prompts before confirming.';
     body.innerHTML = `
       <div class="ar-version"><strong>v${installed} ${i('ArrowRight', 16)} <span>v${latest}</span></strong>

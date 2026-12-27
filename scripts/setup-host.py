@@ -485,8 +485,13 @@ def feature_plan(raw):
     if reboot and (changes.get('ENABLE_NODE_RESTART') == '1' or changes.get('ENABLE_POWER') == '1'):
         print('WARNING — Node reboot lets authorized Atlas owners restart a whole Proxmox host.')
         print('Using it can interrupt every guest, including Atlas. Setup itself never reboots a node.')
-        if input('Type ALLOW REBOOT to enable this setting or press Enter to cancel all changes > ') != 'ALLOW REBOOT':
-            return cfg_raw, cfg
+        while True:
+            answer = input('Type ALLOW REBOOT to enable this setting or press Enter to cancel all changes > ')
+            if answer == 'ALLOW REBOOT':
+                break
+            if answer.strip().lower() in ('', 'n', 'no', 'q', 'quit', 'cancel'):
+                return cfg_raw, cfg
+            print('Confirmation did not match. Please try again.')
     return raw, new
 
 
@@ -506,7 +511,7 @@ def configure(primary, source=()):
             next_steps(cfg, node)
             return
     print('Restarting Atlas disconnects consoles and signs users out. Save open work.')
-    if input('Save changes and restart only Atlas? [y/N] ').strip().lower() != 'y':
+    if ask('Save changes and restart only Atlas? [y/N]', ('y', 'yes', 'n', 'no', '')) not in ('y', 'yes'):
         print('No changes made.')
         return
     require(healthy(cfg), 'Atlas must be healthy before setup. No changes made.')

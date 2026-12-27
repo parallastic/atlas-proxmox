@@ -84,6 +84,99 @@ function assertDetected({ run, file }, expected) {
 
 const pveTools = ['pct', 'pvesh', 'pveversion'];
 
+test('the standalone download script retries typos and accepts Enter only in a terminal', t => {
+  function joinAtlas(input, terminal = true) {
+    const { file, stub } = project(t);
+    writeFileSync(file('Atlas-Join.sh'), readFileSync(new URL('../Atlas-Join.sh', import.meta.url)));
+    symlinkSync('/bin/bash', file('bash'));
+    stub('git', 'mkdir atlas-proxmox && echo "echo launched" >atlas-proxmox/setup.sh');
+    const [exe, args] = terminal
+      ? ['/usr/bin/script', ['-qec', 'bash Atlas-Join.sh', '/dev/null']]
+      : ['/bin/bash', ['Atlas-Join.sh']];
+    const r = spawnSync(exe, args, { cwd: file('.'), env: { PATH: file('.'), SHELL: '/bin/bash' },
+      input, encoding: 'utf8', timeout: 5000 });
+    assert.ifError(r.error);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    return { output: r.stdout, downloaded: existsSync(file('atlas-proxmox')) };
+  }
+  assert.match(joinAtlas('oops\n\nwrong\n\n').output, /Try again[\s\S]*Try again[\s\S]*launched/);
+  assert.equal(joinAtlas('q\n').downloaded, false);
+  assert.match(joinAtlas('\nn\n').output, /When ready/);
+  assert.equal(joinAtlas('\n\n', false).downloaded, false);
+  assert.doesNotMatch(joinAtlas('y\n', false).output, /launched/);
+});
+
+// Exercise the actual terminal default without exposing any host or service tools.
+function wizard(t, commands, input) {
+  const { file } = project(t);
+  symlinkSync('/usr/bin/stty', file('stty'));
+  writeFileSync(file('prompt.sh'), `
+    set -euo pipefail
+    fail() { echo "$*" >&2; exit 1; }
+    source scripts/setup-ui.sh
+    source scripts/setup-proxmox.sh
+    [[ $atlas_tty == yes ]]
+    pct() {
+      case "$1 \${2:-}" in
+        'list ') echo '119 running atlas' ;;
+        'status 119'|'status 121') echo 'status: running' ;;
+        'status 120') echo 'status: stopped' ;;
+        'config 119') echo 'hostname: atlas' ;;
+        'config 121') echo 'hostname: other' ;;
+        'exec 119') : ;;
+        *) return 1 ;;
+      esac
+    }
+    ${commands}
+    echo 'continued'
+  `);
+  const result = spawnSync('/usr/bin/script', ['-qec', '/bin/bash prompt.sh', '/dev/null'], {
+    cwd: file('.'), encoding: 'utf8', input, timeout: 5000,
+    env: { PATH: file('.'), SHELL: '/bin/bash', TERM: 'dumb', LC_ALL: 'C' },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  return result.stdout;
+}
+
+for (const action of ['install', 'update']) {
+  test(`existing LXC ${action} retries invalid IDs and confirmations at the same step`, t => {
+    const commands = `operation=${action}; atlas_existing_lxc; [[ $atlas_ctid == 119 ]]`;
+    const input = `typo\n120\n121\n119\n \n${action.toUpperCase()} 120\n\n`;
+    const output = wizard(t, commands, input);
+    assert.match(output, /numeric LXC ID/);
+    assert.match(output, /LXC 121 \(other\)/);
+    assert.match(output, /choose a running container/);
+    assert.equal(output.match(/LXC 119  \/  atlas/g).length, 1);
+    assert.equal(output.match(/Press Enter to .* Atlas in LXC 119 or Q to cancel/g).length, 3);
+    assert.match(output, /continued/);
+    assert.doesNotMatch(wizard(t, commands, '119\nwrong\nNO\n'), /continued/);
+    assert.match(wizard(t, commands, `119\n${action.toUpperCase()} 119\n`), /continued/);
+  });
+}
+
+test('inside an LXC, Enter confirms a routine step and explicit cancellation always exits', t => {
+  const step = "atlas_continue 'update and restart Atlas' UPDATE";
+  assert.match(wizard(t, step, '\n'), /continued/);
+  assert.match(wizard(t, step, 'UPDATE\n'), /continued/);
+  assert.match(wizard(t, "atlas_continue 'check prerequisites and install missing tools'", 'oops\n\n'), /continued/);
+  for (const cancel of ['Q', 'cancel', 'no'])
+    assert.doesNotMatch(wizard(t, step, cancel + '\n'), /continued/);
+});
+
+test('redirected Compose input never treats blank lines, whitespace or EOF as approval', t => {
+  for (const extra of [[], [''], ['   ', 'q'], ['typo', 'cancel'], ['typo', 'yes']]) {
+    const { run, file } = project(t);
+    const result = run([...answers, ...extra]);
+    assert.equal(result.status, extra.length ? 0 : 1, result.output);
+    assert.ok(!existsSync(file('calls')));
+  }
+  const { run, read } = project(t);
+  const result = run([...answers, 'yes']);
+  assert.equal(result.status, 0, result.output);
+  assert.match(read('calls'), /compose .* up --build -d/);
+});
+
 for (const operation of ['install', 'update'])
 test(`LXC ${operation} stages the nested installer and complete runtime without local settings`, () => {
   const root = new URL('../', import.meta.url);

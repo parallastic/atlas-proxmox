@@ -226,7 +226,10 @@ class Native(unittest.TestCase):
         self.assertEqual(host.ENV.read_bytes(), raw + b'ENABLE_VM_EXPLORER=0\n')
 
     def test_node_reboot_requires_separate_confirmation(self):
-        self.features('3\n16\n\n', 'ALLOW REBOOT', 'y')
+        self.features('3\n16\n\n', 'ALOW REBOOT', 'q')
+        self.assertEqual(host.ENV.read_bytes(), raw)
+        host.restart.assert_not_called()
+        self.features('3\n16\n\n', 'ALOW REBOOT', 'ALLOW REBOOT', 'oops', 'yes')
         self.assertEqual(host.ENV.read_bytes(), raw.replace(b'ENABLE_POWER=0', b'ENABLE_POWER=1') + b'ENABLE_NODE_RESTART=1\n')
         self.features('3\n\n', 'y')
         # Power also reactivates a previously enabled but inactive node reboot setting.

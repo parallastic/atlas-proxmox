@@ -19,14 +19,16 @@ Starting with 4.9.5, the LXC wizard sets up signed release checks for you. It us
 1. Click **Update available**. To look for an update yourself, click the Atlas version and choose **Check now**.
 2. Check the new version, commit ID and destination. If Atlas asks for a container, select the LXC running Atlas. When you're unsure of the target, leave **Run inside Atlas** selected and use the Atlas container's own console.
 3. Choose **Copy & open Host Shell**. Paste the command on the indicated node as root or an authorized sudo user. If you only see **Copy command**, paste it in the terminal named above the command. A command starting with `pct exec` goes on the Proxmox host. A command starting with `/usr/local/sbin/atlas-upgrade` goes inside the Atlas container.
-4. Compare the commit ID with a trusted source. Type `UPDATE` and the exact version shown in the prompt, or press Enter to cancel. The updater verifies the release again, keeps your settings and rolls back the application if startup fails.
+4. Compare the commit ID with a trusted source. With the 4.9.6 or newer helper in a terminal, press **Enter** to continue or **Q** to cancel. Typos give you another try. If the prompt asks for `UPDATE` and a version, type the exact phrase instead. On that older prompt Enter cancels.
 5. Sign back in after the restart. To check progress from the Atlas container, run `journalctl -u atlas-upgrade -n 50 --no-pager`.
 
-The dashboard never pastes commands or confirms an install for you. Opening Host Shell requires separate Proxmox permissions.
+The dashboard never pastes commands or confirms an install for you. Opening Host Shell requires separate Proxmox permissions. The updater verifies the release again, keeps your settings and rolls back the application if startup fails.
+
+**Still seeing the old prompt?** The updater that starts the upgrade controls the prompt. A wizard upgrade refreshes it for next time. On a standalone installation, [refresh the helper](#refresh-an-existing-helper) separately. Redirected input still requires the full `UPDATE X.Y.Z` confirmation for signed LXC updates.
 
 ### One-time upgrade for an older wizard installation
 
-If you're on 4.9.2, 4.9.3 or 4.9.4, you can go straight to 4.9.5 or later. From a trusted copy of the new release, run `bash setup.sh --update-lxc` on the Proxmox host or inside the Atlas container. Check the ID before confirming. This works even if you can't open Atlas. See [manual checkout updates](#manual-checkout-updates) for how to check the source.
+If you're on 4.9.2, 4.9.3 or 4.9.4, you can go straight to 4.9.6 or later. From a trusted copy of the new release, run `bash setup.sh --update-lxc` on the Proxmox host or inside the Atlas container. Check the ID before confirming. This works even if you can't open Atlas. See [manual checkout updates](#manual-checkout-updates) for how to check the source.
 
 Once the upgrade finishes, click the version and check the status. If you previously disabled checks, they stay off. You can [enable them inside the LXC](#optional-release-notifications) at any time.
 
@@ -38,7 +40,7 @@ Use a trusted checkout on `main`. Get the full 40-character commit ID from a tru
 bash update.sh --check --expect FULL_COMMIT_ID
 ```
 
-Review the changes, then follow the steps for your installation.
+Review the changes, then follow the steps for your installation. In an interactive terminal, `update.sh` from 4.9.6 onward accepts Enter to proceed or N to cancel. Redirected input requires an explicit `y` or `yes`.
 
 - **Docker Compose.** Run `bash update.sh --expect FULL_COMMIT_ID` and confirm the update. You can omit `--expect` from `bash update.sh --check` and `bash update.sh` if you trust the current GitHub branch without an independent check.
 - **Wizard-managed LXC.** Run `bash update.sh --source-only --expect FULL_COMMIT_ID`. After confirming that the checkout reached the expected commit with `git rev-parse HEAD`, run `bash setup.sh --update-lxc` from that directory on the Proxmox host or inside the LXC. Check the target before confirming. The wizard checks its installation marker, preserves local settings and keeps one previous release. It rolls back if startup fails.
