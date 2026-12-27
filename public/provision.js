@@ -108,7 +108,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   }
 
   function resetNetwork() {
-    Object.assign(v, { bridge: '', vlan: '', addressMode: 'dhcp', ip: '', gateway: '' });
+    Object.assign(v, { bridge: '', vlan: '', addressMode: 'dhcp', ip: '', gateway: '', dns: '' });
   }
 
   const store = () => catalog.storage.find((s) => s.storage === v.storage);
@@ -299,7 +299,14 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
                 'Network',
                 'Set the IP address inside the VM. If the installer lacks VirtIO drivers, choose Intel E1000.',
               )
-            : `${select('addressMode', 'IPv4 configuration', address)}
+            : `<div class="pv-row">
+            ${select('addressMode', 'IPv4 configuration', address)}
+            ${
+              v.addressMode === 'static'
+                ? input('dns', 'DNS server (optional)', 'placeholder="Proxmox default" spellcheck="false"')
+                : ''
+            }
+          </div>
           ${
             v.addressMode === 'static'
               ? `<div class="pv-row">
@@ -364,6 +371,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       ])}
       ${section(2, 'Network', [
         ['Adapter', net],
+        ...(!vm() && v.bridge && v.addressMode === 'static' ? [['DNS server', v.dns || 'Proxmox default']] : []),
         [
           'Startup',
           (v.start ? 'Start immediately' : 'Leave stopped') +
@@ -416,6 +424,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
         if (!ipv4(ip) || !between(prefix, 0, 32) || String(+prefix) !== prefix || extra !== undefined)
           return ['ip', 'Include an IPv4 address and prefix, such as 192.0.2.10/24.'];
         if (v.gateway && !ipv4(v.gateway)) return ['gateway', 'Enter an IPv4 gateway or leave it empty.'];
+        if (v.dns && !ipv4(v.dns)) return ['dns', 'Enter one IPv4 DNS server address or leave it empty.'];
       }
       if (
         !v.password.trim() ||
@@ -518,6 +527,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       password: v.password,
       ip: hasAddress ? v.ip : v.bridge ? 'dhcp' : '',
       gateway: hasAddress ? v.gateway : '',
+      ...(hasAddress && v.dns ? { dns: v.dns } : {}),
     };
   }
 

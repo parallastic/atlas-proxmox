@@ -340,6 +340,28 @@ export async function showInfrastructure(el, view, h) {
       },
     };
   }
+  function ruleRestriction() {
+    switch (data.readOnlyReason) {
+      case 'disabled': return 'Firewall editing is off in Atlas. Choose Add rule for setup instructions.';
+      case 'protected': return 'Atlas protects this machine from firewall changes. Choose another target.';
+      case 'template': return 'Templates are read only. Choose a VM or container.';
+      case 'locked': return 'Proxmox has locked this machine. Refresh after the operation finishes.';
+      default: return 'This target is read only. Refresh to check access.';
+    }
+  }
+  function ruleHelp() {
+    const details = data.readOnlyReason === 'disabled'
+      ? `<p>Firewall editing is off for this Atlas installation. The setting applies to all nodes.</p>
+         <p>Set <code>ENABLE_FIREWALL_ADMIN=1</code> in the Atlas configuration.</p>
+         <ul>
+           <li>Native LXC &mdash; run <code>bash setup.sh --features</code> from the updated source folder inside Atlas and choose Firewall changes. You can also edit <code>/etc/atlas.env</code> and restart <code>atlas.service</code>.</li>
+           <li>Docker Compose &mdash; edit <code>.env</code> and recreate the Atlas service.</li>
+           <li>Manual install &mdash; update the environment and restart the Atlas process.</li>
+         </ul>
+         <p>Sign back in as an Atlas owner. Proxmox permissions still apply. New rules start disabled.</p>`
+      : `<p>${e(ruleRestriction())}</p>`;
+    dialog('Add rule · Read only', `<div class="ix-target">${e(title())}</div>${details}`);
+  }
   const summarize = () => {
     const { units, links, rules, options, adapters, writable, changes, dns } = data;
     const m = machine();
@@ -408,8 +430,14 @@ export async function showInfrastructure(el, view, h) {
       if (scope !== 'cluster') acts += button('fwLog', 'Firewall log');
       if (writable && m) acts += button('policy', 'Edit policy');
       if (writable) acts += button('create', 'Add rule', '', 'primary');
+      else if (isOwner(h)) {
+        const reason = e(ruleRestriction());
+        acts += `<button type="button" class="thin" data-ix="create" aria-haspopup="dialog"
+          title="${reason}" aria-label="Add rule">${i('LockKeyhole', 14)}Add rule</button>`;
+        note += '   ·   ' + ruleRestriction();
+      }
     }
-    if (!system && !writable) note += '   ·   Changes locked for this target.';
+    if (network && !writable) note += '   ·   Changes locked for this target.';
     summary.innerHTML = `<div class="ix-stats">${stats}</div><div class="ix-nav ix-info"><small>${e(note)}</small>${tools(acts)}</div>${rest}`;
     after.innerHTML = '';
     if (network && m && links.length)
@@ -725,6 +753,7 @@ export async function showInfrastructure(el, view, h) {
     if (key === 'node') return h.go(view, { node });
     if (key === 'details') return h.openMachine(machine().vmid, 'details');
     if (key === 'serviceLog' || key === 'fwLog') return logs(id);
+    if (firewall && key === 'create' && !data.writable) return ruleHelp();
     if (['create', 'edit', 'adapter', 'policy', 'bridge'].includes(key)) return edit(key, id);
     if (['restart', 'start'].includes(key)) return review({ kind: key, service: id });
     if (['up', 'down', 'toggle', 'remove'].includes(key)) return review({ kind: key, pos: Number(id) });

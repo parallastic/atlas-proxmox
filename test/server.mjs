@@ -58,8 +58,10 @@ test('the sign-in page serves its styles and complete local module graph before 
   }
   // Guard against dropping an entry point as well as missing server allowlist entries.
   const required = [
+    'page-help.js',
     'app.js', 'nav.js', 'react.js', 'react-ui.js',
     'explorers.js', 'explorer-picker.js', 'explorers.css',
+    'overview-nodes.js', 'overview-nodes.css', 'cluster.js',
     'viewport.js', 'viewport.css', 'updates-ui.js', 'updates.css',
   ];
   for (const file of required)
@@ -95,6 +97,8 @@ test('constrained Proxmox gateway', async (t) => {
   );
 
   const calls = [];
+  let powerState = { status: 'running' };
+  let powerResult = 'UPID:test';
   let rootMfa = false;
   let hostConsole = true;
   const upstream = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (req, res) => {
@@ -170,7 +174,9 @@ test('constrained Proxmox gateway', async (t) => {
     if (req.url === '/api2/json/cluster/resources') return send([{ type: 'lxc', vmid: 105, user }]);
     if (req.url === '/api2/json/cluster/tasks') return send([{ type: 'vzstart', id: '105' }]);
     if (req.url.includes('/rrddata?')) return send([{ time: 123456 }]);
-    if (req.url.endsWith('/status/current')) return send({ status: 'running' });
+    if (req.url.endsWith('/status/current')) return send(powerState);
+    if (req.method === 'POST' && req.headers.csrfpreventiontoken === 'sample-csrf' && req.url.includes('/status/'))
+      return send(powerResult);
     if (req.method === 'POST' && req.headers.csrfpreventiontoken === 'sample-csrf') return send('UPID:test');
     return send('private error detail', 404);
   });
@@ -551,8 +557,9 @@ test('constrained Proxmox gateway', async (t) => {
       assert.equal(calls.at(-1).path, '/api2/json' + expected);
     }
     for (const action of ['reboot', 'start', 'shutdown']) {
-      assert.deepEqual((await api('power', { cookie, body: { ...target, action } })).data, { upid: 'UPID:test' });
-      assert.equal(calls.at(-1).path, '/api2/json/nodes/pve-1/lxc/105/status/' + action);
+      const body = action === 'start' ? { ...target, action, node: 'lab', vmid: 106 } : { ...target, action };
+      assert.deepEqual((await api('power', { cookie, body })).data, { upid: 'UPID:test' });
+      assert.equal(calls.at(-1).path, '/api2/json/nodes/' + body.node + '/lxc/' + body.vmid + '/status/' + action);
       assert.deepEqual(calls.at(-1).body, {});
     }
     const count = calls.length;
@@ -649,7 +656,7 @@ test('constrained Proxmox gateway', async (t) => {
       assert.deepEqual(c.body, { command: 'reboot' });
     },
   );
-  await t.test('hard reset is limited to root, enabled power controls and unprotected QEMU VMs', async () => {
+  await t.test('hard power and suspend controls require owner access and never accept force flags', async () => {
     const body = { node: 'lab', vmid: 205, type: 'qemu', action: 'reset' };
     const disabled = await launch({ ENABLE_POWER: '0' });
     const off = await disabled('login', { body: rootCredentials });
@@ -657,23 +664,77 @@ test('constrained Proxmox gateway', async (t) => {
     const { cookie } = await app('login', { body: rootCredentials });
     const other = await app('login', { body: credentials });
     const before = calls.length;
-    assert.equal((await disabled('power', { cookie: off.cookie, body })).status, 403);
-    assert.equal((await app('power', { cookie: other.cookie, body })).status, 403);
+    for (const action of ['reset', 'stop', 'suspend', 'resume']) {
+      const request = { ...body, action };
+      assert.equal((await disabled('power', { cookie: off.cookie, body: request })).status, 403);
+      assert.equal((await app('power', { cookie: other.cookie, body: request })).status, 403);
+      assert.equal((await app('power', { cookie, body: { ...request, vmid: 110 } })).status, 403);
+    }
     for (const override of [
       { type: 'lxc' },
       { type: 'node' },
       { vmid: 110 },
       { vmid: '111' },
-      { action: 'stop' },
+      { action: 'destroy' },
+      { action: 'reset/../start' },
+      { action: ['stop'] },
+      { skiplock: 1 },
+      { todisk: true },
+      { action: 'stop', 'overrule-shutdown': true },
       { force: true },
     ])
       assert.ok((await app('power', { cookie, body: { ...body, ...override } })).status >= 400);
     assert.equal(calls.length, before);
     assert.deepEqual((await app('power', { cookie, body })).data, { upid: 'UPID:test' });
-    assert.equal(calls.length, before + 1);
+    assert.equal(calls.length, before + 2);
+    assert.equal(calls.at(-2).path, '/api2/json/nodes/lab/qemu/205/status/current');
     assert.equal(calls.at(-1).path, '/api2/json/nodes/lab/qemu/205/status/reset');
     assert.equal(calls.at(-1).method, 'POST');
     assert.deepEqual(calls.at(-1).body, {});
+  });
+  await t.test('power commands recheck live state and send a single native operation for the selected guest', async (t) => {
+    const app = await launch();
+    const { cookie } = await app('login', { body: rootCredentials });
+    t.after(() => {
+      powerState = { status: 'running' };
+      powerResult = 'UPID:test';
+    });
+    async function run(type, state, action, expectedStatus = 200) {
+      powerState = state;
+      const body = { node: 'lab', vmid: 205, type, action };
+      const before = calls.length;
+      const result = await app('power', { cookie, body });
+      assert.equal(result.status, expectedStatus, JSON.stringify({ type, state, action, result: result.data }));
+      const base = '/api2/json/nodes/lab/' + type + '/205/status/';
+      const expected = [['GET', base + 'current', {}]];
+      if (expectedStatus !== 409) expected.push(['POST', base + action, {}]);
+      assert.deepEqual(calls.slice(before).map(c => [c.method, c.path, c.body]), expected);
+      if (expectedStatus === 200) assert.deepEqual(result.data, { upid: 'UPID:test' });
+    }
+    for (const type of ['qemu', 'lxc']) {
+      for (const action of ['stop', 'shutdown', 'reboot', 'suspend'])
+        await run(type, { status: 'running' }, action);
+      await run(type, { status: 'stopped' }, 'start');
+      await run(type, { status: 'suspended' }, 'resume');
+      await run(type, { status: 'running' }, 'start', 409);
+      await run(type, { status: 'running' }, 'resume', 409);
+      await run(type, { status: 'stopped' }, 'reboot', 409);
+      await run(type, { status: 'running', lock: 'backup' }, 'stop', 409);
+      await run(type, { status: 'running', lock: 'migrate' }, 'suspend', 409);
+      await run(type, { status: 'stopped', template: 1 }, 'start', 409);
+      await run(type, { status: 'unknown' }, 'stop', 409);
+      await run(type, {}, 'shutdown', 409);
+    }
+    await run('lxc', { status: 'stopped' }, 'resume');
+    const paused = { status: 'running', qmpstatus: 'paused' };
+    for (const action of ['shutdown', 'reboot', 'reset', 'suspend']) await run('qemu', paused, action, 409);
+    await run('qemu', paused, 'resume');
+    await run('qemu', paused, 'stop');
+    await run('qemu', { status: 'running', qmpstatus: 'suspended' }, 'resume');
+    await run('qemu', { status: 'stopped', lock: 'suspended' }, 'resume');
+    await run('qemu', { status: 'stopped', lock: 'suspended' }, 'start', 409);
+    powerResult = null;
+    await run('qemu', { status: 'running' }, 'stop', 502);
   });
   await t.test('service inventory reads LXC status and boot settings but never accepts commands', async () => {
     const app = await launch();

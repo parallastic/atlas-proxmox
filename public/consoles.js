@@ -1,3 +1,4 @@
+import { pageHelp } from './page-help.js';
 import { capturePanes } from './motion.js';
 import { canReadErrors } from './access.js';
 import {
@@ -19,6 +20,7 @@ export function createWorkspace({
   guests,
   nodes = () => [],
   currentNode = () => '',
+  machinePowerButton = () => '',
   config,
   user,
   openFiles,
@@ -114,7 +116,7 @@ export function createWorkspace({
     destroy();
     desk = el;
     hooks = new AbortController();
-    desk.innerHTML = `<div class="title"><div><h1>Consoles</h1>
+    desk.innerHTML = `<div class="title"><div><div class="page-label"><h1>Consoles</h1>${pageHelp('consoles')}</div>
       <div class="sub"><span class="ac-count"></span></div>
       </div><div class="ac-actions">${button('restore', i('ListRestart', 16) + 'Restore layout', 'Restore saved layout', 'thin')}${button('save', i('Pin', 16) + 'Save layout', 'Save layout', 'thin')}${button('grid', i('LayoutDashboard', 16) + ' All consoles', 'Show all consoles', 'thin')}${button('wall', i('Scan', 16) + 'Full grid', 'Fill page with consoles', 'thin ac-wall')}${addButton()}</div></div>
       <section class="card ac-empty">
@@ -785,6 +787,7 @@ export function createWorkspace({
       ${errorsAllowed(g) ? button('errors', i('TriangleAlert', 16), 'Errors for ' + label(g) + (g.type === 'qemu' ? ' · Proxmox tasks' : ' · Journal and Proxmox tasks'), 'ib ac-errors') : ''}
       ${g.type !== 'node' || config().hostAccess ? button('files', i('FolderOpen', 16), 'Open file explorer') : ''}
       <button type="button" class="ib ac-pin" data-action="dockOptions" aria-label="Pin console" title="Pin console">${i('Pin', 16)}</button>
+      ${g.type === 'node' ? '' : machinePowerButton(g)}
       ${button('options', i('SlidersHorizontal', 16), 'Console settings and reconnect')}
       ${button('focus', i('Monitor', 16), 'Focus this console')}
       ${button('full', i('Scan', 17), 'Full screen')}

@@ -1618,3 +1618,24 @@
     gap: 1px 8px;
   }
 }
+
+.ex-access-guide {
+  max-width: 620px;
+  margin: 14px auto;
+  padding: clamp(14px, 2cqw, 24px);
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.ex-access-guide > small { color: var(--dim); }
+.ex-access-guide h2 { margin-block: 6px 12px; }
+.ex-access-guide p { color: var(--dim); margin: 10px 0; font-size: .87rem; }
+.ex-access-guide [role='alert'] { color: var(--red); }
+.ex-access-guide code { color: var(--fg); font-size: .83rem; user-select: all; }
+.ex-access-guide > div, .ex-access-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.ex-access-guide button, .ex-access-buttons button { font-size: .82rem; padding: 7px 10px; }

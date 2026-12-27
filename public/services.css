@@ -1,7 +1,7 @@
 .sv-board {
   container-type: inline-size;
   container-name: services;
-  --sv-actions: 256px;
+  --sv-actions: 291px;
   --sv-columns: minmax(105px, 0.8fr) minmax(158px, 2.4fr) minmax(88px, 1fr) minmax(96px, 1fr) minmax(114px, 1.15fr);
   font-size: 0.86rem;
   font-variant-numeric: tabular-nums;
@@ -41,7 +41,7 @@
   border-top: 1px solid var(--rule);
 }
 .sv-board:not(.sv-with-ports) {
-  --sv-actions: 176px;
+  --sv-actions: 211px;
 }
 .sv-columns {
   grid-template-columns: var(--sv-columns) var(--sv-actions);

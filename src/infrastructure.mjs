@@ -259,7 +259,13 @@ export function createInfrastructure({ check, only, guestPath, pve, isActive, co
     ]);
     check(options && Array.isArray(rules), 502);
     const rev = revision([options.digest, rules.map((r) => [r.digest, pick(r, ruleProps)]), mc?.digest]);
-    const writable = config.firewallAdminEnabled && !protectedMachine && !mc?.template && !mc?.lock;
+    // Machine restrictions take precedence because enabling editing cannot lift them.
+    const readOnlyReason = protectedMachine ? 'protected'
+      : mc?.template ? 'template'
+      : mc?.lock ? 'locked'
+      : !config.firewallAdminEnabled ? 'disabled'
+      : null;
+    const writable = readOnlyReason === null;
     if (!review)
       return {
         options: pick(options, 'enable policy_in policy_out policy_forward log_level_in log_level_out'),
@@ -268,6 +274,7 @@ export function createInfrastructure({ check, only, guestPath, pve, isActive, co
         host: (machine ? hostPolicy : options)?.enable,
         adapters: mc ? nicList(mc) : [],
         writable,
+        readOnlyReason,
         revision: rev,
       };
     check(writable, 403, 'Firewall changes are locked for this target.');

@@ -1,0 +1,188 @@
+.node-overview {
+  container: nodes / inline-size;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.no-heading, .no-switch, .no-value, .no-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.no-heading {
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.no-switch {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  padding: 3px;
+  gap: 2px;
+}
+.no-order { margin-left: auto; }
+.no-heading button, .node-overview [data-node-storage] {
+  padding: 0 9px;
+  min-height: 27px;
+  gap: 4px;
+  font-size: .78rem;
+  color: var(--dim);
+}
+.no-heading button:hover, .node-overview [data-node-storage]:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.no-switch [aria-pressed=true] { background: var(--soft); color: var(--fg); }
+.no-heading [aria-pressed=true]:is([data-node-layout], [data-node-focus]) { color: var(--orange); }
+.no-heading [data-node-focus][aria-pressed=true] { background: var(--tint); }
+.no-order [aria-pressed=false] svg { display: none; }
+[data-direction=descending] .no-order svg { transform: rotate(180deg); }
+
+.no-body table { display: block; white-space: normal; }
+.no-body thead { display: none; }
+.no-body tbody {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(290px, 30%)), 1fr));
+  gap: 12px;
+}
+.no-body tbody:has(tr:nth-child(4):last-child) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(290px, 40%)), 1fr));
+}
+.no-body [data-node-card], [data-node-view=table] .no-body {
+  background: linear-gradient(120deg, color-mix(in srgb,var(--blue) 3%,var(--card)),var(--card) 65%);
+  border: 1px solid var(--line);
+  border-radius: 13px;
+}
+.no-body [data-node-card] {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 12px 8px;
+  align-items: center;
+  padding: 15px;
+  min-width: 0;
+}
+.no-body [aria-current=true] {
+  border-color: color-mix(in srgb,var(--orange) 75%,var(--line));
+}
+.no-body td {
+  grid-column: 1 / -1;
+  padding: 0;
+  border: 0;
+  height: auto;
+  min-width: 0;
+}
+.no-identity { justify-content: space-between; }
+.no-body [data-node-focus] {
+  color: var(--fg);
+  font-weight: 600;
+  font-size: .94rem;
+  min-width: 0;
+  max-width: 100%;
+  gap: 7px;
+  justify-content: start;
+}
+.no-body [data-node-focus] span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.no-body [data-node-status] { display: block; }
+.no-body [data-node-status] .status { font-size: .75rem; }
+.no-body [data-node-status=offline] .status { color: var(--red); }
+.no-body [data-node-card][aria-current=true] [data-node-focus] svg,
+.no-body button:hover { color: var(--orange); }
+.no-body .no-machines { grid-column: 1; }
+.no-body .no-storage { grid-column: 2; }
+.no-body [data-node-machines] {
+  font-size: .79rem;
+  color: var(--fg);
+  gap: 6px;
+}
+.no-body [data-node-storage] {
+  min-height: 31px;
+  gap: 6px;
+  border: 1px solid var(--line);
+}
+.no-body small {
+  font-size: .75rem;
+  display: block;
+}
+.no-machines small { margin-top: 3px; }
+.no-value {
+  gap: 6px;
+  color: var(--fg);
+  font-size: .78rem;
+  flex-wrap: wrap;
+}
+.no-value strong { font-weight: 550; margin-left: auto; }
+.no-rail {
+  height: 5px;
+  margin-top: 6px;
+  background: color-mix(in srgb,var(--line) 85%,var(--dim));
+  border-radius: 6px;
+  overflow: hidden;
+}
+.no-rail b {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tone);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .no-rail b { transition: width .45s ease; }
+}
+
+/* Keep all readings in view in a narrow dock. Reuse the same cells and buttons
+   whether they fit in a single line or flow into a labelled card. */
+@container nodes (min-width: 830px) {
+  [data-node-view=table] .no-body { overflow: hidden; }
+  [data-node-view=table] table { display: table; table-layout: fixed; }
+  [data-node-view=table] thead { display: table-header-group; }
+  [data-node-view=table] .no-body tbody { display: table-row-group; }
+  [data-node-view=table] .no-body [data-node-card] {
+    display: table-row;
+    background: transparent;
+    border: none;
+  }
+  [data-node-view=table] .no-body [aria-current=true] {
+    background: color-mix(in srgb,var(--orange) 6%,transparent);
+    box-shadow: inset 3px 0 var(--orange);
+  }
+  [data-node-view=table] .no-body th {
+    border: 0;
+    height: 34px;
+    padding: 0 12px;
+  }
+  [data-node-view=table] .no-body th:first-child { width: 17%; }
+  [data-node-view=table] .no-body th:nth-child(2) { width: 16%; }
+  [data-node-view=table] .no-body th:nth-last-child(2) { width: 145px; }
+  [data-node-view=table] .no-body th:last-child { width: 115px; }
+  [data-node-view=table] .no-body td {
+    display: table-cell;
+    border-top: 1px solid var(--rule);
+    padding: 10px 12px;
+  }
+  [data-node-view=table] .no-body [data-node-status] { margin-top: 3px; }
+  [data-node-view=table] .no-value span { display: none; }
+  [data-node-view=table] .no-storage button { padding: 0; border: 0; }
+}
+@container nodes (max-width: 829.99px) {
+  [data-node-view=table] .no-body tbody { grid-template-columns: 1fr; gap: 0; }
+  [data-node-view=table] [data-node-card] {
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+  [data-node-view=table] [data-node-card] + [data-node-card] { border-top: 1px solid var(--rule); }
+  [data-node-view=table] [aria-current=true] { background: var(--tint); }
+}
+@container nodes (560px <= width < 830px) {
+  [data-node-view=table] [data-node-card] { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  [data-node-view=table] .no-body td { grid-column: auto; }
+  [data-node-view=table] .no-identity { display: block; }
+  [data-node-view=table] .no-storage { text-align: right; }
+  [data-node-view=table] [data-reading] { grid-row: 2; }
+  [data-node-view=table] .no-value small { order: 1; flex-basis: 100%; min-height: 1.25em; }
+}
+@container nodes (max-width: 555px) {
+  .no-heading { gap: 6px; }
+  .no-order { order: 1; margin: 0; }
+  .no-heading > :last-child { margin-left: auto; }
+  .no-heading button { padding-inline: 7px; }
+}

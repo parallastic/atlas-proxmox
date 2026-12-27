@@ -6,10 +6,86 @@ atlas_id_free() {
     available=$(pvesh get /cluster/nextid --vmid "$1") && [[ $available == "$1" ]]
 }
 
+# Only convert an address after ipv4() has validated every decimal octet.
+atlas_ip_number() {
+  local a b c d
+  IFS=. read -r a b c d <<< "$1"
+  printf '%u' "$((a << 24 | b << 16 | c << 8 | d))"
+}
+
+atlas_unicast() {
+  ipv4 "$1" && [[ $1 != 127.* && $1 != 169.254.* ]] &&
+    (( ${1%%.*} > 0 && ${1%%.*} < 224 ))
+}
+
+# Set the network arguments in atlas_create_lxc's local scope. Keep DHCP
+# unchanged, including Proxmox's default DNS configuration.
+atlas_lxc_network() {
+  local ip prefix value hostmask network broadcast gw
+  atlas_option 1 'DHCP' 'Get an address automatically'
+  atlas_option 2 'Static IPv4' 'Set an address, gateway and DNS server'
+  while true; do
+    ask 'IPv4 configuration [1]'
+    case ${answer,,} in
+      ''|1|dhcp) return ;;
+      2|static) break ;;
+      *) atlas_text 'Choose 1 for DHCP or 2 for static IPv4.' ;;
+    esac
+  done
+  atlas_note 'Use a free private address outside the DHCP pool or reserved for this CT.'
+  while true; do
+    ask 'IPv4 address/prefix (for example 10.20.30.40/24)'
+    ip=${answer%/*}
+    prefix=${answer##*/}
+    if private_ip "$ip" && [[ $ip != 127.* && $answer == */* && $prefix =~ ^([1-9]|[12][0-9]|30)$ ]]; then
+      value=$(atlas_ip_number "$ip")
+      hostmask=$(( (1 << (32-prefix)) - 1 ))
+      network=$((value & ~hostmask))
+      broadcast=$((network | hostmask))
+      if (( value > network && value < broadcast )); then
+        if ip -o -4 addr show | awk '{print $4}' | cut -d/ -f1 | grep -Fx -- "$ip" >/dev/null; then
+          atlas_text 'That IP is already assigned to this Proxmox server.'
+          continue
+        fi
+        break
+      fi
+    fi
+    atlas_text 'Use a private host address and a prefix from /1 to /30. Avoid network and broadcast addresses.'
+  done
+  while true; do
+    ask 'IPv4 gateway (router on this subnet)'
+    if atlas_unicast "$answer"; then
+      gw=$(atlas_ip_number "$answer")
+      if (( gw != value && gw > network && gw < broadcast )); then break; fi
+    fi
+    atlas_text 'Use a different host address on the same subnet as the container.'
+  done
+  address="$ip/$prefix"
+  gateway=$answer
+  while true; do
+    ask 'DNS server IPv4 (use a resolver reachable from the LXC)'
+    if atlas_unicast "$answer" && [[ $answer != "$ip" ]]; then
+      dns=$answer
+      dns_args=(--nameserver "$dns")
+      return
+    fi
+    atlas_text 'Enter one DNS server IP. Use your LAN resolver for local Proxmox names.'
+  done
+}
+
+# pct inherits the caller's umask when creating the guest filesystem.
+# Atlas secrets use 077, but guest system directories such as /etc must
+# remain traversable by _apt and the unprivileged Atlas service account.
+atlas_guest_pct() (
+  umask 022
+  pct "$@"
+)
+
 atlas_create_lxc() {
   local arch next id name storage bridge tag net default store line file template=''
   local template_store='' download='' candidates='' listing regex
-  local -a disks templates bridges
+  local address=dhcp gateway='' dns=''
+  local -a disks templates bridges dns_args=()
   atlas_title 'New Atlas container'
   atlas_note 'Native systemd service in an unprivileged Debian LXC.'
   arch=$(dpkg --print-architecture) || fail 'Could not identify the host architecture.'
@@ -48,7 +124,7 @@ atlas_create_lxc() {
   if [[ " ${bridges[*]} " == *' vmbr0 '* ]]; then default=vmbr0; fi
   atlas_note "Linux bridges    ${bridges[*]}"
   while true; do
-    ask "Bridge with DHCP [$default]"
+    ask "Network bridge [$default]"
     bridge=${answer:-$default}
     if [[ $bridge != *[[:space:]]* && " ${bridges[*]} " == *" $bridge "* ]]; then break; fi
     atlas_text 'Enter a bridge name from the list.'
@@ -59,7 +135,8 @@ atlas_create_lxc() {
     if [[ -z $tag ]] || { [[ $tag =~ ^[1-9][0-9]{0,3}$ ]] && (( tag <= 4094 )); }; then break; fi
     atlas_text 'Use 1 to 4094 or press Enter for untagged traffic.'
   done
-  net="name=eth0,bridge=$bridge,ip=dhcp${tag:+,tag=$tag}"
+  atlas_lxc_network
+  net="name=eth0,bridge=$bridge,ip=$address${gateway:+,gw=$gateway}${tag:+,tag=$tag}"
 
   atlas_text "Checking installed Debian templates for $arch…"
   regex="^debian-(13|12)-standard_[0-9][0-9.+~-]*_${arch}[.]tar[.](zst|xz|gz)$"
@@ -92,7 +169,13 @@ atlas_create_lxc() {
   atlas_title "Review new CT $id"
   atlas_text "$name    Unprivileged · Start on boot"
   atlas_text "1 vCPU · 768 MiB RAM · 8 GiB on $storage"
-  atlas_text "$bridge · IPv4 DHCP · VLAN ${tag:-untagged}"
+  atlas_text "$bridge · VLAN ${tag:-untagged}"
+  if [[ $address == dhcp ]]; then
+    atlas_text 'IPv4 DHCP · Default DNS'
+  else
+    atlas_text "Static IPv4 $address · Gateway $gateway"
+    atlas_text "DNS $dns"
+  fi
   if [[ -n $download ]]; then
     atlas_text "Download from Proxmox to $template_store, then create and start CT $id"
   else
@@ -108,11 +191,11 @@ atlas_create_lxc() {
   fi
   atlas_text "Creating unprivileged CT $id…"
   atlas_id_free "$id" || fail "Cannot confirm CT ID $id is still free."
-  pct create "$id" "$template" --unprivileged 1 --hostname "$name" --arch "$arch" \
-    --rootfs "$storage:8" --cores 1 --memory 768 --onboot 1 --net0 "$net" ||
+  atlas_guest_pct create "$id" "$template" --unprivileged 1 --hostname "$name" --arch "$arch" \
+    --rootfs "$storage:8" --cores 1 --memory 768 --onboot 1 --net0 "$net" "${dns_args[@]}" ||
     fail "Creation failed. Inspect CT $id and its task log in Proxmox before retrying."
   atlas_text "Starting CT $id…"
-  pct start "$id" || fail "CT $id was created but failed to start. Inspect it in Proxmox."
+  atlas_guest_pct start "$id" || fail "CT $id was created but failed to start. Inspect it in Proxmox."
   atlas_ctid=$id
   atlas_ok "CT $id started."
 }

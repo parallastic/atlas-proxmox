@@ -1,3 +1,5 @@
+import { isPowerAction } from './power.mjs';
+
 // Only fixed operation names and validated identifiers can enter the journal.
 // Never stringify a request, session, result, path, transfer token or exception.
 const events = new Map([
@@ -53,8 +55,7 @@ function target(record, body) {
   )
     record.target = String(vmid);
   if (event === 'policy.files' && ['read', 'write', 'default'].includes(body.mode)) record.mode = body.mode;
-  if (event === 'machine.power' && ['start', 'shutdown', 'reboot', 'reset'].includes(body.action))
-    record.action = body.action;
+  if (event === 'machine.power' && isPowerAction(body.action)) record.action = body.action;
   if (event === 'machine.recovery') record.action = body.action;
 }
 

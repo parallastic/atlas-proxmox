@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Configure one Atlas instance without storing Proxmox credentials.
+# Keep this first block POSIX-compatible when called with sh on Debian.
+if [ -z "${BASH_VERSION:-}" ]; then
+  command -v bash >/dev/null 2>&1 || {
+    printf '%s\n' 'Atlas needs Bash. Install bash, then run bash setup.sh.' >&2
+    exit 1
+  }
+  exec bash "$0" "$@"
+fi
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
 
 fail() { printf 'Atlas setup stopped. %s\n' "$*" >&2; exit 1; }
-ask() {
-  printf '%s%s> %s%s%s ' "$atlas_indent" "$atlas_orange" "$atlas_bold" "$1" "$atlas_reset" >&2
-  IFS= read -r answer || fail 'Input ended before setup was complete.'
-  answer=${answer%$'\r'}
-}
 [[ ! -L scripts && -f scripts/setup-proxmox.sh && ! -L scripts/setup-proxmox.sh ]] || fail 'Use a complete Atlas installation.'
 source ./scripts/setup-proxmox.sh
 placement=$(atlas_environment)
@@ -24,17 +27,28 @@ case "$*" in
   --preview) operation=preview ;;
   --native) runtime=native ;;
   --update-lxc) operation=update ;;
-  -h|--help) echo 'Usage: bash setup.sh [--prepare | --preview | --detect | --native | --update-lxc]'
+  --features) operation=features ;;
+  -h|--help) echo 'Usage: bash setup.sh [--prepare | --preview | --detect | --native | --update-lxc | --features]'
     echo '  --detect        Print proxmox, lxc or linux and exit.'
     echo '  --preview       Show the installation introduction without making changes.'
     echo '  --prepare       Write local settings without installing a service.'
     echo '  --native        Use the systemd installer inside a supported LXC.'
+    echo '  --features      Review feature switches inside a wizard-managed Atlas LXC.'
     echo '  --update-lxc    Update a native wizard install from this checkout.'
     exit 0 ;;
   *) fail 'Use bash setup.sh --help for options.' ;;
 esac
 [[ -f scripts/setup-ui.sh && ! -L scripts/setup-ui.sh ]] || fail 'Use a complete Atlas installation.'
 source ./scripts/setup-ui.sh
+if [[ $operation == features ]]; then
+  [[ $placement == lxc && $EUID == 0 ]] || fail 'Run bash setup.sh --features as root inside the Atlas LXC.'
+  [[ $atlas_tty == yes ]] || fail 'Open a terminal to review the feature switches.'
+  [[ -x /usr/bin/python3 ]] || fail 'Install Python 3 in the Atlas LXC first.'
+  [[ -f scripts/setup-host.py && ! -L scripts/setup-host.py && -f .env.example && ! -L .env.example ]] ||
+    fail 'Use a complete trusted Atlas checkout.'
+  atlas_banner 'Proxmox VE  /  Feature settings'
+  exec /usr/bin/python3 -ISB ./scripts/setup-host.py features
+fi
 atlas_banner 'Proxmox VE  /  Installer'
 if [[ $operation == preview ]]; then
   case $placement in
@@ -69,45 +83,8 @@ fi
 [[ -f compose.yaml && -f .env.example && -f Dockerfile ]] || fail 'Run this from a complete Atlas installation.'
 [[ ! -L certs ]] || fail 'Use a real certs directory in the Atlas folder.'
 
-ipv4() {
-  local octet
-  [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
-  for octet in ${1//./ }; do
-    [[ $octet == 0 || $octet != 0* ]] && (( octet <= 255 )) || return 1
-  done
-}
-private_ip() {
-  ipv4 "$1" && [[ $1 == 127.0.0.1 || $1 =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]]
-}
-port() { [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 )); }
-
-# Accept DNS names and IPv4 only. Credential, path and shell syntax is invalid.
-origin() {
-  local value=${1,,} host number label
-  value=${value#https://}
-  [[ $value =~ ^([a-z0-9.-]+)(:([0-9]+))?/?$ ]] || return 1
-  host=${BASH_REMATCH[1]}
-  number=${BASH_REMATCH[3]:-$2}
-  port "$number" || return 1
-  if [[ $host =~ ^[0-9.]+$ ]]; then
-    ipv4 "$host" || return 1
-  else
-    [[ ${#host} -le 253 && $host != .* && $host != *. && $host != *..* ]] || return 1
-    for label in ${host//./ }; do
-      [[ $label =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || return 1
-    done
-  fi
-  printf 'https://%s' "$host"
-  if [[ $number != 443 ]]; then printf ':%s' "$number"; fi
-}
-ask_origin() {
-  while true; do
-    ask "$1"
-    if [[ -z $answer && ${3:-} == optional ]]; then result=''; return; fi
-    if result=$(origin "$answer" "$2"); then return; fi
-    echo 'Enter a hostname or HTTPS origin without a path, username or password.' >&2
-  done
-}
+[[ -f scripts/setup-connection.sh && ! -L scripts/setup-connection.sh ]] || fail 'Missing connection checks. Use a complete Atlas checkout.'
+source ./scripts/setup-connection.sh
 
 steps=4
 if [[ $atlas_tty == yes && $# == 0 && $placement == linux ]]; then atlas_menu; fi
@@ -130,7 +107,7 @@ fi
 atlas_defaults
 atlas_note 'Setup never needs a Proxmox password, API token or SSH key.'
 stage=$(mktemp -d ./.atlas-setup.XXXXXXXX)
-trap 'rm -f -- "$stage/env" "$stage/ca" "$stage/health"; rmdir -- "$stage"' EXIT
+trap 'rm -f -- "$stage/env" "$stage/ca" "$stage/health" "$stage/headers" "$stage/response"; if [[ -d $stage/empty ]]; then rmdir -- "$stage/empty"; fi; rmdir -- "$stage"' EXIT
 edit=yes
 while [[ $edit == yes ]]; do
   edit=no
@@ -154,61 +131,31 @@ while [[ $edit == yes ]]; do
     fi
     atlas_text 'Enter a port from 1 to 65535.' >&2
   done
-  atlas_step 2 "$steps" 'Connect to Proxmox'
-  atlas_text 'Give Atlas a separate HTTPS hostname in Pangolin.'
-  atlas_note 'For example, atlas.example.net and https://pve.lan:8006.'
-  ask_origin 'Atlas hostname' 443
+  atlas_step 2 "$steps" 'Atlas and Proxmox addresses'
+  atlas_text 'Atlas sign-in is the HTTPS site you will open in your browser.'
+  atlas_note 'Use a separate proxy hostname, for example atlas.example.net.'
+  atlas_note 'Leave off the local Atlas port and the Proxmox port.'
+  ask_origin 'Atlas HTTPS hostname' 443
   public=$result
-  ask_origin 'Proxmox API host matching its certificate [port 8006]' 8006
+
+  atlas_text 'The Proxmox API is where Atlas connects to your Proxmox host.'
+  atlas_note 'Use one cluster member. Atlas discovers the other nodes.'
+  atlas_note 'Example  https://pve.home.arpa:8006  (port 8006 is the default)'
+  atlas_note 'Use the DNS name or IP in the server certificate, without a path.'
+  ask_origin 'Proxmox API host or HTTPS URL' 8006
   pve=$result
-  ask_origin 'Original Proxmox web address [same as API]' 443 optional
+  atlas_note 'Optional browser link to the original Proxmox UI. Enter keeps the API URL.'
+  ask_origin 'Proxmox web link [same as API]' 443 optional
   native=$result
   if [[ $public == "$pve" || $public == "$native" ]]; then
     if [[ $guided == no ]]; then fail 'Choose a separate hostname for Atlas.'; fi
-    atlas_text 'Choose a separate hostname for Atlas. Try again.'
+    atlas_text 'Atlas needs its own HTTPS address. Try again.'
     edit=yes
     continue
   fi
-  ca=''
-  atlas_step 3 "$steps" 'Certificate trust'
-  atlas_text 'Atlas verifies the Proxmox certificate on each connection.'
-  atlas_note 'Use a public CA file path, or type paste to enter the PEM.'
-  if [[ $runtime == native && -f cluster-ca.pem && ! -L cluster-ca.pem ]]; then
-    atlas_note 'Use the public cluster CA, or type system for a public issuer.'
-    ask 'Proxmox CA [cluster-ca.pem]'
-    if [[ $answer == system ]]; then answer=''; else answer=${answer:-cluster-ca.pem}; fi
-  else
-    atlas_note 'Press Enter only if a public issuer already signs the server.'
-    ask 'Proxmox CA [system trust]'
-  fi
-  if [[ -n $answer ]]; then
-    command -v openssl >/dev/null || fail 'Install OpenSSL to validate the public CA.'
-    if [[ $answer == paste ]]; then
-      echo 'Paste only the public PEM from cat /etc/pve/pve-root-ca.pem. Finish with DONE on a new line. Input is hidden.'
-      pem=''
-      oversized=no
-      while true; do
-        IFS= read -rs line || fail 'Missing DONE after the public certificate.'
-        line=${line%$'\r'}
-        [[ $line != DONE ]] || break
-        if (( ${#pem} + ${#line} < 65536 )); then pem+="$line"$'\n'; else oversized=yes; fi
-      done
-      [[ $oversized == no ]] || fail 'Expected one public CA certificate under 64 KiB.'
-    else
-      [[ -f $answer && -r $answer ]] || fail 'Cannot read that PEM file.'
-      (( $(wc -c < "$answer") < 65536 )) || fail 'Expected one public CA certificate under 64 KiB.'
-      pem=$(< "$answer")
-    fi
-    [[ ${pem^^} != *'PRIVATE KEY'* ]] || fail 'Private keys are never accepted. Use only the public CA certificate.'
-    [[ $(grep -c '^-----BEGIN ' <<< "$pem") == 1 ]] || fail 'Expected exactly one public CA certificate.'
-    openssl x509 -inform PEM -outform PEM -out "$stage/ca" <<< "$pem" 2>/dev/null || fail 'Invalid PEM certificate.'
-    unset pem
-    openssl x509 -in "$stage/ca" -checkend 0 -noout >/dev/null || fail 'The certificate has expired.'
-    openssl x509 -in "$stage/ca" -noout -ext basicConstraints | grep -q 'CA:TRUE' || fail 'Use the issuing CA certificate instead of a server certificate.'
-    ca=./certs/pve-root-ca.pem
-    atlas_ok 'CA format, validity and issuer capability checked.'
-  fi
-
+  atlas_step 3 "$steps" 'Verify Proxmox'
+  atlas_connection
+  if [[ $edit == yes ]]; then continue; fi
   if [[ $guided == yes ]]; then atlas_review; fi
 done
 if [[ $guided == no ]]; then atlas_step 4 "$steps" 'Save local settings'; fi

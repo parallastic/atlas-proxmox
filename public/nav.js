@@ -27,12 +27,15 @@ function Nodes({nodes, activeNode}) {
   const buttons = nodes.map(({node,status}) => {
     const selected = activeNode === node;
     return action('node', selected ? 'current' : '', {
-      key:node, 'data-node':node,
+      key:node, 'data-node':node, 'aria-pressed':selected,
       title:node + ' · Right-click for options',
     }, icon('Server', 18), h('span', null, node), light(status === 'online', status));
   });
   const title = h('h3', null, 'Nodes');
-  return h(Fragment, null, title, buttons.length ? buttons : h('p', null, 'No nodes visible'));
+  const all = buttons.length > 1 && action('allNodes', activeNode === '*' ? 'current' : '', {
+    'aria-pressed': activeNode === '*',
+  }, icon('Boxes', 18), h('span', null, 'All nodes'), h('small', null, buttons.length));
+  return h(Fragment, null, title, all, buttons.length ? buttons : h('p', null, 'No nodes visible'));
 }
 
 function Routes(props) {
@@ -135,7 +138,7 @@ function Breadcrumb({nodes, currentNode, page}) {
       h('select', {ref:select, id:'overviewNode', 'aria-label':'Select node', defaultValue:currentNode},
         choices.map(({node,status}) => h('option', {key:node,value:node},
           status === 'online' ? node : node + ' (' + (status || 'unknown') + ')'))),
-      icon('ChevronDown',14)) : h('span', {className:'crumb end'}, currentNode || 'Cluster'));
+      icon('ChevronDown',14)) : h('span', {className:'crumb end'}, currentNode === '*' ? 'All nodes' : currentNode || 'Cluster'));
 }
 
 function Header(props) {

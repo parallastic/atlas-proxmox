@@ -419,7 +419,39 @@ function Packages({ model, report, title, filters, setFilters, check }) {
   ];
 }
 
-function Details({ model, selected, pending, report, filters, setFilters, check }) {
+function HostAccess({ model, access, verify, connect }) {
+  const { node, helpers, owner } = model;
+  const first = access === 'setup';
+  const pending = access === 'checking';
+  const retry = access === 'unavailable';
+  const signIn = access === 'connect';
+  const title = first ? 'Set up host access for ' + node : pending ? 'Checking host access…'
+    : retry ? 'Couldn’t verify host access' : 'Connect to ' + node;
+  const description = first
+    ? 'Proxmox is reporting machines on this node. To read their package lists, Atlas also needs a trusted SSH connection to the host.'
+    : signIn ? 'This host is registered. Connect for this session to check the selected machine. Your other nodes stay connected.'
+    : retry ? 'Check the node status and your host console permission in Proxmox, then try again.'
+    : 'Checking your current session on ' + node + '.';
+  const block = (key, iconName, label, value) =>
+    h('div', { className: 'hr-access-line' }, icon(iconName, 16), h('span', null, label),
+      h('strong', { className: key }, value));
+  return h('div', { className: 'hr-access', 'data-access': access },
+    h('section', { className: 'hr-connect-panel' },
+      h('h3', null, title), h('p', null, description),
+      h('div', { className: 'hr-access-state' },
+        block('hr-green', 'Network', 'Proxmox API', 'Online'),
+        block(first ? 'hr-amber' : 'hr-green', 'ShieldCheck', 'SSH host identity', first ? 'Setup required' : 'Registered'),
+        block('', 'KeyRound', 'Host session', pending ? 'Checking…' : retry ? 'Unknown' : 'Not connected')),
+      h('div', { className: 'controls' },
+        first && owner && action('setupNode', 'Set up host access', () => helpers.setupNode(node),
+          { className: 'primary' }, icon('Plus')),
+        first && !owner && h('p', null, 'Ask the Atlas owner to register this host.'),
+        signIn && action('connectNode', 'Connect and check', connect, { className: 'primary' }, icon('Cable')),
+        retry && action('verifyNode', 'Retry connection check', verify, {}, icon('RefreshCw'))),
+      !pending && h('small', null, 'Checks read local APT lists. Nothing is downloaded or installed.')));
+}
+
+function Details({ model, selected, pending, report, filters, setFilters, check, access, verify, connect }) {
   const { helpers, node, machines, copy } = model;
   const g = machines[selected];
   const title = model.label(g);
@@ -442,10 +474,11 @@ function Details({ model, selected, pending, report, filters, setFilters, check 
         action('inspect', 'Details', () => helpers.showGuest(g), { hidden: !g.vmid }),
         action('terminal', 'Console', () => g.vmid ? helpers.openMachine(g.vmid, 'console') : helpers.hostShell(node),
           { hidden: !terminal }, icon('SquareTerminal')),
-        action('checkOne', 'Check now', check, { disabled: pending != null }, icon('RefreshCw', 14)))),
-    h('div', { className: 'hr-info' },
-      h(ReportInfo, { model, report, title, checking: selected === pending, showCommands })),
-    h(Packages, { model, report, title, filters, setFilters, check }),
+        access === 'ready' && action('checkOne', 'Check now', check, { disabled: pending != null }, icon('RefreshCw', 14)))),
+    access !== 'ready' ? h(HostAccess, { model, access, verify, connect })
+      : h('div', { className: 'hr-info' },
+        h(ReportInfo, { model, report, title, checking: selected === pending, showCommands })),
+    access === 'ready' && report && !report.error && h(Packages, { model, report, title, filters, setFilters, check }),
     h(Commands, { title, copy, commandRef }));
 }
 
@@ -457,7 +490,29 @@ function Updates({ model }) {
   const [filters, setFilters] = useState(() => resetFilters('available'));
   const [progress, setProgress] = useState({});
   const job = useRef(null);
-  const reports = machines.map(model.results);
+  const [access, setAccess] = useState(model.mapped === false ? 'setup' : model.mapped ? 'checking' : 'ready');
+  const deferred = useRef(null);
+  async function verify() {
+    setAccess('checking');
+    const state = await model.connection().catch(() => 'unavailable');
+    if (!active()) return;
+    setAccess(state);
+    const queued = deferred.current;
+    deferred.current = null;
+    if (state === 'ready' && queued !== null) run([queued], true);
+  }
+  useLayoutEffect(() => {
+    if (model.mapped) verify();
+  }, [model]);
+  function connect() {
+    model.helpers.connectNode(node, () => {
+      if (!active()) return;
+      setAccess('ready');
+      run([selected], true);
+    });
+  }
+  const ready = access === 'ready';
+  const reports = machines.map(g => ready ? model.results(g) : undefined);
   const pending = progress.idx;
   function matching(id, text) {
     const term = text.trim().toLowerCase();
@@ -470,11 +525,13 @@ function Updates({ model }) {
     (visible.length < machines.length ? 'Showing ' + visible.length + ' of ' + machines.length + ' · ' : '') +
     (includeContainers ? 'Host and running LXCs' : 'Host only') +
     ' · Local Debian and Ubuntu APT lists. No downloads or installations.';
-  async function run(indices) {
+  async function run(indices, connected = ready) {
+    if (!connected) return;
     if (job.current || !active() || !indices.length) return;
     job.current = { stop: false };
     try {
-      await model.scan(indices, job.current, setProgress);
+      const state = await model.scan(indices, job.current, setProgress);
+      if (active() && state) setAccess(state);
     } finally {
       job.current = null;
       if (active()) setProgress({});
@@ -488,7 +545,8 @@ function Updates({ model }) {
   function choose(idx, check = true) {
     setSelected(idx);
     setFilters(resetFilters(filters.mode));
-    if (check && !reports[idx]) run([idx]);
+    deferred.current = access === 'checking' && check ? idx : null;
+    if (check && ready && !reports[idx]) run([idx]);
   }
   function narrow(id, text) {
     setScope(id);
@@ -506,18 +564,19 @@ function Updates({ model }) {
   },
     h('div', { className: 'panelhead' },
       h('div', { className: 'controls' }, h('h2', null, 'Package updates'), h('span', { className: 'hr-host' }, node)),
-      h('div', { className: 'controls' },
+      ready && h('div', { className: 'controls' },
         action('stop', 'Stop after this machine', stop, { hidden: pending == null, disabled: !!progress.stopping }),
-        action('checkRemaining', 'Check unchecked', () => run(remaining), {
+        action('checkRemaining', 'Check remaining', () => run(remaining), {
           hidden: pending != null || !remaining.length || !reports.some(Boolean),
         }),
         action('checkAll', visible.length === machines.length ? 'Check all' : 'Check filtered',
           () => run(visible), { className: 'primary', disabled: pending != null || !visible.length }, icon('RefreshCw')))),
-    h(Coverage, { reports, scope, narrow }),
-    h('div', { className: 'hr-summary hr-check-status', role: 'status' }, status),
+    ready && h(Coverage, { reports, scope, narrow }),
+    h('div', { className: 'hr-summary hr-check-status', role: 'status' },
+      ready ? status : machines.length + (machines.length === 1 ? ' host' : ' machines') + ' on ' + node + ' · Package checks require host access.'),
     h('div', { className: 'hr-update-grid' },
       h(Targets, { model, reports, visible, selected, pending, scope, query, narrow, choose }),
-      h(Details, { model, selected, pending, report: reports[selected], filters, setFilters, check: () => run([selected]) })));
+      h(Details, { model, selected, pending, access, verify, connect, report: reports[selected], filters, setFilters, check: () => run([selected]) })));
 }
 
 export function mountUpdates(element, model) {

@@ -233,6 +233,9 @@ test('containers are always unprivileged, accept DHCP or static IPv4 and never r
   for (const values of [
     { ip: 'dhcp', gateway: '' },
     { ip: '192.0.2.100/24', gateway: '192.0.2.1' },
+    { ip: '192.0.2.100/24', gateway: '192.0.2.1', dns: '' },
+    { ip: '192.0.2.100/24', gateway: '192.0.2.1', dns: '192.0.2.53' },
+    { ip: '192.0.2.100/24', gateway: '', dns: '192.0.2.53' },
   ]) {
     const f = fixture();
     const result = await f.submit({ ...ct, ...values, start: true });
@@ -255,6 +258,7 @@ test('containers are always unprivileged, accept DHCP or static IPv4 and never r
           ostemplate: ct.media,
           password: ct.password,
           features: 'nesting=1',
+          ...(values.dns ? { nameserver: values.dns } : {}),
           net0:
             'name=eth0,type=veth,bridge=vmbr2,tag=20,ip=' +
             values.ip +
@@ -264,6 +268,21 @@ test('containers are always unprivileged, accept DHCP or static IPv4 and never r
     ]);
     assert.ok(f.calls.every((c) => !/password|example|192\.0\.2/.test(c.url)));
   }
+});
+
+test('DNS is limited to one IPv4 resolver on a static container network', async () => {
+  const f = fixture();
+  const dns = '192.0.2.53';
+  await assert.rejects(f.submit({ ...vm, dns }), { status: 400 });
+  await assert.rejects(f.submit({ ...ct, dns }), { status: 400 });
+  await assert.rejects(f.submit({ ...ct, bridge: '', vlan: null, ip: '', dns }), { status: 400 });
+  for (const invalid of [
+    null, 53, [dns], 'resolver.example', '::1', '192.0.2.256', '192.0.2.53/24',
+    '192.0.2.53 192.0.2.54', '192.0.2.53,tag=50', '192.0.2.53\n',
+  ]) {
+    await assert.rejects(f.submit({ ...ct, ip: '192.0.2.100/24', dns: invalid }), { status: 400 });
+  }
+  assert.deepEqual(f.calls, []);
 });
 
 test('an isolated machine has no network device and never requires bridge enumeration', async () => {

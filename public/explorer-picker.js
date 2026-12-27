@@ -15,8 +15,9 @@ export async function chooseExplorer(h, panes, onChoose, limit) {
   }
   if (!panes.includes(origin) || origin.el.closest('[hidden]') || h.overlay.open || panes.length >= limit)
     return;
-  const targets = candidates.map(({ g, score, label }) => ({
+  const targets = candidates.map(({ g, score, label, guide }) => ({
     g,
+    guide,
     available: score < 2,
     reason: label,
   }));
@@ -78,10 +79,10 @@ export async function chooseExplorer(h, panes, onChoose, limit) {
     panel.querySelector('small').textContent = rows.length + ' found';
     list.innerHTML =
       rows
-        .map(({ g, j, name, ip, available, connect, reason }) => {
+        .map(({ g, j, name, ip, available, connect, guide, reason }) => {
           const count = panes.filter(p => p.tools.getTarget()?.vmid === g.vmid).length;
           const icon = g.type === 'node' ? 'Server' : g.type === 'lxc' ? 'Box' : 'Monitor';
-          const status = !available || connect ? reason : count ? count + ' open' : '';
+          const status = !available || connect || guide ? reason : count ? count + ' open' : '';
           return `<button type="button" class="xp-row" data-xp-target="${j}" ${available ? '' : 'disabled'}>
         <span class="xp-icon xp-${g.type}">${i(icon, 17)}</span>
         <span class="xp-name"><strong>${esc(name)}</strong><small>${esc(kind(g))}${ip ? ' · ' + esc(ip) : ''}</small></span>

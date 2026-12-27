@@ -1348,6 +1348,13 @@ function updatePage(root, h, active) {
   const label = (g) => (g.vmid ? name(g) + ' · ' + machine(g) : node + ' · Host');
   const key = (g) => JSON.stringify([h.user(), g.vmid || null, g.name]);
   const results = (g) => lastUpdates.get(node)?.get(key(g));
+  const mapped = h.config?.().configuredNodes?.includes(node);
+  async function connection() {
+    if (mapped === false) return 'setup';
+    if (mapped === undefined) return 'ready';
+    const { connected } = await h.request('/api/host-session', { node });
+    return connected ? 'ready' : 'connect';
+  }
 
   // A check uses the initial selection throughout, even if a status filter
   // removes completed machines from the list as results arrive.
@@ -1362,6 +1369,13 @@ function updatePage(root, h, active) {
       try {
         data = await readReport(h, 'updates', target(g), active);
       } catch (e) {
+        if (!active() || lastUpdates.get(node) !== cache) break;
+        // A closed host session affects the entire queue. Don't record a
+        // failed package report for every guest when the node needs sign-in.
+        if (mapped) {
+          const state = await connection().catch(() => 'unavailable');
+          if (state !== 'ready') return state;
+        }
         data = { error: e.message || 'This check did not complete.' };
       }
       if (!active() || lastUpdates.get(node) !== cache) break;
@@ -1372,6 +1386,7 @@ function updatePage(root, h, active) {
   root.onclick = null;
   const view = mountUpdates(root, {
     helpers: h, node, machines, includeContainers, active, results, scan, label,
+    mapped, connection, owner: isOwner(h),
     copy: (text, where = root) => copy(text, h, where),
   });
   mountedUpdates = { root, view };

@@ -6,6 +6,12 @@
 
 Press **Ctrl+K** or **⌘K** to find a page, node or machine. Use **Back** and **Forward** to revisit pages, nodes, machine details and open consoles in this tab. The header arrows follow folder history first while the explorer is open. Navigation never replays a command or reopens a closed console.
 
+With several nodes, **Overview** opens on **All nodes**. Two nodes appear in a comparison table, and larger clusters get one card per node. Switch between the table and cards to suit your screen. CPU is weighted by logical CPU count. Memory, root disk and performance totals use online nodes. A gap in a chart means Atlas lacks a complete sample.
+
+Select a node in the sidebar or page heading to focus on it. **Containers & VMs** keeps that selection. Choose **All nodes** to return to the full list, then click **Node** to sort by host. Host actions such as reboot require a specific node.
+
+If the Proxmox web console uses a different address, open **Preferences → Proxmox web URL** and save its HTTPS address, including the port if needed. This changes the sidebar and machine links for your account on this browser. **Reset** restores the server default. Atlas keeps using the configured API for sign-in.
+
 | Page | Where to start |
 | --- | --- |
 | **Overview** | Select CPU, memory, root disk or running machines for details. |
@@ -32,7 +38,7 @@ With **Create VMs and LXCs** enabled (`ENABLE_MACHINE_CREATE=1`), owners can sel
 
 1. Pick the node, an unused cluster ID and a name. Choose a VM installer ISO or an LXC template available on that node. If the list is empty, check **Storage → Files**.
 2. Choose CPU, memory, disk size and storage. For a VM, review the operating system and firmware choices.
-3. Choose the bridge and optional VLAN. For an unprivileged container, set the IP configuration and a root password. **Start after creation** and **Start on boot** are separate and default to off.
+3. Choose the bridge and optional VLAN. For a static container address, enter the IPv4 address and prefix. You can also specify a gateway and DNS server. Leave DNS blank to use the Proxmox default. For an unprivileged container, set the IP configuration and a root password. **Start after creation** and **Start on boot** are separate and default to off.
 4. Review the node, storage and network before creating. Follow the task in Atlas. After starting a VM, open **Console** to install the operating system.
 
 **Known addresses** follows the bridge and VLAN. For a static address, **Try** fills in an unlisted address on the observed subnet. Check your router’s DHCP range, reservations and devices outside Proxmox before using it. Atlas cannot reserve an IP or prove that it is free.
@@ -91,6 +97,8 @@ The graphical **Adaptive** profile uses browser connection information when avai
 
 Open **File explorer** from the sidebar and choose the host, a container or a VM. You can also choose **Files** from a machine’s details. If the machine is stopped, open its details and start it before browsing.
 
+If Atlas can see a machine but cannot open files, select it in **File explorer**. For a host or LXC, choose **Set up host access** for the [initial mapping](configuration.md#additional-nodes-in-the-same-cluster), or connect to an already registered host. A mapped LXC must be listed on its current node and have `/usr/lib/openssh/sftp-server` for standard **Via host** access. For a VM, enable **Browse VM** and start the QEMU guest agent, or use a configured direct SFTP login. Your PC does not need an SSH key.
+
 Choose **Add explorer** to browse a second location, even on a single node. Search by machine, ID, node or IP and choose a host, container or VM. You can open the same machine twice. Each of the 12 available panes keeps its own connection, folder history and editor. Drag a pane’s number onto another pane to swap them, or focus the number and press **Alt+←** or **Alt+→**.
 
 Drag selected files into a writable pane or onto a folder there. Review the destination and confirm the copy. Atlas keeps the originals and skips overwriting existing files. You can also use **Ctrl+C** and **Ctrl+V** (**⌘C** and **⌘V** on Mac) with multiple explorers open. Folder moves stay within a single explorer. The clipboard transfer limits below apply to copies between panes.
@@ -111,7 +119,7 @@ Each console starts with its own machine selected. If you change the target in t
 | **Via host** | The same Atlas session, or a separate host root login when automatic access is off | Browse a mapped LXC through the host. Protected containers default to read-only. Check **Preferences → File permissions** for overrides. |
 | **Container login** or **VM login** | A username and password inside that machine | Work with files permitted for that account. Available for machines with a direct SFTP mapping. |
 | **Host SFTP** | A separate host username and password after signing in as `root@pam` | Browse the host when automatic sign-in is off. |
-| **Browse VM** | `root@pam` with a running QEMU agent | Browse local drives. Read, create or copy files up to 1 MiB each. Edit existing files up to 32 KiB. |
+| **Browse VM** | An Atlas owner with a running QEMU agent | Browse local drives. Read, create or copy files up to 1 MiB each. Edit existing files up to 32 KiB. |
 | **By path** | A Proxmox account with the required QEMU agent permissions | Open, edit or replace one existing VM file up to 40 KiB, subject to the encoded request limit. |
 | **Data disc** | A Proxmox account with storage and CD/DVD permissions | Send up to 64 files totaling 512 MiB to a VM with an empty optical drive. No VM login is needed to mount the disc. |
 
@@ -150,7 +158,8 @@ Choose **Settings** with an authorized owner account when enabled. Change the na
 Choose **Review changes** to check the old and new values, then **Save changes**. If Proxmox reports a newer configuration, reopen the settings and review it before trying again. Saving does not restart a machine. Some configuration changes require a full stop and start to take effect.
 
 - **Start**, **Restart** and **Shut down** act on an individual machine after confirmation. Check **Task history** for the result.
-- **Hard reset** requires `root@pam` and a running VM. It interrupts the VM immediately and can lose unsaved data. Use a normal restart when possible.
+- **Stop** cuts power immediately. **Hard reset** restarts a running VM immediately. Both require an Atlas owner and can lose unsaved data. For a container use **Restart** instead of hard reset.
+- Owners can **Suspend** and **Resume** a machine. A paused VM stays in memory. Container suspend and resume are experimental and require checkpoint support on the host.
 - **Restart node** affects the whole physical host, including its containers, VMs and possibly Atlas itself. Check running workloads, backups and your recovery route first. Use **Reboot node** on Overview or right-click the node and choose **Restart node**. Type `RESTART <node>` using the actual node name, such as `RESTART pve`. If the connection drops, check the host’s state before retrying.
 
 ## Network, firewall and node services
@@ -185,7 +194,9 @@ The **Host and tasks** view also lists up to 100 recent Atlas API failure record
 
 ## Package updates
 
-Open **Updates** as `root@pam` and select **Check now** for one machine or **Check all** to check the host and running LXCs in sequence. The check requires automatic host access and uses the mapped container list. It stops scheduling more work when you leave the page. Results stay in memory for this tab until sign-out or reload.
+Open **Updates** with a host-enabled PAM account. Atlas discovers nodes through the Proxmox API, but reading APT lists requires a separate host connection. Choose **Set up host access** for a new host, or **Connect and check** for a registered node. [Register each host](configuration.md) from a trusted Atlas checkout and include the containers you want to check.
+
+Select **Check now** for one machine or **Check all** to check the host and running LXCs in sequence. Container checks require an authorized account and mapped container IDs. It stops scheduling more work when you leave the page. Results stay in memory for this tab until sign-out or reload.
 
 Atlas uses local APT indexes and `dpkg-query` on Debian or Ubuntu machines with `python3-apt`. It checks installed versions and architecture against the package cache. **Installed** shows the full dpkg inventory with versions and architecture in a scrollable, searchable list. Reports exceeding the transport limit fail visibly. **Needs verification** explains missing or old metadata, missing tools and version mismatches. When available it names up to 100 affected packages and counts any others. **Available** lists up to 200 newer candidates with security origin and held status where reported. An available candidate may still be held back by dependencies or policy. **Update history** shows up to 50 recent upgrades from the last 512 KiB of the current dpkg log in the machine’s local time.
 

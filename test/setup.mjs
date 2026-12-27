@@ -84,13 +84,15 @@ function assertDetected({ run, file }, expected) {
 
 const pveTools = ['pct', 'pvesh', 'pveversion'];
 
-test('LXC updates stage the nested installer and complete runtime without local settings', () => {
+for (const operation of ['install', 'update'])
+test(`LXC ${operation} stages the nested installer and complete runtime without local settings`, () => {
   const root = new URL('../', import.meta.url);
   // Intercept each container operation. Inspect the tar stream without extracting it.
   const result = spawnSync('/bin/bash', ['-c', `
     set -euo pipefail
     source ./scripts/setup-proxmox.sh
-    operation=update
+    operation=${operation}
+    openssl() { :; }
     fail() { echo "$*" >&2; exit 1; }
     atlas_title() { :; }
     atlas_note() { :; }
@@ -100,7 +102,7 @@ test('LXC updates stage the nested installer and complete runtime without local 
       [[ "$1 $2 $3 $4 $5" == 'exec 103 --keep-env 0 --' ]] || exit 1
       case "$6" in
         /bin/tar) tar -tf - ;;
-        /usr/bin/env) [[ "$*" == *'/scripts/setup-native.sh --update' ]] || exit 1 ;;
+        /usr/bin/env) [[ "$*" == *'${operation === 'install' ? '/setup.sh --native' : '/scripts/setup-native.sh --update'}' ]] || exit 1 ;;
         /bin/sh|/bin/mkdir|/bin/rm) : ;;
         *) exit 1 ;;
       esac
@@ -111,9 +113,10 @@ test('LXC updates stage the nested installer and complete runtime without local 
   assert.equal(result.status, 0, result.stderr);
   const files = new Set(result.stdout.trim().split('\n'));
   const modules = readdirSync(new URL('src/', root)).filter((name) => name.endsWith('.mjs'));
+  const assets = readdirSync(new URL('public/', root)).filter((name) => /\.(?:js|css|html|svg)$/.test(name));
   for (const name of ['setup.sh', 'scripts/setup-ui.sh', 'scripts/setup-proxmox.sh', 'scripts/setup-native.sh',
-    'server.mjs', 'package.json', 'package-lock.json', 'public/index.html', 'public/app.js',
-    ...modules.map((name) => 'src/' + name)]) assert.ok(files.has(name), name);
+    'scripts/setup-connection.sh', 'scripts/setup-check.mjs', 'server.mjs', 'package.json', 'package-lock.json',
+    ...assets.map((name) => 'public/' + name), ...modules.map((name) => 'src/' + name)]) assert.ok(files.has(name), name);
   for (const name of ['.env', 'targets.json', 'ca.pem', 'setup-native.sh', ...modules])
     assert.ok(!files.has(name), name);
 });

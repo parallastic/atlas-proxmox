@@ -1,3 +1,4 @@
+import { pageHelp } from './page-help.js';
 import { createTools } from './tools.js';
 import { createManagement } from './management.js';
 import { chooseExplorer } from './explorer-picker.js';
@@ -24,7 +25,7 @@ export function createExplorers(h) {
   }
   function mount(el) {
     root = el;
-    root.innerHTML = `<div class="title ex-title xf-title"><div><h1>File explorer</h1>
+    root.innerHTML = `<div class="title ex-title xf-title"><div><div class="page-label"><h1>File explorer</h1>${pageHelp('files')}</div>
       <div class="sub">Drag files between explorers to copy them. Drag a pane’s number to reorder.</div></div>
       <button type="button" class="primary" data-xf-add>${h.i('Plus', 16)}Add explorer</button></div>
       <div class="xf-grid"></div>`;

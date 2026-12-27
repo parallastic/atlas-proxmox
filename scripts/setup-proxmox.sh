@@ -60,11 +60,11 @@ atlas_existing_lxc() {
 atlas_send_lxc() (
   local id=$1 work token terminal=linux script=setup.sh arg=--native f
   local -a cmd=(pct exec "$id" --keep-env 0 --)
-  local -a files=(setup.sh scripts/setup-ui.sh scripts/setup-proxmox.sh scripts/setup-native.sh .env.example
+  local -a files=(setup.sh scripts/setup-ui.sh scripts/setup-proxmox.sh scripts/setup-native.sh scripts/setup-connection.sh scripts/setup-check.mjs .env.example
     Dockerfile compose.yaml package.json package-lock.json LICENSE LICENSE-Lucide.txt
     src/addresses.mjs src/audit.mjs src/login-limit.mjs src/authority.mjs src/console.mjs src/disk-growth.mjs
     src/file-access.mjs src/file-attributes.mjs src/health.mjs src/host-bridge.mjs
-    src/idle.mjs src/infrastructure.mjs src/live.mjs src/lxc-read-only.mjs src/machine.mjs src/manage.mjs src/media.mjs src/operations.mjs src/provision.mjs src/recovery.mjs src/release.mjs
+    src/idle.mjs src/infrastructure.mjs src/live.mjs src/lxc-read-only.mjs src/machine.mjs src/manage.mjs src/media.mjs src/operations.mjs src/power.mjs src/provision.mjs src/recovery.mjs src/release.mjs
     server.mjs src/sftp.mjs src/space.mjs src/storage.mjs src/terminal.mjs src/transfers.mjs src/updates.mjs
     src/vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
   [[ ! -L scripts && ! -L src && ! -L public ]] || fail 'Unsafe release directory.'
@@ -86,7 +86,7 @@ atlas_send_lxc() (
     sleep 1
   done
   "${cmd[@]}" /bin/sh -ec 'test -d /run/systemd/system && test -n "$(hostname -I)"' ||
-    fail "LXC $id needs systemd and a network address. Check its network and retry with the existing LXC option."
+    fail "LXC $id needs systemd and a network address. Check Network → net0 (bridge, VLAN, DHCP or static IP and gateway) and DNS in Proxmox. Retry with Existing LXC and ID $id."
   "${cmd[@]}" /bin/mkdir -m 700 -- "$work"
   trap '"${cmd[@]}" /bin/rm -rf -- "$work" || printf "Check temporary files in LXC %s at %s\n" "$id" "$work" >&2' EXIT
   atlas_text 'Copying the release without any saved settings or logins.'
@@ -126,6 +126,8 @@ atlas_host_setup() {
         ''|1) atlas_existing_lxc; break ;;
         2)
           [[ -f scripts/setup-create.sh && ! -L scripts/setup-create.sh ]] || fail 'Missing or unsafe creation helper.'
+          [[ -f scripts/setup-connection.sh && ! -L scripts/setup-connection.sh ]] || fail 'Missing or unsafe address checks.'
+          source ./scripts/setup-connection.sh
           source ./scripts/setup-create.sh
           atlas_create_lxc
           break ;;

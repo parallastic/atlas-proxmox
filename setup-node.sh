@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Add a pinned, on-demand host to the standard Atlas Compose installation.
+# Add a pinned, on-demand host to the standard Atlas installation.
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
@@ -8,6 +8,12 @@ if [[ -t 0 && ! -L scripts && -f scripts/setup-ui.sh && ! -L scripts/setup-ui.sh
   atlas_banner 'Connect another node'
 fi
 die() { printf '%s\n' "$*" >&2; exit 1; }
+if [[ $# == 1 && $1 == --native ]]; then
+  [[ -x /usr/bin/python3 ]] || die 'Install Python 3 in the Atlas LXC first.'
+  [[ ! -L scripts && -f scripts/setup-host.py && ! -L scripts/setup-host.py ]] || die 'Use a complete trusted Atlas checkout.'
+  exec /usr/bin/python3 -ISB ./scripts/setup-host.py extra
+fi
+[[ $# == 0 ]] || die 'Usage: bash setup-node.sh [--native]'
 map=certs/targets.json
 [[ -f .env && ! -L .env && -d certs && ! -L certs && -f $map && ! -L $map ]] ||
   die 'Run bash setup-files.sh for the primary host first. Custom maps need manual configuration.'

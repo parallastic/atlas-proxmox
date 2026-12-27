@@ -35,7 +35,7 @@ const common = [
 ];
 const fields = {
   qemu: [...common, 'os', 'bios', 'model', 'tpm'],
-  lxc: [...common, 'swap', 'ip', 'gateway', 'password', 'nesting'],
+  lxc: [...common, 'swap', 'ip', 'gateway', 'dns', 'password', 'nesting'],
 };
 
 // A Proxmox volume ID also becomes part of a comma-separated drive property.
@@ -52,6 +52,7 @@ function makeForm(b) {
     form.unprivileged = 1;
     form.password = b.password;
     if (b.nesting) form.features = 'nesting=1';
+    if (b.dns) form.nameserver = b.dns;
     if (bridge)
       form.net0 = 'name=eth0,type=veth,' + network + ',ip=' + b.ip + (b.gateway ? ',gw=' + b.gateway : '');
   } else {
@@ -124,6 +125,10 @@ export function createProvision({ check, only, guestPath, pve, isActive, config,
       400,
       'Use an 8–128 character root password without control characters.',
     );
+    if (b.dns !== undefined && b.dns !== '') {
+      check(b.bridge && b.ip !== 'dhcp', 400, 'A DNS server can only be set with a static IPv4 address.');
+      check(typeof b.dns === 'string' && isIPv4(b.dns), 400, 'Enter one IPv4 DNS server address.');
+    }
     if (!b.bridge || b.ip === 'dhcp') {
       check(b.gateway === '' && (b.bridge || b.ip === ''), 400, 'Clear unused IP and gateway settings.');
     } else {

@@ -1,3 +1,4 @@
+import { pageHelp } from './page-help.js';
 import { hasHostAccess, hostName, isOwner, canUseSudo } from './access.js';
 import { directoryState, makeExplorer } from './explorer.js';
 import { buildArchive } from './archive.js';
@@ -19,8 +20,17 @@ function createTools(helpers) {
     pendingAccess,
     reopen = false,
     lastRequest;
-  const hostRows = () =>
-    hosts.map((h) => ({ vmid: 'node:' + h.node, name: h.node, node: h.node, type: 'node', status: 'online' }));
+  const mapped = node => config().configuredNodes?.includes(node) || hosts.some(h => h.node === node);
+  const online = node => !helpers.nodes || helpers.nodes().some(n => n.node === node && n.status === 'online');
+  const hostRows = () => {
+    const names = new Set(hosts.map(h => h.node));
+    for (const { node } of helpers.nodes?.() || []) {
+      if ((mapped(node) && hasHostAccess(helpers)) || (isOwner(helpers) && helpers.setupNode)) names.add(node);
+    }
+    return [...names].filter(online).map(node => ({
+      vmid: 'node:' + node, name: node, node, type: 'node', status: 'online',
+    }));
+  };
   const running = () => [...hostRows(), ...guests().filter((g) => g.status === 'running' && !g.template)];
   const bridge = (g) =>
     g?.type === 'lxc' && hosts.find((h) => h.node === g.node && h.containers.includes(+g.vmid));
@@ -205,26 +215,73 @@ function createTools(helpers) {
       .join('');
   }
   function connectionHelp(message) {
-    const admin = hasHostAccess(helpers);
-    const host = admin
-      ? 'For host files, connect with your Linux account under Cluster → Host access. Proxmox console permission is required.' +
-        (canUseSudo(helpers)
-          ? ' Container browsing also requires an approved host connection.'
-          : ' This account can browse its own host files. For container files use a configured container login.')
-      : 'Host browsing requires an approved Linux account. You can use configured machine logins with console permission.';
     return `<details class="card ex-help" ${message ? 'open' : ''}>
       <summary>${i('Info', 16)}${message ? esc(message) : 'Missing a connection?'}</summary>
-      <p>${host}</p>
-      <p>Enable the QEMU guest agent in Proxmox, then start it inside the VM. File browsing also requires PowerShell on Windows or Python 3 on Linux. Some machines are protected or read only.</p>
+      <p>Select a running machine to see how to connect. Check again after changing access or signing in to a host.</p>
       ${button('refreshAccess', i('RefreshCw', 15) + 'Check connections')}</details>`;
+  }
+  const checkButton = () => button('refreshAccess', i('RefreshCw', 15) + 'Check connections');
+  const blocked = g => config().consoleBlockedIds?.includes(+g.vmid);
+  const protectedGuest = g => config().protectedIds?.includes(+g.vmid);
+  const connectButton = g => mapped(g.node) && hasHostAccess(helpers) && helpers.connectNode
+    ? button('connectNode', i('KeyRound', 15) + 'Connect to ' + esc(g.node), 'primary')
+    : '';
+  function vmInstructions(g) {
+    const setup = config().vmExplorerEnabled ? '' :
+      '<p>In the Atlas LXC, run <code>bash setup.sh --features</code> as root from the Atlas repository. Turn on <strong>Browse VM</strong> (<code>ENABLE_VM_EXPLORER</code>), save and sign back in after Atlas restarts. For Docker Compose, set <code>ENABLE_VM_EXPLORER=1</code> in <code>.env</code> and recreate the Atlas service.</p>';
+    return setup + `<p>Enable the QEMU guest agent in Proxmox for VM ${esc(g.vmid)} and start its service inside the VM. Browsing requires Python 3 on Linux or PowerShell on Windows. File operations run with the agent’s permissions, often root or SYSTEM.</p>`;
+  }
+  const vmBrowseHelp = () => isOwner(helpers) && !vmBrowser(current) && !ids?.includes(current.vmid)
+    ? `<details class="card ex-help"><summary>How to browse files on this VM</summary>${vmInstructions(current)}</details>`
+    : '';
+  function machineHelp(g, error = '') {
+    const node = esc(g.node);
+    const container = g.type === 'lxc';
+    let title, details, action = '';
+    if (blocked(g) || (protectedGuest(g) && !bridge(g))) {
+      title = 'File access is restricted';
+      details = '<p>This machine is protected. Ask the Atlas owner to review the permitted file access for this machine.</p>';
+    } else if (!online(g.node) || (g.type !== 'node' && (g.template || g.status !== 'running'))) {
+      title = 'Machine unavailable';
+      details = '<p>Choose an online host or a running machine, then check connections again.</p>';
+    } else if (g.type === 'qemu') {
+      title = isOwner(helpers) ? 'Set up VM browsing' : 'VM login required';
+      details = isOwner(helpers) ? vmInstructions(g) : '<p>Browsing through the guest agent requires an Atlas owner. Ask the owner to configure direct SFTP for this VM and verify your VM.Console permission.</p>';
+    } else if (!mapped(g.node)) {
+      title = 'Set up host access on ' + node;
+      details = '<p>' + (isOwner(helpers) ? 'Register' : 'Ask the Atlas owner to register') +
+        ' the SSH identity of ' + node + (container ? ' and include LXC ' + esc(g.vmid) + ' in its file map' : '') +
+        '. After Atlas restarts, sign back in and connect to this host.</p>';
+      if (isOwner(helpers) && helpers.setupNode)
+        action = button('setupNode', i('KeyRound', 15) + 'Set up host access', 'primary');
+    } else if (!hasHostAccess(helpers) || (container && !canUseSudo(helpers))) {
+      title = 'Host permissions required';
+      details = container
+        ? '<p>Ask the Atlas owner for a direct container SFTP login or approved host access with sudo permission for this container.</p>'
+        : '<p>Use an approved PAM account with Sys.Console permission on this host.</p>';
+    } else {
+      const connected = hosts.find(h => h.node === g.node)?.session;
+      title = connected && container && !bridge(g) ? 'Check container access on ' + node : 'Connect to ' + node;
+      details = `<p>Use your approved PAM account on ${node}. Proxmox requires Sys.Console on this host${container ? ' and VM.Console on this container' : ''}.</p>`;
+      if (container) details += `<p>If the host is connected, check that its file map includes LXC ${esc(g.vmid)}. Named accounts also need the corresponding sudo helper permission on ${node}.</p>`;
+      action = connectButton(g);
+    }
+    return `<section class="card ex-access-guide"><small>${esc(guestName())} · ${node}</small><h2>${title}</h2>
+      ${error ? '<p role="alert">' + esc(error) + '</p>' : ''}${details}
+      <div>${action}${checkButton()}</div></section>`;
   }
   // Additional explorers use the same ACLs and connection labels as the
   // original landing page, without its selected-node filter.
   function connections() {
     return [...running(), ...guests().filter((g) => !g.template && g.status !== 'running')]
       .map((g) => {
-        if (g.type === 'node') return { g, score: -1, label: loginLabel(g) };
+        if (g.type === 'node') {
+          const guide = !hosts.some(h => h.node === g.node);
+          return { g, score: -1, guide, label: !mapped(g.node) ? 'Set up host access'
+            : guide ? 'Connect' : loginLabel(g) };
+        }
         if (g.status !== 'running') return { g, score: 4, label: 'Stopped' };
+        if (blocked(g)) return { g, score: 2, label: 'Restricted' };
         if (bridge(g)?.readOnly?.includes(+g.vmid)) return { g, score: 1, label: 'Read only' };
         const locked = config().protectedIds?.includes(g.vmid);
         const direct = !locked && ids.includes(g.vmid);
@@ -233,7 +290,8 @@ function createTools(helpers) {
           !locked && g.type === 'qemu' && (config().discsEnabled || config().agentFilesEnabled || vmBrowser(g));
         return {
           g,
-          score: direct ? 0 : vm ? 1 : 2,
+          guide: !direct && !vm,
+          score: direct ? 0 : locked ? 2 : 1,
           label: vmBrowser(g)
             ? 'Browse VM'
             : direct
@@ -242,7 +300,7 @@ function createTools(helpers) {
                 ? 'VM options'
                 : locked
                   ? 'Protected'
-                  : 'Unavailable',
+                  : 'Access options',
         };
       })
       .sort((a, b) => a.score - b.score || a.g.vmid - b.g.vmid);
@@ -277,7 +335,7 @@ function createTools(helpers) {
       <div class="ex-machines">${options.map(({ g, score, label }) => button('machine', i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 19) + '<span>' + esc(g.name || kind(g)) + '<small>' + (g.type === 'node' ? 'Proxmox VE' : kind(g) + ' ' + esc(g.vmid) + ' · ' + esc(g.node)) + '</small></span><small>' + label + '</small>', 'ex-machine', `data-id="${esc(g.vmid)}" ${score === 2 ? 'disabled' : ''}`)).join('')}</div></section>`
       : empty('No running machines are visible.');
     if (body._landing !== markup) {
-      const missing = !hosts.length || options.some(({ score }) => score === 2);
+      const missing = !hosts.length || options.some(({ score, guide }) => score === 2 || guide);
       body.innerHTML = markup + (missing ? connectionHelp() : '');
       body._landing = markup;
     }
@@ -369,7 +427,7 @@ function createTools(helpers) {
     window.addEventListener('drop', dragFile);
     clipboard.listeners.add(transferChanged);
     version++;
-    root.innerHTML = `<div class="title ex-title"><div><h1>File explorer</h1><div class="sub">${'Browse and transfer files on your host, containers and VMs.'}</div></div>
+    root.innerHTML = `<div class="title ex-title"><div><div class="page-label"><h1>File explorer</h1>${pageHelp('files')}</div><div class="sub">${'Browse and transfer files on your host, containers and VMs.'}</div></div>
     <div class="ex-connection"><div class="select"><select ${part('fileGuest')} aria-label="Select a host, container or VM"></select>${i('ChevronDown', 16)}</div><div ${part('methods')}></div></div></div>
     <div ${part('fileError')} role="alert"></div><div ${part('fileReopen')} hidden></div><div ${part('fileTransfer')}></div><div ${part('fileQueue')}></div><div ${part('fileBody')}></div>`;
     root.onpaste = (e) => {
@@ -414,6 +472,29 @@ function createTools(helpers) {
           const offline = guests().find((row) => String(row.vmid) === b.dataset.id);
           if (offline) helpers.showGuest?.(offline);
         }
+        return;
+      }
+      if (current && ['setupNode', 'connectNode', 'refreshAccess'].includes(b?.dataset.f)) {
+        if (lock || doc || cwd || reopen) return;
+        const g = current, gen = version, account = helpers.user?.();
+        const live = () => !lock && gen === version && account === helpers.user?.() &&
+          current === g && root?.contains(b) && !doc && !cwd && !reopen;
+        const find = () => running().find(row =>
+          row.type === g.type && row.vmid === g.vmid && row.node === g.node && online(row.node));
+        const retry = () => {
+          if (!live()) return;
+          const machine = find();
+          if (!machine) return toast('This machine moved or stopped. Choose it again.');
+          ids = null;
+          backend = null;
+          return pick(machine);
+        };
+        if (!find()) return toast('This machine moved or stopped. Choose it again.');
+        if (b.dataset.f === 'setupNode') {
+          if (isOwner(helpers) && !mapped(g.node)) helpers.setupNode?.(g.node);
+        } else if (b.dataset.f === 'connectNode') {
+          if (hasHostAccess(helpers) && mapped(g.node)) helpers.connectNode?.(g.node, retry);
+        } else retry();
         return;
       }
       if (b?.dataset.f === 'stop' && sending) {
@@ -715,7 +796,7 @@ function createTools(helpers) {
         if (ssh() && (cwd || elevated())) await request('/api/sftp/close', {});
         if (gen !== version) return;
         resetReopen();
-        queue = [];
+        if (!same) queue = [];
         current = g;
         options();
         view = directoryState();
@@ -729,12 +810,13 @@ function createTools(helpers) {
           await access();
         } catch (error) {
           if (gen !== version) return;
-          $('[data-part=fileBody]').innerHTML = connectionHelp(error.message);
+          $('[data-part=fileBody]').innerHTML = machineHelp(g, error.message);
           return;
         }
         if (gen !== version) return;
-        if (!ids || inventoryStamp !== stamp()) {
-          $('[data-part=fileBody]').innerHTML = connectionHelp(
+        if (!ids || inventoryStamp !== stamp() ||
+            !running().some(row => row.node === g.node && row.type === g.type && row.vmid === g.vmid)) {
+          $('[data-part=fileBody]').innerHTML = machineHelp(g,
             'Inventory changed. Check connections and choose the machine again.',
           );
           return;
@@ -742,7 +824,11 @@ function createTools(helpers) {
         const host = g.type === 'node';
         const via = bridge(g);
         const vmBrowse = vmBrowser(g);
-        const sftp = host || ids.includes(g.vmid),
+        if (blocked(g) || !online(g.node) || (protectedGuest(g) && !via)) {
+          $('[data-part=fileBody]').innerHTML = machineHelp(g);
+          return;
+        }
+        const sftp = host ? hosts.some(h => h.node === g.node) : !protectedGuest(g) && ids.includes(g.vmid),
           canDisc = filesForDisc();
         const qga = g.type === 'qemu' && config().agentFilesEnabled && !config().protectedIds?.includes(g.vmid);
         const directButton = sftp ? button('sftp', loginLabel(g)) : '';
@@ -762,9 +848,7 @@ function createTools(helpers) {
           (canDisc ? button('disc', 'Data disc') : '') +
           (qga ? button('agent', 'By path') : '');
         if (!sftp && !via && !vmBrowse && !qga && !canDisc) {
-          $('[data-part=fileBody]').innerHTML = connectionHelp(
-            'File access is unavailable for this machine. You can still use its console.',
-          );
+          $('[data-part=fileBody]').innerHTML = machineHelp(g);
           return;
         }
         const preferVm = vmBrowse && (!sftp || selected.every((f) => f.size <= vmLimit));
@@ -859,8 +943,8 @@ function createTools(helpers) {
         $('[data-part=fileError]').textContent = err.message;
         $('[data-part=fileBody]').innerHTML =
           `<section class="card filelogin"><h2>Couldn’t open ${esc(guestName())}</h2>
-          <p>Try reconnecting. If your host session ended, sign out of Atlas and sign in again.${fallback ? ' You can also use an account inside this container.' : ''}</p>
-          ${button(method, 'Retry', 'primary')} ${fallback ? button('sftp', loginLabel(current)) : ''}</section>`;
+          <p>Reconnect to ${esc(current.node)} for this session, then retry.${fallback ? ' You can also use an account inside this container.' : ''}</p>
+          <div class="ex-access-buttons">${connectButton(current)}${checkButton()}${fallback ? button('sftp', loginLabel(current)) : ''}</div></section>`;
       }
       return;
     }
@@ -868,7 +952,7 @@ function createTools(helpers) {
       $('[data-part=fileBody]').innerHTML =
         `<section class="card filelogin fileagent"><h2>VM file by path</h2><p>The QEMU guest agent can open an existing file up to 40 KiB. ${'To add files, use a connected file browser or Data disc.'}</p>
         <form ${part('browse')}><input name="path" aria-label="Full path inside the VM" placeholder="Full path inside the VM" required><button class="primary">Open file</button></form>
-        <div class="fileagent-upload">${button('upload', i('ArrowUpFromLine', 16) + 'Choose file')}<input type="file" hidden ${part('fileIn')} aria-label="Choose a replacement file"><small>Or drop a file to replace an existing VM file</small></div></section>`;
+        <div class="fileagent-upload">${button('upload', i('ArrowUpFromLine', 16) + 'Choose file')}<input type="file" hidden ${part('fileIn')} aria-label="Choose a replacement file"><small>Or drop a file to replace an existing VM file</small></div></section>${vmBrowseHelp()}`;
     } else {
       $('[data-part=fileBody]').innerHTML = loginForm();
     }
@@ -892,7 +976,10 @@ function createTools(helpers) {
         : host
           ? 'Use a host account. Changes here affect the Proxmox server itself.'
           : 'Use an account inside this ' + (current.type === 'lxc' ? 'container' : 'VM') + ' with file access.';
-    return `<section class="card filelogin"><h2>${heading}</h2><p><strong>${esc(guestName())}</strong><br>${instructions} The connection closes after 10 idle minutes.</p><form ${part('guestLogin')} method="post">
+    const hostActions = !reopen && (host || viaHost()) && connectButton(current);
+    return `<section class="card filelogin"><h2>${heading}</h2><p><strong>${esc(guestName())}</strong><br>${instructions} The connection closes after 10 idle minutes.</p>
+        ${hostActions ? `<div class="ex-access-buttons">${hostActions}${checkButton()}</div><p>Or sign in for this file pane only.</p>` : ''}
+        <form ${part('guestLogin')} method="post">
         <label>Username<input name="username" ${identity} required autocomplete="off" autocapitalize="none" spellcheck="false"></label>
         <label>Password<input name="password" type="password" required autocomplete="off"></label>
         <button class="primary">${viaHost() ? 'Connect via host' : 'Open files'}</button></form></section>`;
@@ -1059,7 +1146,7 @@ function createTools(helpers) {
       </div><p>Drop up to 64 files here, 512 MiB total. Open <strong>ATLAS_FILES</strong> inside the VM to copy the files from the read-only disc.</p>`
           : `<p>${esc(note + fallback)}</p>`
       }
-      <small>${keepNotice}</small></div></section>`;
+      <small>${keepNotice}</small></div></section>${vmBrowseHelp()}`;
     showQueue();
   }
   async function eject(n) {

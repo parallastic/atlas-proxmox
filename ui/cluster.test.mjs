@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import { after, afterEach, test } from 'node:test';
+import { readFileSync } from 'node:fs';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { JSDOM } from 'jsdom';
+
+// Use the shipped app so React sidebar changes and delegated table events
+// exercise the same state, history and request paths as a signed-in session.
+const { window } = new JSDOM(readFileSync(new URL('../public/index.html', import.meta.url), 'utf8'), {
+  url: 'https://atlas.invalid/', pretendToBeVisual: true,
+});
+const { document, Event } = window;
+window.matchMedia = query => Object.assign(new window.EventTarget(), { matches: query.includes(': reduce') });
+window.ResizeObserver = class { observe() {} disconnect() {} };
+window.HTMLElement.prototype.scrollIntoView = () => {};
+window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+window.HTMLDialogElement.prototype.close = function () { this.open = false; };
+Object.assign(globalThis, { window, document, BroadcastChannel: undefined });
+for (const key of ['localStorage', 'location', 'history', 'Event', 'FormData', 'HTMLElement', 'AbortController',
+  'MutationObserver', 'ResizeObserver', 'matchMedia', 'innerHeight', 'innerWidth']) globalThis[key] = window[key];
+for (const key of ['requestAnimationFrame', 'cancelAnimationFrame', 'getComputedStyle'])
+  globalThis[key] = window[key].bind(window);
+localStorage.setItem('atlas.refresh', '0');
+const $ = selector => document.querySelector(selector);
+const all = selector => Array.from(document.querySelectorAll(selector));
+const errors = [];
+window.addEventListener('error', e => errors.push(e.error || e.message));
+
+// Alternate IDs between hosts so the Node sort cannot accidentally pass
+// with the default machine order. Include a stopped guest and an offline host.
+const base = { cpu: .15, maxcpu: 4, mem: 2 ** 30, maxmem: 2 ** 32, disk: 2 ** 32, maxdisk: 2 ** 36, uptime: 600 };
+const hosts = [
+  { ...base, type: 'node', node: 'zeta', status: 'online' },
+  { ...base, type: 'node', node: 'alpha', status: 'online', cpu: .4 },
+  { type: 'node', node: 'gamma', status: 'offline' },
+];
+const guests = [
+  { ...base, node: 'zeta', vmid: 101, name: 'mail', type: 'lxc', status: 'running' },
+  { ...base, node: 'alpha', vmid: 102, name: 'db', type: 'qemu', status: 'running' },
+  { ...base, node: 'zeta', vmid: 103, name: 'web', type: 'qemu', status: 'running' },
+  { node: 'alpha', vmid: 104, name: 'mirror', type: 'lxc', status: 'stopped' },
+  { node: 'gamma', vmid: 105, name: 'store', type: 'lxc', status: 'unknown' },
+];
+let nodes = [], controls = false;
+globalThis.fetch = async (path, options = {}) => {
+  const url = new URL(path, window.location.href);
+  const body = JSON.parse(options.body || '{}');
+  const included = guest => nodes.some(n => n.node === guest.node);
+  const json = data => Response.json(data);
+  switch (url.pathname) {
+    case '/api/session': return Response.json({ error: 'Signed out' }, { status: 401 });
+    case '/api/login': return json({ username: 'root@pam' });
+    case '/api/logout': return json({});
+    case '/api/config': return json({
+      atlas: true, nativeUrl: 'https://internal.invalid:8006', protectedIds: [], hostAccess: true, consoleEnabled: true,
+      machineCreateEnabled: controls, powerEnabled: controls, nodeRestartEnabled: controls,
+      persistWorkspace: false, configuredNodes: nodes.map(n => n.node),
+    });
+    case '/api/idle':
+    case '/api/activity': return json({ minutes: 0 });
+    case '/api/atlas-release': return json({ status: 'disabled' });
+    case '/api/resources': return json([...nodes, ...guests.filter(included)]);
+    case '/api/tasks': return json([]);
+    case '/api/interfaces': return json({ addresses: [] });
+    case '/api/status': return json(guests.find(g => g.vmid === Number(url.searchParams.get('vmid'))) || {});
+    case '/api/history':
+      if (!nodes.some(n => n.node === url.searchParams.get('node') && n.status === 'online'))
+        errors.push(new Error('Invalid history target ' + url.search));
+      return json([]);
+    case '/api/addresses': return json({
+      rows: guests.filter(g => included(g) && g.status === 'running' && (body.node === '*' || body.node === g.node))
+        .map(({ node, vmid, type }) => ({ node, vmid, type, address: '192.0.2.' + vmid })),
+      gateways: [], checkedAt: Date.now(),
+    });
+    default:
+      errors.push(new Error('Unexpected gateway call ' + path));
+      return Response.json({ error: 'Unexpected call' }, { status: 500 });
+  }
+};
+
+async function settle() {
+  await nextTurn();
+  if (errors.length) throw errors.shift();
+}
+async function signIn(count) {
+  nodes = hosts.slice(0, count);
+  const form = $('#sign');
+  form.elements.username.value = 'root@pam';
+  form.elements.password.value = 'mock';
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await settle();
+  assert.equal($('#main').dataset.page, 'overview');
+}
+async function click(selector) {
+  const el = $(selector);
+  assert.ok(el && !el.disabled, 'Unavailable control ' + selector);
+  el.click();
+  await settle();
+}
+async function select(selector, value) {
+  const el = $(selector);
+  el.value = value;
+  assert.equal(el.value, value, 'Missing option ' + value);
+  el.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+}
+function search(query) {
+  const el = $('#filter');
+  el.value = query;
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+}
+const sortNode = '.fleet-table th [data-order=node]';
+const rows = () => all('.fleet-table tbody tr[data-id]');
+function expectFleet(...ids) {
+  const visible = rows();
+  assert.deepEqual(visible.map(r => Number(r.dataset.id)).sort((a, b) => a - b), ids);
+  assert.equal($('.guests .total').textContent, String(ids.length));
+  const columns = all('.fleet-table th').length;
+  if (!ids.length) assert.equal($('.fleet-table tbody td').colSpan, columns);
+  const heading = $(sortNode);
+  if (nodes.length === 1) assert.equal(heading, null);
+  else assert.equal(heading?.textContent.trim(), 'Node');
+  for (const row of visible) {
+    assert.equal(row.cells.length, columns);
+    const g = guests.find(g => g.vmid === Number(row.dataset.id));
+    assert.equal(row.querySelector('.name').textContent, g.name);
+    if (heading) assert.equal(row.cells[heading.closest('th').cellIndex].textContent.trim(), g.node);
+  }
+}
+function expectScope(node) {
+  assert.equal(all('#overviewNode').length, 1);
+  assert.equal($('#overviewNode').value, node);
+  assert.equal($('aside [data-action=allNodes].current') ? '*' : $('aside [data-action=node].current')?.dataset.node, node);
+  const count = guests.filter(g => nodes.some(n => n.node === g.node) && (node === '*' || g.node === node)).length;
+  assert.equal($('aside [data-page=guests] small').textContent, String(count));
+}
+function expectPanel() {
+  const cards = all('.node-overview [data-node-card]');
+  assert.equal(cards.length, nodes.length);
+  for (const node of nodes) {
+    const card = cards.find(el => el.dataset.nodeCard === node.node);
+    assert.ok(card, 'Missing comparison for ' + node.node);
+    assert.equal(card.querySelector('[data-node-status]').dataset.nodeStatus, node.status);
+    const cpu = card.querySelector('[data-reading=cpu] strong').textContent;
+    const machines = card.querySelector('[data-node-machines]').textContent.trim();
+    if (node.status === 'offline') {
+      assert.equal(cpu, '—');
+      assert.equal(machines, '1 machine');
+    } else {
+      assert.equal(cpu, Math.round(node.cpu * 100) + '%');
+      assert.equal(machines, node.node === 'zeta' ? '2 / 2 running' : '1 / 2 running');
+    }
+  }
+  const view = nodes.length === 2 ? 'table' : 'cards';
+  assert.equal($('.node-overview').dataset.nodeView, view);
+  assert.equal($('[data-node-layout][aria-pressed=true]').dataset.nodeLayout, view);
+  assert.doesNotMatch($('.node-overview').textContent, /NaN|undefined|Infinity/);
+}
+await import('../public/app.js');
+await settle();
+afterEach(async () => {
+  controls = false;
+  if ($('aside [data-action=logout]')) await click('aside [data-action=logout]');
+  assert.ok($('#sign'));
+  assert.deepEqual(errors, []);
+});
+after(() => window.close());
+
+test('one node keeps the existing overview and Containers without redundant node controls', async () => {
+  await signIn(1);
+  assert.ok($('.metrics'));
+  for (const page of ['overview', 'guests']) {
+    if (page === 'guests') await click('aside [data-page=guests]');
+    assert.equal($('#main').dataset.page, page);
+    assert.equal($('#overviewNode, .node-overview, aside [data-action=allNodes]'), null);
+    expectFleet(101, 103);
+    search('missing');
+    expectFleet();
+    await click('.fleet-table [data-action=clear]');
+    expectFleet(101, 103);
+  }
+});
+
+test('both fleet tables start on All nodes and sort and search across hosts', async () => {
+  await signIn(2);
+  expectPanel();
+  for (const page of ['overview', 'guests']) {
+    if (page === 'guests') await click('aside [data-page=guests]');
+    assert.equal($('#main').dataset.page, page);
+    expectScope('*');
+    assert.equal($('#overviewNode option:checked').textContent.trim(), 'All nodes');
+    expectFleet(101, 102, 103, 104);
+    for (const order of ['ascending', 'descending']) {
+      await click(sortNode);
+      const th = $(sortNode).closest('th');
+      assert.equal(th.getAttribute('aria-sort'), order);
+      const values = rows().map(r => r.cells[th.cellIndex].textContent.trim());
+      const sorted = ['alpha', 'alpha', 'zeta', 'zeta'];
+      assert.deepEqual(values, order === 'ascending' ? sorted : sorted.reverse());
+    }
+    search('ALpha');
+    expectFleet(102, 104);
+    await select('#state', 'stopped');
+    expectFleet(104);
+    await select('#kind', 'qemu');
+    expectFleet();
+    await click('.fleet-table [data-action=clear]');
+    expectFleet(101, 102, 103, 104);
+    assert.equal($('#filter').value, '');
+    assert.equal($('#kind').value, 'all');
+    assert.equal($('#state').value, 'all');
+    search('103');
+    expectFleet(103);
+    if (page === 'guests') {
+      search('192.0.2.102');
+      expectFleet(102);
+    }
+    search('');
+  }
+});
+
+test('node scope follows the user between both pages and can be cleared from either control', async () => {
+  await signIn(2);
+  await select('#overviewNode', 'alpha');
+  expectScope('alpha');
+  expectPanel();
+  expectFleet(102, 104);
+  await click('aside [data-page=guests]');
+  expectScope('alpha');
+  expectFleet(102, 104);
+  search('zeta');
+  expectFleet();
+  search('');
+  await click('aside [data-action=node][data-node=zeta]');
+  expectScope('zeta');
+  expectFleet(101, 103);
+  await click('aside [data-page=overview]');
+  expectPanel();
+  expectScope('zeta');
+  expectFleet(101, 103);
+  await select('#overviewNode', '*');
+  expectScope('*');
+  expectFleet(101, 102, 103, 104);
+  await click('aside [data-action=node][data-node=alpha]');
+  await click('aside [data-action=allNodes]');
+  expectScope('*');
+  expectFleet(101, 102, 103, 104);
+});
+
+test('three nodes use the comparison grid and keep offline inventory separate from online machines', async () => {
+  await signIn(3);
+  expectPanel();
+  expectScope('*');
+  expectFleet(101, 102, 103, 104, 105);
+  assert.match($('#overviewNode option[value=gamma]').textContent, /offline/i);
+  await select('#overviewNode', 'gamma');
+  expectScope('gamma');
+  expectPanel();
+  expectFleet(105);
+  await click('aside [data-page=guests]');
+  expectFleet(105);
+  await select('#overviewNode', '*');
+  expectScope('*');
+  expectFleet(101, 102, 103, 104, 105);
+});
+
+test('comparison controls reorder live readings, leave missing metrics last, and open only the selected host', async () => {
+  await signIn(3);
+  const order = () => all('[data-node-card]').map(el => el.dataset.nodeCard);
+  const firstCard = $('[data-node-card=alpha]');
+  await click('[data-node-layout=table]');
+  assert.equal($('.node-overview').dataset.nodeView, 'table');
+  await click('[data-node-order=cpu]');
+  assert.deepEqual(order(), ['alpha', 'zeta', 'gamma']);
+  assert.equal($('[data-node-column=cpu]').getAttribute('aria-sort'), 'descending');
+  await click('[data-node-order=cpu]');
+  assert.deepEqual(order(), ['zeta', 'alpha', 'gamma']);
+  assert.equal($('[data-node-column=cpu]').getAttribute('aria-sort'), 'ascending');
+  await click('[data-node-layout=cards]');
+  assert.equal($('.node-overview').dataset.nodeView, 'cards');
+  assert.ok($('[data-node-card=alpha]') === firstCard);
+  expectFleet(101, 102, 103, 104, 105);
+  await click('[data-node-focus=alpha]');
+  expectScope('alpha');
+  expectFleet(102, 104);
+  assert.ok($('[data-node-card=alpha][aria-current=true]'));
+  await click('[data-node-focus=""]');
+  expectScope('*');
+  expectFleet(101, 102, 103, 104, 105);
+  await click('[data-node-machines=zeta]');
+  assert.equal($('#main').dataset.page, 'guests');
+  expectScope('zeta');
+  expectFleet(101, 103);
+});
+
+test('Proxmox link preference validates origins, preserves machine routes and resets to the server URL', async () => {
+  await signIn(2);
+  const native = () => $('aside a.native').href;
+  const open = async () => click('aside [data-action=settings]');
+  const submit = async value => {
+    $('#proxmoxWeb').value = value;
+    await click('#webLink [type=submit]');
+  };
+  assert.equal(native(), 'https://internal.invalid:8006/');
+  await open();
+  for (const value of ['http://pve.invalid', 'https://atlas.invalid', 'https://user@pve.invalid', 'javascript:alert(1)',
+    'https://pve.invalid/a', 'https://pve.invalid?x', 'https://pve.invalid/#x']) {
+    await submit(value);
+    assert.equal(native(), 'https://internal.invalid:8006/');
+    assert.equal($('#proxmoxWeb').getAttribute('aria-invalid'), 'true');
+  }
+  await submit('https://web.invalid:9443/');
+  assert.equal(native(), 'https://web.invalid:9443/');
+  await click('#overlay [data-action=close]');
+  await click('.fleet-table tr[data-id="102"] button');
+  const deepLink = $('#detail a[href*="#v1:"]');
+  assert.equal(deepLink.origin, 'https://web.invalid:9443');
+  assert.ok(deepLink.hash.includes('qemu%2F102'));
+  await click('#overlay [data-action=close]');
+  await click('aside [data-action=logout]');
+  await signIn(2);
+  assert.equal(native(), 'https://web.invalid:9443/');
+  await open();
+  await click('#webLink [data-default]');
+  assert.equal(native(), 'https://internal.invalid:8006/');
+  await click('#overlay [data-action=close]');
+});
+
+test('disabled installation switches lead to setup help with no privileged requests', async () => {
+  await signIn(2);
+  assert.equal(all('#main [data-feature=create]').length, 2);
+  await click('#main [data-feature=create]');
+  assert.match($('#overlay').textContent, /ENABLE_MACHINE_CREATE=1/);
+  await click('#overlay [data-action=close]');
+  await click('#main [data-feature=restart]');
+  assert.match($('#overlay').textContent, /ENABLE_NODE_RESTART=1/);
+  await click('#overlay [data-action=close]');
+});
+for (const count of [1, 2, 3]) {
+  test('creation and node reboot remain available with ' + count + ' node(s)', async () => {
+    controls = true;
+    await signIn(count);
+    for (const type of ['lxc','qemu']) assert.equal($('#main [data-action=createMachine][data-type='+ type +']').disabled, false);
+    await click('#main [data-action=restartOverview]');
+    if (count > 1) {
+      assert.equal($('#confirm').open, false);
+      assert.equal(all('#overlay [data-action=restartTarget]').length, 2);
+      assert.equal($('#overlay [data-node=gamma]'), null);
+      await click('#overlay [data-action=restartTarget][data-node=alpha]');
+    }
+    assert.equal($('#confirm').open, true);
+    assert.equal($('#confirm .restart-confirm').disabled, true);
+    assert.equal($('#confirm strong').textContent, 'RESTART ' + (count > 1 ? 'alpha' : 'zeta'));
+    await click('#confirm [data-action=cancel]');
+  });
+}
+
+test('page help works with hover, Escape, focus and click, including explorer and consoles', async () => {
+  await signIn(2);
+  for (const [page, phrase] of [['overview', /node health/], ['guests', /virtual machines/], ['consoles', /terminals/]]) {
+    if (page !== 'overview') await click('aside [data-page='+page+']');
+    const trigger = $('[data-page-help='+page+']');
+    trigger.dispatchEvent(new Event('pointerover', {bubbles:true}));
+    assert.match($('#atlas-page-help').textContent, phrase);
+    trigger.dispatchEvent(new window.KeyboardEvent('keydown', {key:'Escape', bubbles:true}));
+    assert.equal($('#atlas-page-help'), null);
+    trigger.focus();
+    assert.equal(trigger.getAttribute('aria-describedby'), 'atlas-page-help');
+    trigger.click();
+    trigger.click();
+    assert.equal($('#atlas-page-help'), null);
+  }
+  assert.ok($('[data-page-help=files]'));
+});

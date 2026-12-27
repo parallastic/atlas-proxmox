@@ -144,12 +144,107 @@ export async function showMetric(key, h) {
   await sample();
 }
 
+// Keep these commands literal. Inventory values are display text only, never
+// part of a command copied to an administrator's shell.
+const publicSummary = String.raw`printf '%s %s %s\n' "$(hostname -s)" "$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" "$(pct list | awk 'NR>1 {print $1}' | paste -sd, -)"`;
+
+export function showNodeSetup(node, h) {
+  if (!isOwner(h)) return;
+  const host = h.nodes().find(n => n.node === node);
+  const { configuredNodes = [], sftpEnabled } = h.config();
+  if (!host || configuredNodes.includes(node)) return;
+  const { i, esc, overlay } = h;
+  const name = esc(node);
+  const additional = configuredNodes.length > 0;
+  const method = (key, label) =>
+    `<button type="button" data-install="${key}" aria-pressed="${key === 'native'}">${label}</button>`;
+  const command = (key, label, code) =>
+    `<div class="op-command"><code tabindex="0">${esc(code)}</code>
+      <button type="button" class="thin" data-copy-setup="${key}" aria-label="Copy ${label}">${i('Copy', 14)}Copy</button></div>`;
+  h.modal(
+    'Set up host access · ' + name,
+    `<section class="op-setup">
+      <p>Atlas can see <strong>${name}</strong> in Proxmox. A trusted SSH connection enables package checks and file access. The fingerprint identifies the Proxmox host. You don’t need an SSH key on your PC.</p>
+      ${host.status !== 'online' ? '<p class="op-caution">Bring this node online before setting up access.</p>' : ''}
+      ${sftpEnabled && !additional ? '<p class="op-caution">Atlas already has a file map. Preserve its entries and follow the manual file map instructions in docs/configuration.md.</p>' : ''}
+      <div class="op-install"><strong>${additional ? 'Additional node' : 'First host mapping'}</strong>
+        <div role="group" aria-label="Atlas installation">${method('native','Native LXC')}${method('compose','Docker Compose')}</div>
+      </div>
+      <ol></ol>
+      <p class="op-setup-status" role="status"></p>
+    </section>`,
+    'op-dialog op-setup-dialog',
+  );
+  const panel = overlay.querySelector('.op-setup');
+  const steps = panel.querySelector('ol');
+  const status = panel.querySelector('[role=status]');
+  function instructions(mode) {
+    const native = mode === 'native';
+    const firstCompose = !native && !additional;
+    const destination = firstCompose ? 'the primary API host' : name;
+    const script = (additional ? 'bash setup-node.sh' : 'bash setup-files.sh') + (native ? ' --native' : '');
+    const where = native
+      ? 'As root inside the Atlas LXC, open the current, trusted Atlas repository.'
+      : 'On the Docker host, open the Atlas project directory containing compose.yaml and .env.';
+    const address = firstCompose
+      ? `Compose sets up automatic sign-in on the primary host in <code>PVE_URL</code> first. If ${name} is a different node, finish setup on the primary first, then add ${name}.`
+      : `Enter the LAN IP or DNS name of <strong>${name}</strong> without a URL or port.` +
+        (additional ? '' : ` You can map ${name} first even if it differs from <code>PVE_URL</code>. In that case, replace the suggested address and use manual sign-in.`);
+    const finish = firstCompose
+      ? 'For another node, return to its setup guide and run <code>bash setup-node.sh</code> in the same project.'
+      : `Select ${name} in <strong>Updates</strong> to check packages or in <strong>File explorer</strong> to browse files.` +
+        (additional ? '' : ' For each additional node, run <code>bash setup-node.sh --native</code> inside the Atlas LXC.');
+    status.textContent = '';
+    steps.innerHTML = `<li><h3>Start the helper on the Atlas machine</h3>
+        <p>${where} ${address}</p>
+        ${command('helper', 'Atlas setup command', script)}
+      </li>
+      <li><h3>Verify ${destination} in its own Proxmox shell</h3>
+        <p>Use a trusted console on ${destination}. Run this read-only command as root.</p>
+        ${command('summary', 'read-only host summary command', publicSummary)}
+        <p>Check the node name and public SSH fingerprint. Paste only the output line at <strong>Node summary</strong> in the Atlas helper. Keep only the LXC IDs you want to include, or omit them all for host checks alone. Never paste a password, ticket or private key.</p>
+      </li>
+      <li><h3>Review and restart Atlas</h3>
+        <p>The host must already allow password SSH from Atlas on port 22. Check the address, fingerprint and permitted containers. Stop if anything differs. File access can allow edits and deletions.</p>
+        <p>Save open work before confirming. The helper restarts Atlas, disconnects consoles and signs everyone out.</p>
+      </li>
+      <li><h3>Connect in Cluster</h3>
+        <p>Sign back in with an eligible PAM account. Open <strong>Cluster → ${destination} → Host access</strong>. If prompted, use that host’s password for this session. ${finish}</p>
+      </li>`;
+  }
+  panel.onclick = async event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.install) {
+      if (button.getAttribute('aria-pressed') === 'true') return;
+      for (const option of panel.querySelectorAll('[data-install]'))
+        option.setAttribute('aria-pressed', String(option === button));
+      instructions(button.dataset.install);
+      return;
+    }
+    if (!button.dataset.copySetup) return;
+    const code = button.previousElementSibling;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      if (modalActive(h, code)) status.textContent = 'Command copied.';
+    } catch {
+      if (!modalActive(h, code)) return;
+      code.focus();
+      window.getSelection().selectAllChildren(code);
+      status.textContent = 'Command selected. Press Ctrl+C or ⌘C to copy.';
+    }
+  };
+  instructions('native');
+}
+
 export async function showOperations(el, view, h) {
   if (view !== 'cluster') return showInfrastructure(el, view, h);
   const { i, esc, currentNode, nodes, guests, bytes, pct, fmtPct, btn } = h;
   const node = currentNode(),
     account = h.user();
   const members = nodes();
+  const mapped = new Set(h.config().configuredNodes || []);
+  const owner = isOwner(h);
   const nav = (label, key, n) =>
     `<button class="thin" type="button" data-jump="${key}" data-origin="${esc(n)}">${label}</button>`;
   const cards = members
@@ -163,7 +258,7 @@ export async function showOperations(el, view, h) {
         nav('Overview', 'overview', n.node) +
         nav('Machines', 'guests', n.node) +
         (online ? nav('Storage', 'storage', n.node) : '') +
-        (online && isOwner(h)
+        (online && owner
           ? nav('Network', 'network', n.node) +
             nav('Firewall', 'firewall', n.node) +
             nav('Node services', 'system', n.node)
@@ -172,9 +267,12 @@ export async function showOperations(el, view, h) {
         (h.canHostShell?.(n.node)
           ? btn('openHost', 'Host Shell', 'thin', 'data-node="' + esc(n.node) + '"')
           : '') +
-        (online && hasHostAccess(h) && h.config().configuredNodes?.includes(n.node)
-          ? btn('hostSession', 'Host access', 'thin', 'data-node="' + esc(n.node) + '"')
-          : '');
+        (mapped.has(n.node) && hasHostAccess(h)
+          ? btn('hostSession', i('KeyRound', 14) + 'Host access', 'thin',
+              `data-node="${esc(n.node)}"${online ? '' : ' disabled title="Bring this node online to connect"'}`)
+          : owner && !mapped.has(n.node)
+            ? `<button class="thin" type="button" data-setup-node="${esc(n.node)}">${i('KeyRound', 14)}Set up host access</button>`
+            : '');
       const meter = (title, used, total, color) =>
         `<div class="op-line"><small>${title}</small><span>${fmtPct(pct(used, total))}</span></div>${fill(h, used, total, color)}`;
       return `<section class="card op-node" data-node-card="${esc(n.node)}" ${selected ? 'aria-current="true"' : ''}><div class="op-caption">${btn('node', i('Server', 16) + esc(n.node), 'thin', 'data-node="' + esc(n.node) + '"')}${selected ? '<small class="op-selected">Selected</small>' : ''}${h.stateBadge(n.status)}</div>
@@ -184,7 +282,12 @@ export async function showOperations(el, view, h) {
     })
     .join('');
   el.innerHTML = `<div class="op-cards">${cards}</div><section class="card op-panel"><div class="panelhead"><h2>Cluster membership &amp; jobs · All nodes</h2><label class="filter">${i('Search', 15)}<input aria-label="Filter report" placeholder="Filter rows" type="search"></label></div><div data-report><p class="loading">Checking Proxmox…</p></div></section>`;
-  jump(el.querySelector('.op-cards'), h);
+  const cardsElement = el.querySelector('.op-cards');
+  jump(cardsElement, h);
+  cardsElement.onclick = event => {
+    const setup = event.target.closest('[data-setup-node]');
+    if (setup) showNodeSetup(setup.dataset.setupNode, h);
+  };
   const box = el.querySelector('[data-report]');
   const active = () => box.isConnected && account === h.user() && node === currentNode();
   function table(title, rows, cols) {

@@ -213,6 +213,7 @@ test(
         return reply({ user: identity.username, ticket: 'PVEVNC:terminal', port: 5900 });
       if (req.url.endsWith('/vncproxy'))
         return reply({ ticket: 'PVEVNC:console', password: 'vnc-fixture', port: 5901 });
+      if (req.url.endsWith('/status/current')) return reply({ status: 'stopped' });
       if (req.url.endsWith('/status/start')) return reply('UPID:demo');
       return reply([]);
     });

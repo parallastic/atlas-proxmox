@@ -16,6 +16,15 @@ function setup() {
   return { audit, begin, entries };
 }
 
+test('machine power audit records all supported commands without accepting arbitrary strings', () => {
+  const { audit, begin, entries } = setup();
+  const actions = ['start', 'shutdown', 'reboot', 'stop', 'reset', 'suspend', 'resume'];
+  for (const action of actions) audit.finish(begin('power', { node: 'lab', vmid: 205, action }), 200);
+  audit.finish(begin('power', { node: 'lab', vmid: 205, action: 'unknown-command' }), 400);
+  assert.deepEqual(entries.map(e => e.action), [...actions, undefined]);
+  assert.ok(entries.every(e => e.event === 'machine.power' && e.node === 'lab' && e.target === '205'));
+});
+
 test('sign-ins distinguish attempted, challenged, verified and throttled identities', () => {
   const { audit, begin, entries } = setup();
   const body = { username: 'owner@pam', password: 'secret-password', otp: 'secret-otp' };

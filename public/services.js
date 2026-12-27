@@ -382,6 +382,7 @@ export async function showServices(el, helpers, focusId = null, showPorts = fals
             ${button(id, 'files', 'FolderOpen', 'Open files')}
             ${button(id, 'errors', 'TriangleAlert', 'View container errors')}
             ${button(id, 'edit', 'Settings', 'Edit settings')}
+            ${helpers.machinePowerButton?.(row.machine) || ''}
           </div>
         </div>
         <div class="sv-expanded" id="sv-panel-${id}" ${open ? '' : 'hidden'}>${open ? panel(row) : ''}</div>

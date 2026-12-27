@@ -8,6 +8,12 @@ if [[ -t 0 && ! -L scripts && -f scripts/setup-ui.sh && ! -L scripts/setup-ui.sh
   atlas_banner 'Host file access'
 fi
 die() { printf '%s\n' "$*" >&2; exit 1; }
+if [[ $# == 1 && $1 == --native ]]; then
+  [[ -x /usr/bin/python3 ]] || die 'Install Python 3 in the Atlas LXC first.'
+  [[ ! -L scripts && -f scripts/setup-host.py && ! -L scripts/setup-host.py ]] || die 'Use a complete trusted Atlas checkout.'
+  exec /usr/bin/python3 -ISB ./scripts/setup-host.py primary
+fi
+[[ $# == 0 ]] || die 'Usage: bash setup-files.sh [--native]'
 [[ -f .env && ! -L .env ]] || die 'Run bash setup.sh first.'
 [[ ! -L certs && ! -e certs/targets.json && ! -L certs/targets.json ]] || die 'Existing file map or nonstandard certs directory. Keep it and follow README.md for manual setup.'
 if grep -Eq '^[[:space:]]*(FILE_SESSION_NODE|SFTP_TARGETS_FILE)=[^[:space:]]' .env; then

@@ -1,5 +1,6 @@
 import { createLimit } from './src/login-limit.mjs';
 import { createAudit } from './src/audit.mjs';
+import { controlPower } from './src/power.mjs';
 import { createAddresses } from './src/addresses.mjs';
 import { createInfrastructure } from './src/infrastructure.mjs';
 import { createIdle, hasOwnerRights } from './src/idle.mjs';
@@ -44,6 +45,7 @@ const assets = new Map([
     'file-permissions.css',
     'motion.css',
     'explorers.css',
+    'overview-nodes.css',
     'viewport.css',
     'updates.css',
     'machine.css',
@@ -59,7 +61,10 @@ const assets = new Map([
   ['styles.css', 'text/css; charset=utf-8'],
   ['logo.svg', 'image/svg+xml'],
   ...[
+    'page-help.js',
     'app.js',
+    'overview-nodes.js',
+    'cluster.js',
     'provision.js',
     'addresses.js',
     'motion.js',
@@ -697,26 +702,7 @@ export function createAtlas(env = process.env) {
           return await pve(guestPath(query) + '/status/current', session);
         case 'POST /api/power': {
           check(config.powerEnabled, 403, 'Power controls are disabled.');
-          const target = await jsonBody(req);
-          only(target, ['type', 'node', 'vmid', 'action']);
-          authority.requireTarget(session, target.vmid);
-          const resource = guestPath(target);
-          check(
-            !config.protectedIds.includes(Number(target.vmid)),
-            403,
-            'Power controls are disabled for this machine.',
-          );
-          if (target.action === 'reset') {
-            check(isOwner(session), 403, 'Only the host administrator can reset a VM.');
-            check(target.type === 'qemu');
-          } else check(['start', 'shutdown', 'reboot'].includes(target.action));
-          const upid = await pve(resource + '/status/' + target.action, session, {});
-          check(
-            typeof upid === 'string' && upid.startsWith('UPID:'),
-            502,
-            'Action result unknown. Check Proxmox tasks before retrying.',
-          );
-          return { upid };
+          return await controlPower(session, await jsonBody(req), options);
         }
         default:
           throw new Problem(404, 'Unknown API route.');

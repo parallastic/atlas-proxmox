@@ -82,6 +82,25 @@ export function showDockOptions(trigger, tile, dock, pin, id = String(tile.vmid)
     rect.top,
   );
 }
+function machinePowerRows(source, id, helpers) {
+  const controls = helpers.powerOptions?.(id) || [];
+  return controls.map(({ key, symbol, label, reason, danger }) => ({
+    symbol,
+    label: label + '…',
+    tone: danger ? 'power danger' : 'power',
+    reason,
+    power: key,
+    active: () => !reason && available(source) && helpers.canMachine(id, key),
+    run: () => helpers.openMachine(id, key),
+  }));
+}
+export function showPowerOptions(trigger, id, heading, helpers) {
+  dismissContext();
+  const rows = machinePowerRows(trigger, id, helpers);
+  if (!rows.length) return;
+  const rect = trigger.getBoundingClientRect();
+  showMenu({ rows, heading, explain: true }, rect.left, rect.bottom + 4);
+}
 function commands(target, helpers) {
   const rows = [];
   const terminal = target.closest('.ac-tile.ac-native .ac-screen');
@@ -126,14 +145,11 @@ function commands(target, helpers) {
     action('snapshot', 'Take snapshot…', 'Archive');
     action('backup', 'Back up…', 'Database');
     action('restore', 'Snapshots & restore…', 'History');
-    action('start', 'Start…', 'Play', 'power');
-    action('reboot', 'Restart…', 'RotateCw', 'power');
-    action('shutdown', 'Shut down…', 'Power', 'power');
-    action('reset', 'Hard reset…', 'Zap', 'power danger');
+    rows.push(...machinePowerRows(source, id, helpers));
   };
   const node =
     target.closest('[data-action=node][data-node]') ||
-    target.closest('[data-node-card]')?.querySelector('[data-action=node]');
+    target.closest('[data-node-card]')?.querySelector('[data-node-focus], [data-action=node]');
   const volume = target.closest('[data-volume]');
   const boot = target.closest('.hr-boot .hr-row[data-vmid]');
   const reportMachine = target.closest('.hr-row')?.querySelector('[data-detail], [data-hr="inspect"]');
@@ -307,9 +323,11 @@ function commands(target, helpers) {
           };
       for (const [key, title] of Object.entries(links))
         add(title, 'ChevronRight', node, () => helpers.goNode(node.dataset.node, key));
-      if (helpers.isMapped?.(node.dataset.node))
-        add('Host access…', 'KeyRound', node, () => helpers.connectNode(node.dataset.node));
     }
+    if (helpers.isMapped?.(heading) && helpers.connectNode)
+      add('Host access…', 'KeyRound', node, () => helpers.connectNode(heading));
+    else if (helpers.canReport?.() && helpers.setupNode)
+      add('Set up host access…', 'KeyRound', node, () => helpers.setupNode(heading));
     if (helpers.restartNode && helpers.canNode) {
       add(
         'Restart node…',
@@ -392,7 +410,7 @@ function commands(target, helpers) {
   return rows.length ? { rows, heading } : null;
 }
 
-function showMenu({ rows, heading }, x, y) {
+function showMenu({ rows, heading, explain = false }, x, y) {
   const menu = document.createElement('dialog');
   menu.className = 'atlas-context';
   menu.setAttribute('role', 'menu');
@@ -410,7 +428,7 @@ function showMenu({ rows, heading }, x, y) {
     window.removeEventListener('blur', close);
     dismissDialog(menu);
   };
-  const buttons = rows.map(({ symbol, label, active, run, tone, side }) => {
+  const buttons = rows.map(({ symbol, label, active, run, tone, side, reason, power }) => {
     const item = document.createElement('button');
     item.type = 'button';
     item.className = tone;
@@ -418,11 +436,23 @@ function showMenu({ rows, heading }, x, y) {
     item.tabIndex = -1;
     item.innerHTML = icon(symbol, 16);
     item.append(document.createTextNode(label));
+    if (power) item.dataset.power = power;
+    if (reason) {
+      item.setAttribute('aria-disabled', 'true');
+      item.setAttribute('aria-description', reason);
+      item.title = reason;
+      if (explain) {
+        const detail = document.createElement('small');
+        detail.textContent = reason;
+        item.append(detail);
+      }
+    }
     if (side) {
       item.dataset.action = 'pinConsole';
       item.dataset.side = side;
     }
     item.onclick = (ev) => {
+      if (reason) return;
       if (side) ev.stopPropagation();
       close();
       if (active()) run();

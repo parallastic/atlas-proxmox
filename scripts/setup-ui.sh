@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 # Shell-only presentation for the install helpers. No terminal modes to reset.
+ask() {
+  printf '%s%s> %s%s%s ' "$atlas_indent" "$atlas_orange" "$atlas_bold" "$1" "$atlas_reset" >&2
+  IFS= read -r answer || fail 'Input ended before setup was complete.'
+  answer=${answer%$'\r'}
+}
 atlas_tty=no
 atlas_color=no
 atlas_blocks=no
@@ -115,7 +120,7 @@ atlas_info() {
     atlas_text 'Setup writes local settings in .env and can start Docker.'
   else
     atlas_text 'The native installer uses systemd inside the selected LXC.'
-    atlas_text 'A new container uses DHCP and starts when the host boots.'
+    atlas_text 'Choose DHCP or static IPv4. The new container starts at boot.'
   fi
   atlas_text 'Add the proxy route yourself. The original PVE site stays up.'
   atlas_text 'No Proxmox password or API token is needed during setup.'
@@ -151,38 +156,68 @@ atlas_menu() {
 }
 
 # Options map only to the listed keys. Read their defaults as data.
-atlas_keys=(ENABLE_CONSOLE ENABLE_NODE_SHELL ENABLE_POWER ENABLE_SNAPSHOT ENABLE_BACKUP ENABLE_MACHINE_SETTINGS ENABLE_UPLOAD PERSIST_WORKSPACE ENABLE_USER_ADMIN ENABLE_NETWORK_ADMIN ENABLE_FIREWALL_ADMIN ENABLE_SERVICE_ADMIN ENABLE_EXTRA_SHELLS ENABLE_MACHINE_CREATE ENABLE_MEDIA_DELETE)
-atlas_labels=('Consoles' 'Host Shell' 'Power controls' 'Snapshots' 'Backups' 'Machine settings' 'Uploads' 'Remember layout' 'User accounts' 'Network changes' 'Firewall changes' 'Service actions' 'Extra LXC shells' 'Create VMs and LXCs' 'Delete media')
-atlas_hints=('Stream a VM or container' 'Use a node terminal' 'Start, stop or restart machines' 'Take a snapshot before changes' 'Send a backup to PVE storage' 'Edit CPU, RAM and startup' 'Send images to PVE storage' 'Save paths and pins in this browser' 'Add users and set PVE passwords' 'Edit adapters and stage bridges' 'Manage rules and machine policy' 'Start or restart approved services' 'Owner root sessions on mapped LXCs' 'Owners can provision new machines' 'Owners can delete ISOs and LXC templates')
+atlas_keys=(ENABLE_CONSOLE ENABLE_NODE_SHELL ENABLE_POWER ENABLE_SNAPSHOT ENABLE_BACKUP ENABLE_MACHINE_SETTINGS ENABLE_UPLOAD PERSIST_WORKSPACE ENABLE_USER_ADMIN ENABLE_NETWORK_ADMIN ENABLE_FIREWALL_ADMIN ENABLE_SERVICE_ADMIN ENABLE_EXTRA_SHELLS ENABLE_MACHINE_CREATE ENABLE_MEDIA_DELETE ENABLE_NODE_RESTART ENABLE_VM_EXPLORER)
+atlas_labels=('Consoles' 'Host Shell' 'Power controls' 'Snapshots' 'Backups' 'Machine settings' 'Uploads' 'Remember layout' 'User accounts' 'Network changes' 'Firewall changes' 'Service actions' 'Extra LXC shells' 'Create VMs and LXCs' 'Delete media' 'Node reboot' 'Browse VM')
+atlas_hints=('Stream a VM or container' 'Use a node terminal' 'VM and LXC actions within Proxmox permissions' 'Take a snapshot before changes' 'Send a backup to PVE storage' 'Edit CPU, RAM and startup' 'Send images to PVE storage' 'Save paths and pins in this browser' 'Add users and set PVE passwords' 'Edit adapters and stage bridges' 'Owners can add rules and edit policy' 'Start or restart approved services' 'Owner root sessions on mapped LXCs' 'Owners can provision new machines' 'Owners can delete ISOs and LXC templates' 'Owners only. Interrupts all guests on the node' 'Owner file access via QEMU guest agent')
 atlas_flags=()
+declare -A atlas_index=()
 atlas_defaults() {
   local key value
   for key in "${atlas_keys[@]}"; do
     value=$(sed -n "s/^$key=\\([01]\\)$/\\1/p" .env.example)
     [[ $value == 0 || $value == 1 ]] || fail "Check $key in .env.example."
+    atlas_index[$key]=${#atlas_flags[@]}
     atlas_flags+=("$value")
   done
 }
 atlas_features() {
-  local i state idx
+  local i state idx hint mode=${1:-install}
   while true; do
     atlas_title 'Choose features'
     atlas_note 'Select a number to toggle. Proxmox permissions still apply.'
-    atlas_note 'Host SSH, sudo and node restarts stay off during setup.'
+    if [[ $mode == existing ]]; then
+      atlas_note 'Only selected flags change. Q cancels. SSH and sudo stay unchanged.'
+      atlas_note 'Node reboot affects the whole host and its guests. It requires Power.'
+    else
+      atlas_note 'Host SSH, sudo and node restarts stay off during setup.'
+    fi
     printf '\n'
     for i in "${!atlas_keys[@]}"; do
       state="${atlas_muted}OFF${atlas_reset}"
       if [[ ${atlas_flags[i]} == 1 ]]; then state="${atlas_green}ON ${atlas_reset}"; fi
       printf '%s%s[%d]%s  %s  %-17s' "$atlas_indent" "$atlas_orange" "$((i+1))" "$atlas_reset" "$state" "${atlas_labels[i]}"
       if (( atlas_cols < 72 )); then printf '\n%s     ' "$atlas_indent"; fi
-      printf '%s%s%s\n' "$atlas_muted" "${atlas_hints[i]}" "$atlas_reset"
+      hint=${atlas_hints[i]}
+      if [[ $mode == install && ${atlas_keys[i]} == ENABLE_NODE_RESTART ]]; then
+        hint='Locked during install. Review separately after setup.'
+      fi
+      printf '%s%s%s\n' "$atlas_muted" "$hint" "$atlas_reset"
     done
     printf '\n'
-    ask 'Toggle 1-15 or press Enter to review'
+    ask "Toggle 1-${#atlas_keys[@]} or press Enter to review"
     case "$answer" in
       '') return ;;
-      [1-9]|1[0-5])
+      q|Q) atlas_text 'Cancelled. No settings saved.'; exit 0 ;;
+      [1-9]|1[0-7])
         idx=$((answer-1))
+        if (( idx >= ${#atlas_keys[@]} )); then continue; fi
+        if [[ $mode == install && ${atlas_keys[idx]} == ENABLE_NODE_RESTART ]]; then
+          atlas_note 'Node reboot stays off during installation.'
+          continue
+        fi
+        if [[ ${atlas_keys[idx]} == ENABLE_VM_EXPLORER && ${atlas_flags[idx]} == 0 ]]; then
+          atlas_title 'Privileged VM file access'
+          atlas_text 'Owners can read, change and permanently delete guest files.'
+          atlas_text 'Operations run with the QEMU guest agent’s privileges, often root or SYSTEM.'
+          atlas_note 'Enable the agent in Proxmox and run it inside each eligible VM.'
+          atlas_note 'Linux needs /usr/bin/python3. Windows needs powershell.exe.'
+          ask 'Enable Browse VM with these privileges? [y/N]'
+          case ${answer,,} in y|yes) ;; *) continue ;; esac
+        fi
+        if [[ $mode == existing ]]; then
+          atlas_flags[idx]=$((1-atlas_flags[idx]))
+          continue
+        fi
         if (( (idx == 1 || idx == 12) && atlas_flags[0] == 0 )); then
           atlas_text 'Enable Consoles before turning on shells.'
           continue
@@ -193,8 +228,38 @@ atlas_features() {
     esac
   done
 }
+# Native edits run in a child shell. Only changed flags go back on fd 3.
+atlas_existing_features() {
+  local idx key value
+  local -a original=()
+  fail() { atlas_text "$*" >&2; exit 1; }
+  atlas_defaults
+  for idx in "${!atlas_keys[@]}"; do
+    key=${atlas_keys[idx]}
+    value=${!key-${atlas_flags[idx]}}
+    [[ $value == 0 || $value == 1 ]] || fail "Invalid value for $key."
+    atlas_flags[idx]=$value
+    original[idx]=$value
+  done
+  atlas_features existing
+  for idx in "${!atlas_keys[@]}"; do
+    if [[ ${original[idx]} != "${atlas_flags[idx]}" ]]; then
+      printf '%s=%s\n' "${atlas_keys[idx]}" "${atlas_flags[idx]}" >&3
+    fi
+  done
+}
+# Review shortcuts and the full feature list share the same draft values.
+atlas_control() {
+  local label=$1 key=$2 idx=$3 off=$4
+  if [[ ${atlas_flags[idx]} == 1 ]]; then
+    atlas_option "$key" "$label" "${atlas_green}ON${atlas_reset}   Press $key to disable"
+  else
+    atlas_option "$key" "$label" "OFF  $off"
+  fi
+}
 atlas_review() {
   local i selected pick
+  local power=${atlas_index[ENABLE_POWER]} firewall=${atlas_index[ENABLE_FIREWALL_ADMIN]}
   while true; do
     selected=''
     for i in "${!atlas_keys[@]}"; do
@@ -207,7 +272,15 @@ atlas_review() {
     atlas_text "Original UI       ${native:-$pve}"
     atlas_text "Certificate       ${ca:-System trust store}"
     atlas_text "Enabled           ${selected:-None of the optional features}"
-    atlas_note 'Host SSH and sudo stay off. Setup leaves Proxmox unchanged.'
+    atlas_note 'Host SSH, sudo and node restart stay off.'
+    atlas_title 'Optional controls'
+    atlas_control 'VM and LXC power' P "$power" 'Start, stop and restart unavailable'
+    atlas_control 'Firewall editing' F "$firewall" 'Owners can view rules only'
+    atlas_note 'Press P or F to toggle. Review your choices before saving.'
+    atlas_note 'Power follows Proxmox permissions. Only owners can edit rules.'
+    if [[ ${atlas_flags[firewall]} == 1 ]]; then
+      atlas_note 'Applying firewall changes can block access. Keep a recovery console.'
+    fi
     printf '\n'
     if [[ $prepare == no ]]; then
       if [[ $runtime == native ]]; then
@@ -230,6 +303,8 @@ atlas_review() {
       2) if [[ $runtime != native ]]; then prepare=yes; return; fi ;;
       3) edit=yes; return ;;
       4) atlas_features ;;
+      p|P) atlas_flags[power]=$((1-atlas_flags[power])) ;;
+      f|F) atlas_flags[firewall]=$((1-atlas_flags[firewall])) ;;
       q|Q) atlas_text 'Cancelled. No settings saved.'; exit 0 ;;
       *) atlas_text 'Choose a listed option.' ;;
     esac
@@ -246,7 +321,7 @@ atlas_next() {
   atlas_note 'Keep the original Proxmox route. Restrict HTTP to the proxy.'
   if [[ $runtime == native ]]; then
     atlas_note 'Check the service in this LXC with systemctl status atlas.'
-    atlas_note 'Reserve the LXC address in DHCP so the proxy target stays valid.'
+    atlas_note 'Keep the CT address stable with static IPv4 or a DHCP reservation.'
   else
     atlas_note 'Host files are optional. Run bash setup-files.sh to add them.'
   fi

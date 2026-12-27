@@ -93,3 +93,66 @@
   .hr-updates .hr-commands { padding-block: 9px; }
   .hr-updates .hr-info .hr-why { max-height: 7rem; margin-bottom: 8px; }
 }
+
+/* Host access is an intentional setup state, separate from package results. */
+.hr-updates .hr-access {
+  flex: 1 0 auto;
+  display: grid;
+  place-items: center;
+  padding: clamp(16px, 3cqw, 48px);
+  border-top: 1px solid var(--rule);
+}
+.hr-updates .hr-connect-panel {
+  max-width: 34rem;
+  width: 100%;
+  display: grid;
+  gap: 14px;
+  padding: clamp(16px, 3cqw, 28px);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--soft);
+  overflow-wrap: anywhere;
+}
+.hr-updates .hr-connect-panel h3 {
+  color: var(--fg);
+  font-size: 1.12rem;
+  letter-spacing: -.02em;
+  margin: 0;
+  font-weight: 600;
+}
+.hr-updates .hr-connect-panel :is(p, small) {
+  margin: 0;
+  color: var(--dim);
+  line-height: 1.55;
+  font-size: .86rem;
+}
+.hr-updates .hr-connect-panel small { font-size: .78rem; }
+.hr-updates .hr-access-state { border-block: 1px solid var(--line); padding-block: 4px; }
+.hr-updates .hr-access-line {
+  display: grid;
+  grid-template-columns: 16px 1fr auto;
+  align-items: center;
+  column-gap: 10px;
+  padding-block: 9px;
+  color: var(--dim);
+  font-size: .84rem;
+}
+.hr-updates .hr-access-line span { color: var(--fg); }
+.hr-updates .hr-access-line strong { font-weight: 500; }
+.hr-updates .hr-update-main > .hr-commands { margin-top: auto; }
+.hr-updates .hr-update-main > .hr-info:has(> .hr-note:only-child) {
+  margin-block: auto;
+  padding-block: 1rem;
+}
+@container updateDetails (max-width: 450px) {
+  .hr-updates .hr-access-line { grid-template-columns: 16px minmax(0, 1fr); row-gap: 3px; }
+  .hr-updates .hr-access-line strong { grid-column: 2; }
+  .hr-updates .hr-access { padding: 10px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hr-updates .hr-connect-panel { animation: access-in .22s ease-out; }
+  @keyframes access-in {
+    from { opacity: 0; transform: translateY(4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}

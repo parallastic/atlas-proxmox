@@ -945,6 +945,20 @@ body:has(dialog[open]) {
   padding: 15px 0;
   flex-wrap: wrap;
 }
+.setting.proxmox-web {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 9px;
+  align-items: center;
+}
+.proxmox-web :is(label, small) { grid-column: 1 / -1; }
+.proxmox-web input { min-width: 0; width: 100%; }
+.proxmox-web small { line-height: 1.5; color: var(--dim); }
+.proxmox-web [role=status]:empty { display: none; }
+.proxmox-web [aria-invalid=true] ~ [role=status] { color: var(--red); }
+@media (max-width: 480px) {
+  .proxmox-web input { grid-column: 1 / -1; }
+}
 .setting + .setting {
   border-top: 1px solid var(--rule);
 }
@@ -1348,10 +1362,7 @@ dd {
   .select svg {
     right: 6px;
   }
-  td:nth-child(3),
-  th:nth-child(3),
-  td:nth-child(7),
-  th:nth-child(7) {
+  :where(table:not(.fleet-table)) :is(td, th):is(:nth-child(3), :nth-child(7)) {
     display: none;
   }
   .sync {
@@ -1514,10 +1525,7 @@ dd {
   .filter input {
     width: 70px;
   }
-  td:nth-child(2),
-  th:nth-child(2),
-  td:nth-child(6),
-  th:nth-child(6) {
+  :where(table:not(.fleet-table)) :is(td, th):is(:nth-child(2), :nth-child(6)) {
     display: none;
   }
   td,
@@ -1857,10 +1865,21 @@ nav button.selected {
 .fleet-lock {
   color: var(--muted);
 }
-.fleet-table tr[data-action] td:nth-child(4) {
+.fleet-node span {
+  display: block;
+  max-width: clamp(6rem, 11cqw, 13rem);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--fg);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+/* State, CPU, RAM, disk, uptime and actions are the same trailing columns
+   whether or not the inventory includes Node after ID. */
+.fleet-table tr[data-action] td:nth-last-child(5) {
   width: 16%;
 }
-.fleet-table tr[data-action] td:is(:nth-child(5), :nth-child(6)) {
+.fleet-table tr[data-action] td:is(:nth-last-child(4), :nth-last-child(3)) {
   width: 18%;
 }
 .fleet-load {
@@ -1939,6 +1958,18 @@ nav button.selected {
     height: 45px;
   }
 }
+@container fleet (min-width: 826px) and (max-width: 940px) {
+  .fleet-cluster .fleet-load :is(.meter, .fleet-trend) {
+    display: none;
+  }
+  .fleet-cluster .fleet-load {
+    display: block;
+    text-align: left;
+  }
+  .fleet-cluster tr[data-action] td:is(:nth-last-child(5), :nth-last-child(4), :nth-last-child(3)) {
+    width: auto;
+  }
+}
 @container fleet (max-width: 825px) {
   .fleet-table .fleet-load :is(.meter, .fleet-trend) {
     display: none;
@@ -1947,7 +1978,7 @@ nav button.selected {
     display: block;
     text-align: left;
   }
-  .fleet-table tr[data-action] td:is(:nth-child(4), :nth-child(5), :nth-child(6)) {
+  .fleet-table tr[data-action] td:is(:nth-last-child(5), :nth-last-child(4), :nth-last-child(3)) {
     width: auto;
   }
   .fleet-table .name {
@@ -2011,11 +2042,11 @@ nav button.selected {
     grid-column: 1;
     grid-row: 2;
   }
-  .fleet-table tr[data-action] td:nth-child(3) {
+  .fleet-table tr[data-action] td:nth-last-child(6) {
     grid-column: 2;
     grid-row: 2;
   }
-  .fleet-table tr[data-action] td:nth-child(7) {
+  .fleet-table tr[data-action] td:nth-last-child(2) {
     grid-column: 3;
     grid-row: 2;
     text-align: right;
@@ -2024,7 +2055,30 @@ nav button.selected {
     grid-column: 3;
     grid-row: 1;
   }
-  .fleet-table tr[data-action] td:is(:nth-child(4), :nth-child(5), :nth-child(6)) {
+  /* The cluster card pairs ID and IP with the node, then stacks state and
+     uptime in the right column. Resource readings stay on their own row. */
+  .fleet-cluster tr[data-action] td:is(:nth-child(2), .fleet-node) {
+    grid-row: 2 / 4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .fleet-cluster tr[data-action] td.fleet-node {
+    grid-column: 2;
+  }
+  .fleet-cluster .fleet-node span,
+  .fleet-cluster .fleet-ip :is(button, span) {
+    max-width: 100%;
+  }
+  .fleet-cluster tr[data-action] td:nth-last-child(6) {
+    grid-column: 3;
+    text-align: right;
+  }
+  .fleet-cluster tr[data-action] td:nth-last-child(2) {
+    grid-row: 3;
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+  .fleet-table tr[data-action] td:is(:nth-last-child(5), :nth-last-child(4), :nth-last-child(3)) {
     display: flex;
     gap: 4px;
     flex-wrap: wrap;
@@ -2032,16 +2086,16 @@ nav button.selected {
     color: var(--dim);
     font-size: 0.73rem;
   }
-  .fleet-table tr[data-action] td:nth-child(4)::before {
+  .fleet-table tr[data-action] td:nth-last-child(5)::before {
     content: 'CPU';
   }
-  .fleet-table tr[data-action] td:nth-child(5)::before {
+  .fleet-table tr[data-action] td:nth-last-child(4)::before {
     content: 'RAM';
   }
-  .fleet-table tr[data-action] td:nth-child(6)::before {
+  .fleet-table tr[data-action] td:nth-last-child(3)::before {
     content: 'Disk';
   }
-  .fleet-table tr[data-action] td:nth-child(6) {
+  .fleet-table tr[data-action] td:nth-last-child(3) {
     justify-content: flex-end;
   }
   .fleet-load {
@@ -2674,5 +2728,86 @@ header .node-picker select {
   }
   .machine-io {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Keep every guest power command in a predictable place across state changes. */
+.machine-power {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px;
+  margin: 14px 0;
+}
+.machine-power > strong { font-weight: 550; color: var(--fg); }
+.machine-power > a { grid-area: 1 / 2; }
+.machine-power [data-controls] { grid-column: 1 / -1; display: grid; }
+.machine-power [data-controls] small { display: flex; gap: 6px; align-items: center; }
+.machine-power .power {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+}
+.machine-power .power button {
+  grid-column: span 3;
+  padding-inline: 4px;
+  gap: 5px;
+  min-height: 33px;
+  height: auto;
+}
+.machine-power .power button:nth-child(-n+3) { grid-column: span 4; }
+.machine-power .power button:disabled {
+  cursor: not-allowed;
+  opacity: 1;
+  color: var(--muted);
+  background: color-mix(in srgb,var(--soft) 45%,var(--card));
+}
+.machine-power .power [data-power=start]:enabled { color: var(--green); }
+.machine-power .power-force:enabled { color: var(--red); }
+.machine-power .power-force:enabled:hover { border-color: var(--red); }
+@media (max-width: 460px) {
+  .machine-power .power button:nth-child(n+4) { grid-column: span 6; }
+}
+@media (max-width: 340px) {
+  .machine-power .power button:nth-child(-n+3) { grid-column: span 6; }
+  .machine-power .power button:first-child { grid-column: span 12; }
+}
+
+.page-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.page-help {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  flex: none;
+  color: var(--dim);
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+}
+.page-help:is(:hover, :focus-visible, [aria-describedby]) {
+  color: var(--orange);
+  background: var(--tint);
+}
+#atlas-page-help {
+  position: fixed;
+  z-index: 3000;
+  width: min(320px, calc(100vw - 24px));
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+  font-size: .84rem;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--fg);
+  padding: 12px 14px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #atlas-page-help { animation: atlas-help-in 140ms ease-out; }
+  @keyframes atlas-help-in {
+    from { opacity: 0; transform: translateY(-3px); }
   }
 }

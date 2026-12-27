@@ -49,8 +49,8 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ATLAS_OWNERS` | Unset | Subset of those names eligible for owner features. Reserve for fully trusted administrators. |
 | `ATLAS_ACCESS_POLICY` | Unset | Absolute file path for switches. Compose sets `/var/lib/atlas/uploads/host-access.json`. For a manual install use a private, writable state directory. |
 | `ENABLE_CONSOLE` | 1 | Machine consoles require `VM.Console`. The workspace holds 12 panes. Each relay separately permits up to 12 open or reserved connections per username. |
-| `ENABLE_POWER` | 0 | Start, graceful shutdown and restart for containers and VMs. Allows `root@pam` to hard reset a running VM. |
-| `ENABLE_NODE_RESTART` | 0 | Restart a Proxmox node. Requires `ENABLE_POWER=1`, `root@pam` and typed confirmation. |
+| `ENABLE_POWER` | 0 | Start, shut down gracefully or restart VMs and containers. Atlas owners can also force stop, suspend and resume either guest type, and hard reset a running VM. Container suspend and resume are experimental. |
+| `ENABLE_NODE_RESTART` | 0 | Restart a Proxmox node. Requires `ENABLE_POWER=1`, an Atlas owner with Proxmox permission and typed confirmation. |
 | `ENABLE_MACHINE_CREATE` | 0 | Let owners create VMs from ISO images and unprivileged containers from templates. Starting immediately requires `ENABLE_POWER=1`. |
 | `ENABLE_MACHINE_SETTINGS` | 0 | Allow `root@pam` to review and edit supported machine settings. Includes descriptions independently of the notes switch. |
 | `ENABLE_SNAPSHOT` | 0 | Create snapshots where supported. Delete snapshots in Proxmox. |
@@ -60,7 +60,7 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_NOTES` | 0 | Enable description editing in **Snapshots & notes**, up to 8,000 characters. |
 | `ENABLE_USER_ADMIN` | 0 | Enable owner user creation and PVE password management. PVE users can also change their own password. |
 | `ENABLE_NETWORK_ADMIN` | 0 | Stage bridges and edit NICs. Editing NICs also requires machine settings. |
-| `ENABLE_FIREWALL_ADMIN` | 0 | Manage rules and machine policy. |
+| `ENABLE_FIREWALL_ADMIN` | 0 | Allow Atlas owners to manage firewall rules at the datacenter, node and machine levels, and edit machine policy. New rules start disabled. When editing is off, **Add rule** shows setup instructions. |
 | `ENABLE_SERVICE_ADMIN` | 0 | Offer reviewed actions on selected node services. |
 | `ENABLE_EXTRA_SHELLS` | 0 | Allow extra owner sessions through a mapped host connection. Protected containers require a separate container login. |
 | `ENABLE_PROFILE` | 0 | Edit first name, last name, email and comment for permitted users. Account creation and PVE passwords use a separate switch. |
@@ -69,7 +69,7 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_FILE_DISCS` | 0 | Create and mount a read-only data ISO on an eligible VM. Also requires `ENABLE_UPLOAD=1`. |
 | `UPLOAD_MAX_BYTES` | 4294967296 | Per-file storage and SFTP upload cap, 4 GiB by default. |
 | `ENABLE_AGENT_FILES` | 0 | Open an existing file by absolute path inside a VM using the running QEMU guest agent. Maximum 40 KiB, with an additional encoded request size limit. |
-| `ENABLE_VM_EXPLORER` | 0 | Allow **Browse VM** for `root@pam` on eligible VMs using fixed programs through QEMU agent execution. |
+| `ENABLE_VM_EXPLORER` | 0 | Allow **Browse VM** for Atlas owners on eligible VMs using fixed programs through QEMU agent execution. |
 | `SFTP_TARGETS_FILE` | Unset | Path to the private JSON map of verified SSH destinations and permitted containers. |
 | `FILE_SESSION_NODE` | Unset | Reuse a verified, eligible PAM login for one pinned API node and its mapped LXCs. Requires the matching host entry in `SFTP_TARGETS_FILE`. |
 | `PROTECTED_IDS` | Empty | Comma-separated IDs excluded from power controls, snapshot creation, rollback, backup, disk growth, direct SFTP, VM agent files and disc operations. A mapped container can still be read through **Via host**. |
@@ -169,9 +169,19 @@ Atlas switches only control Atlas. Unix users can call their authorized helper d
 
 ## Additional nodes in the same cluster
 
-One Proxmox API endpoint provides the cluster inventory. For optional host access, first set up the primary node with `bash setup-files.sh`. Run `bash setup-node.sh` once per additional node from the same Compose directory. The helper uses Python 3, flock and Docker Compose. Follow its instructions to check the node name, public SSH fingerprint and allowed LXC IDs from a trusted shell. Each host must already permit the intended account to use password SSH from Atlas on port 22. Install any required helper rules separately on each node. Leave this integration off for hosts where that is inappropriate.
+One Proxmox API endpoint supplies the entire cluster inventory. **Updates** package checks, host services and file access need a separate, verified SSH connection to each host you want to inspect. These helpers use existing password SSH access from Atlas on port 22. They never change SSH policy, add users, configure sudo or ask for credentials. Leave a host disconnected if its policy prohibits this access.
 
-Sign in as `root@pam` or an eligible named PAM user, choose **Cluster → Host access** for that node and enter its own host password for this session. The primary password is never forwarded to another node. After a migration, review the private target map and file permissions for both nodes. This setup covers one cluster per Atlas instance.
+| Installation | First host | Additional host |
+| --- | --- | --- |
+| Wizard-managed LXC, as root inside Atlas from a [trusted checkout](install.md#native-service-paths) with Python 3 | `bash setup-files.sh --native` | `bash setup-node.sh --native` |
+| Docker Compose, from the existing project directory | `bash setup-files.sh` | `bash setup-node.sh` with Python 3 and flock |
+
+1. In the trusted Proxmox host console run the read-only command the helper prints. Check the node name and public SSH fingerprint, remove the Atlas LXC and other unwanted IDs, then paste the summary into the helper. Omit all IDs for host-only checks. Container checks also need the correct mapping and permitted host access for that container.
+2. On native installs, enter the host's LAN address or DNS name. The first host defaults to the API address. A manual connection works for package checks. Automatic sign-in is optional for a matching API host only. Additional hosts always connect manually. Compose uses automatic sign-in for its first host.
+3. Review the access list carefully. A connected account may have shell access and permission to change or delete files. **Save open work before confirming.** Restarting Atlas disconnects consoles and signs users out.
+4. Sign back in as `root@pam` or an eligible named PAM user. Choose **Cluster → Host access** for the node and connect with that account's own password for this session. Open **Updates** and retry the check. Atlas never sends the primary password to another node.
+
+Native setup backs up `/etc/atlas.env` and any existing map in a private directory under `/opt/atlas`. It writes the public fingerprints and permitted IDs to `/opt/atlas/certs/targets.json`, readable by the service. It excludes configured Atlas service IDs from new mappings and preserves existing protection settings. A failed service health check triggers rollback. A healthy service still needs a successful host connection to verify SSH access. After migrating a guest, review the [target map](#file-access-target-map) and any helper permissions on both hosts.
 
 ## Optional VM agent access
 
