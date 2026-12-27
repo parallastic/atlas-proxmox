@@ -28,7 +28,7 @@ async function listen(server, t) {
 }
 
 function localImports(body, url) {
-  const imports = body.matchAll(/(?:import|from)\s*['"](\.{1,2}\/[^'"\n]+\.js)['"]/g);
+  const imports = body.matchAll(/(?:import\s*\(?|from)\s*['"](\.{1,2}\/[^'"\n]+\.js)['"]/g);
   return Array.from(imports, ([, path]) => new URL(path, url));
 }
 
@@ -38,7 +38,13 @@ test('the sign-in page serves its styles and complete local module graph before 
   const page = await fetch(root);
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-type'), /^text\/html\b/);
+  assert.match(page.headers.get('cache-control'), /no-store/);
   const html = await page.text();
+  const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
+  const prefix = '/assets/' + version + '/';
+  assert.ok(html.includes(`data-atlas-version="${version}"`));
+  assert.ok(html.includes(`src="${prefix}app.js"`));
+  assert.equal(await (await fetch(root + '/index.html?atlasRefresh=test')).text(), html);
   const assets = html.matchAll(/<(?:link|script)\b[^>]*?\b(?:href|src)=['"]([^'"]+)['"]/g);
   const pending = Array.from(assets, ([, path]) => new URL(path, root));
   const visited = new Set();
@@ -46,10 +52,13 @@ test('the sign-in page serves its styles and complete local module graph before 
   while (pending.length) {
     const url = pending.pop();
     assert.equal(url.origin, root, 'UI resources must be local');
+    assert.ok(url.pathname.startsWith(prefix), 'unversioned asset: ' + url.pathname);
     if (visited.has(url.pathname)) continue;
     visited.add(url.pathname);
     const response = await fetch(url);
     assert.equal(response.status, 200, url.pathname);
+    assert.equal(response.redirected, false, url.pathname);
+    assert.match(response.headers.get('cache-control'), /no-store/);
     const extension = url.pathname.split('.').at(-1);
     assert.equal(response.headers.get('content-type')?.split(';')[0], types[extension], url.pathname);
     const body = await response.text();
@@ -58,14 +67,23 @@ test('the sign-in page serves its styles and complete local module graph before 
   }
   // Guard against dropping an entry point as well as missing server allowlist entries.
   const required = [
-    'page-help.js',
+    'page-help.js', 'archive.js', 'tar.js',
     'app.js', 'nav.js', 'react.js', 'react-ui.js',
     'explorers.js', 'explorer-picker.js', 'explorers.css',
     'overview-nodes.js', 'overview-nodes.css', 'cluster.js',
     'viewport.js', 'viewport.css', 'updates-ui.js', 'updates.css',
   ];
   for (const file of required)
-    assert.ok(visited.has('/' + file), 'not reachable from index.html: ' + file);
+    assert.ok(visited.has(prefix + file), 'not reachable from index.html: ' + file);
+  const stale = await fetch(root + '/assets/0.0.1/app.js', { redirect: 'manual' });
+  assert.equal(stale.status, 307);
+  assert.equal(stale.headers.get('location'), prefix + 'app.js');
+  assert.match(stale.headers.get('cache-control'), /no-store/);
+  for (const path of ['index.html', 'server.mjs', 'package.json', 'terminal/mono.woff2', 'api/config', '%2e%2e%2fserver.mjs'])
+    assert.equal((await fetch(root + prefix + path)).status, 404, path);
+  const legacy = await fetch(root + '/app.js');
+  assert.equal(legacy.status, 200);
+  assert.equal(await legacy.text(), await (await fetch(root + prefix + 'app.js')).text());
 });
 
 test('constrained Proxmox gateway', async (t) => {

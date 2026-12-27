@@ -6,6 +6,12 @@ Click the version beside the Atlas logo or open **Preferences → Update status*
 
 **Save open files and finish transfers first.** Restarting Atlas signs everyone out and disconnects all consoles. Your VMs and containers continue running.
 
+### Stuck on “Atlas was updated” after installing 4.9.3
+
+Atlas 4.9.3 shipped with a browser version label from 4.9.2. Refreshing alone cannot repair that release. Use the [checkout instructions](#manual-checkout-updates) or [standalone LXC updater](#standalone-lxc-updates) from a terminal to install 4.9.4 or later. You can update without signing into the dashboard.
+
+After installing, reload the stuck tab once and sign in if prompted. From 4.9.4 onward, completing sign-in loads a fresh page. Atlas uses the installed package version for both the server and the browser files. A normal page refresh restores your session without submitting your password again.
+
 ## Manual checkout updates
 
 Use a trusted checkout on `main`. Get the full 40-character commit ID from a trusted independent source. Replace `FULL_COMMIT_ID` in each command below. The updater stops if the fetched commit differs. It doesn't check signatures or authenticate ZIPs.

@@ -30,6 +30,8 @@ import { pathToFileURL } from 'node:url';
 
 const audit = createAudit();
 const atlasVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+if (!/^\d+\.\d+\.\d+$/.test(atlasVersion)) throw Error('Invalid Atlas package version.');
+const assetRoot = '/assets/' + atlasVersion + '/';
 const assets = new Map([
   ['index.html', 'text/html; charset=utf-8'],
   ...[
@@ -769,10 +771,24 @@ export function createAtlas(env = process.env) {
         const bytes = await readFile(new URL('./node_modules/@novnc' + path, import.meta.url));
         return send(200, bytes, 'text/javascript; charset=utf-8');
       }
-      const name = path === '/' ? 'index.html' : path.slice(1);
+      // Prefix the whole module graph, including relative imports loaded later.
+      // Preserve the old top-level URLs for browsers holding a pre-upgrade index.
+      const asset = /^\/assets\/\d+\.\d+\.\d+\/([\w.-]+)$/.exec(path);
+      const name = asset ? asset[1] : path === '/' ? 'index.html' : path.slice(1);
       const type = assets.get(name) || (/^[\w.-]+\.woff2$/.test(name) && 'font/woff2');
-      check(path.startsWith('/') && type, 404, 'Not found.');
+      check(path.startsWith('/') && type && !(asset && name === 'index.html'), 404, 'Not found.');
+      if (asset && !path.startsWith(assetRoot)) {
+        // An old page can still request a module during a server restart.
+        res.writeHead(307, { ...headers, Location: assetRoot + name });
+        return res.end();
+      }
       const bytes = await readFile(new URL('./public/' + name, import.meta.url));
+      if (name === 'index.html') {
+        const html = bytes.toString('utf8')
+          .replace('<html ', `<html data-atlas-version="${atlasVersion}" `)
+          .replace(/\b(href|src)="\.\//g, `$1="${assetRoot}`);
+        return send(200, html, type);
+      }
       send(200, bytes, type);
     } catch (err) {
       audit.finish(req, err instanceof Problem ? err.status : err.code === 'ENOENT' ? 404 : 500);

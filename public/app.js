@@ -83,7 +83,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const atlasVersion = '4.9.2';
+const atlasVersion = document.documentElement.dataset.atlasVersion;
 const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${canReport()
   ? btn('atlasRelease', 'v' + atlasVersion, 'atlas-version', 'aria-label="Atlas ' + atlasVersion + ' · Check for updates" title="Atlas updates"')
   : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
@@ -941,30 +941,39 @@ function login(error = '', two = false) {
     }
   };
 }
-// Only reload at sign-in, before any editor, console or transfer is open.
-// A cache serving the wrong bundle must never cause an endless reload loop.
-function loadCurrentVersion(version) {
-  const key = 'atlas.versionReload';
-  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) return true;
-  try {
-    if (version === atlasVersion) {
-      sessionStorage.removeItem(key);
-      return true;
-    }
-    if (sessionStorage.getItem(key) !== version) {
-      sessionStorage.setItem(key, version);
-      location.reload();
-      return false;
-    }
-  } catch {
-    if (version === atlasVersion) return true;
-  }
-  root.innerHTML = '<main class="loading">Atlas was updated. <a href="./">Reload Atlas</a></main>';
-  return false;
-}
-
+// Only change documents after authentication, before opening any workspace.
+// The URL bounds automatic retries even if session storage is unavailable.
 function start(username, fresh = false) {
-  if (!loadCurrentVersion(config.atlasVersion)) return;
+  const expected = config.atlasVersion;
+  if (typeof expected === 'string' && /^\d+\.\d+\.\d+$/.test(expected)) {
+    const url = new URL(location.href);
+    const marker = url.searchParams.get('atlasRefresh');
+    const loginKey = 'atlas.loginRefresh';
+    if (fresh || atlasVersion !== expected) {
+      const next = expected + '-' + Date.now();
+      url.searchParams.set('atlasRefresh', next);
+      if (!fresh && marker?.startsWith(expected + '-')) {
+        root.innerHTML = '<main class="loading">The browser received a different Atlas version. ' +
+          '<a>Retry with fresh files</a></main>';
+        root.querySelector('a').href = url.href;
+        return;
+      }
+      // Carry the fresh-login idle preference through this navigation only.
+      if (fresh) {
+        try { sessionStorage.setItem(loginKey, next); } catch {}
+      }
+      location.replace(url.href);
+      return;
+    }
+    if (marker !== null) {
+      url.searchParams.delete('atlasRefresh');
+      history.replaceState(history.state, '', url.href);
+      try {
+        fresh = sessionStorage.getItem(loginKey) === marker;
+        sessionStorage.removeItem(loginKey);
+      } catch {}
+    }
+  }
   user = username;
   webOverride = webOrigin(read(webKey(), ''));
   activity.start(username, fresh);
