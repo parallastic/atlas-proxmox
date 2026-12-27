@@ -8,6 +8,8 @@ import { createOperations } from './src/operations.mjs';
 import { createRecovery } from './src/recovery.mjs';
 import { readAtlasRelease } from './src/release.mjs';
 import { createHealth } from './src/health.mjs';
+import { createMediaLibrary } from './src/media.mjs';
+import { createProvision } from './src/provision.mjs';
 import { createMachineSettings, readStartup } from './src/machine.mjs';
 import { createStorage } from './src/storage.mjs';
 // Atlas never has its own Proxmox account. Every request uses the signed-in user's ticket.
@@ -40,6 +42,7 @@ const assets = new Map([
     'file-permissions.css',
     'motion.css',
     'machine.css',
+    'provision.css',
     'context.css',
     'storage.css',
     'dialogs.css',
@@ -52,6 +55,7 @@ const assets = new Map([
   ['logo.svg', 'image/svg+xml'],
   ...[
     'app.js',
+    'provision.js',
     'dock.js',
     'console-tree.js',
     'access.js',
@@ -314,6 +318,8 @@ export function createAtlas(env = process.env) {
   const infrastructure = createInfrastructure(options);
   const vmFiles = createVmFiles(options);
   const machineSettings = createMachineSettings(options);
+  const provision = createProvision(options);
+  const media = createMediaLibrary(options);
   const storage = createStorage({ ...options, files });
   const recovery = createRecovery(options);
   const diskGrowth = createDiskGrowth(options);
@@ -366,6 +372,8 @@ export function createAtlas(env = process.env) {
     profileEnabled: env.ENABLE_PROFILE === '1',
     notesEnabled: env.ENABLE_NOTES === '1',
     agentFilesEnabled: env.ENABLE_AGENT_FILES === '1',
+    mediaDeleteEnabled: env.ENABLE_MEDIA_DELETE === '1',
+    machineCreateEnabled: env.ENABLE_MACHINE_CREATE === '1',
     machineSettingsEnabled: env.ENABLE_MACHINE_SETTINGS === '1',
     vmExplorerEnabled: env.ENABLE_VM_EXPLORER === '1',
     sftpEnabled: files.enabled,
@@ -423,6 +431,8 @@ export function createAtlas(env = process.env) {
         independentShellEnabled: config.independentShellEnabled && isOwner(viewer),
         hostAccess: canUseHost(viewer),
         atlasOwner: isOwner(viewer),
+        mediaDeleteEnabled: config.mediaDeleteEnabled && isOwner(viewer),
+        machineCreateEnabled: config.machineCreateEnabled && isOwner(viewer),
         sudoEnabled: viewer.sudoEnabled === true,
         hostPolicyEnabled: isRoot(viewer) && authority.enabled,
         configuredNodes: canUseHost(viewer) ? config.configuredNodes : [],
@@ -564,6 +574,10 @@ export function createAtlas(env = process.env) {
       if (route === 'POST /api/operations') return await operations(session, await jsonBody(req));
       if (route === 'POST /api/host-session') return await files.hostSession(session, await jsonBody(req));
       if (path.startsWith('/api/upload/')) return await transfers.handle(req, session, path, query);
+      if (method === 'POST' && path.startsWith('/api/library/'))
+        return await media(session, path, await jsonBody(req));
+      if (method === 'POST' && path.startsWith('/api/provision/'))
+        return await provision(session, path, await jsonBody(req, 8192));
       if (method === 'POST' && path.startsWith('/api/machine/'))
         return await machineSettings(session, path, await jsonBody(req, 65536));
       if (method === 'POST' && path === '/api/updates')

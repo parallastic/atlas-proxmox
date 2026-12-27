@@ -41,7 +41,7 @@ op = args[0]
 if op == "check":
     def visible(key):
         return [cid for cid in policy[key] if owner or cid not in policy["serviceIds"]]
-    print(json.dumps(dict(ok=True,owner=owner,shells=owner,write=visible("write"),readOnly=visible("readOnly"),pythonReadOnly=visible("pythonReadOnly"))))
+    print(json.dumps(dict(ok=True,owner=owner,shells=owner,logins=owner,write=visible("write"),readOnly=visible("readOnly"),pythonReadOnly=visible("pythonReadOnly"))))
     sys.exit(0)
 if op == "lvs":
     run(limited(5)+["/usr/sbin/lvs","--reportformat","json","--units","b","--nosuffix","-o",
@@ -72,6 +72,8 @@ if op in ("files","files-ro"):
     run(pct + sftp + (["-R"] if op == "files-ro" else []))
 if op == "read":
     run(limited(15)+pct+["/usr/bin/python3","-I","-S","-c",${JSON.stringify(readerProgram)}])
+if op == "login" and owner:
+    run(attach+["/usr/bin/script","-qec","/bin/login","/dev/null"])
 if op == "services":
     run(low(5)+attach+["/usr/bin/systemctl","list-units","--state=running","--type=service","--no-pager","-o","json"])
 if op == "errors":
@@ -133,6 +135,7 @@ def render(opts,local):
         allowed = admin if cid in service_ids else commands
         allowed.extend([op,str(cid)] for op in ops)
     admin.extend(["shell",str(cid)] for cid in write)
+    admin.extend(["login",str(cid)] for cid in all_ids)
     data = dict(users=uids,owners=owners,write=write,readOnly=ro,pythonReadOnly=reader,
                 commands=commands,adminCommands=admin,serviceIds=service_ids)
     code = source.replace("__HOST_POLICY__",json.dumps(data))

@@ -7,7 +7,8 @@ import { showOperations, showMetric, showCapacity, connectHost } from './operati
 import { showHostAccess } from './host-access.js';
 import { showFilePermissions } from './file-permissions.js';
 import { createPanels } from './panels.js';
-import { editMachine, machineBusy, machineDirty, canLeaveMachine } from './machine.js';
+import { editMachine, machineBusy as editorBusy, machineDirty as editorDirty, canLeaveMachine as canLeaveEditor } from './machine.js';
+import { openProvision, provisionDirty, provisionBusy, canLeaveProvision } from './provision.js';
 import { createDock, pinKeyFor } from './dock.js';
 import { renderConsoleTree } from './console-tree.js';
 import { installContext, dismissContext, showDockOptions } from './context.js';
@@ -26,6 +27,9 @@ const $ = (s) => document.querySelector(s),
   overlay = $('#overlay'),
   confirmBox = $('#confirm');
 
+const machineBusy = (dialog) => editorBusy(dialog) || provisionBusy(dialog);
+const machineDirty = (dialog) => editorDirty(dialog) || provisionDirty(dialog);
+const canLeaveMachine = async (dialog) => (await canLeaveEditor(dialog)) && canLeaveProvision(dialog);
 const esc = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
@@ -73,7 +77,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const atlasVersion = '4.7.2';
+const atlasVersion = '4.8.0';
 const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${canReport()
   ? btn('atlasRelease', 'v' + atlasVersion, 'atlas-version', 'aria-label="Atlas ' + atlasVersion + ' · Check for updates" title="Atlas updates"')
   : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
@@ -167,7 +171,10 @@ const scoped = () => resources.filter((r) => r.node === currentNode);
 const guests = () => scoped().filter((r) => ['qemu', 'lxc'].includes(r.type));
 const guestsById = (id) => resources.find((g) => g.vmid === Number(id));
 const stores = () => scoped().filter((r) => r.type === 'storage');
-const taskList = () => tasks.filter((t) => !t.node || t.node === currentNode);
+const taskList = () => {
+  const single = nodes().length < 2;
+  return tasks.filter((t) => t.node === currentNode || (!t.node && single));
+};
 const reports = ['health', 'startup', 'errors', 'updates'];
 const opsPages = ['cluster', 'network', 'firewall', 'system'];
 let hiddenPages = new Set(),
@@ -194,6 +201,7 @@ function setCapacity(rows) {
 }
 const activity = trackActivity({ request, login, read, save });
 const helpers = {
+  provisionComplete,
   canHostShell: (name) =>
     config.consoleEnabled &&
     config.nodeShellEnabled !== false &&
@@ -203,7 +211,7 @@ const helpers = {
     go('consoles', { node: name, tile: desk.primaryId(id) ?? id });
     desk.add({ vmid: id });
   },
-  connectNode: (name) => connectHost(name, helpers),
+  connectNode: (name, ready) => connectHost(name, helpers, ready),
   isNodeConnected: async (node) => !!(await request('/api/host-session', { node })).connected,
   infrastructureFocus: () => trail[position]?.infrastructureFocus,
   setInfrastructureFocus: (focus) => {
@@ -222,6 +230,7 @@ const helpers = {
   setIdleMinutes: activity.set,
   startupDrafts: new Map(),
   setCapacity,
+  browseStorage: (node, storage) => uploads.browse(node, storage),
   nodes,
   uptime,
   fmtPct,
@@ -236,10 +245,10 @@ const helpers = {
     desk.refresh();
     shell();
   },
-  hostConnected: () => {
+  hostConnected: (node) => {
     hostRevision++;
-    clearStorage();
-    clearUpdates();
+    clearStorage(node);
+    clearUpdates(node);
   },
   taskName,
   age,
@@ -313,6 +322,7 @@ const desk = createWorkspace(helpers),
   uploads = createUploads(helpers),
   mainTools = createTools({
     ...helpers,
+    fileNode: () => (nodes().length > 1 ? currentNode : ''),
     fileNavChanged: () => {
       if (tools === mainTools) fileNavChanged();
     },
@@ -540,7 +550,7 @@ function restore(index) {
   old.y = window.scrollY;
   position = index;
   const changed = entry.node !== currentNode && nodes().some((n) => n.node === entry.node);
-  if (changed) currentNode = entry.node;
+  if (changed) changeNode(entry.node);
   page = entry.page;
   filters = { ...entry.filters };
   $('.layout')?.classList.remove('open');
@@ -606,13 +616,26 @@ window.addEventListener('popstate', async (event) => {
   dismissDialogs();
   restore(event.state.position);
 });
+function resetChart() {
+  historyData = [];
+  chartNode = historyError = '';
+  chartTime = nextLive = 0;
+}
+function changeNode(name) {
+  // Reject late inventory, task and chart replies, even on a page with no polling.
+  seq++;
+  busy = false;
+  currentNode = name;
+  resetChart();
+  if (config.persistWorkspace !== false) save('node.' + user, name);
+}
 function go(next, { node = currentNode, tile = null, expanded = false, scope } = {}) {
   dismissContext();
   remember(next, { node, tile, expanded });
   if (trail[position] && ['network', 'firewall'].includes(next)) trail[position].infrastructureFocus = scope;
   const switched = currentNode !== node;
   page = next;
-  currentNode = node;
+  if (switched) changeNode(node);
   filters = trail[position]?.filters || defaults();
   shell();
   render();
@@ -683,7 +706,7 @@ async function request(path, body, expected = user) {
   if (account !== user) throw Error('Your session changed.');
   if (res.status === 401 && user) login(data?.error || 'Your session expired. Sign in again.');
   if (!res.ok || !data)
-    throw Error(data?.error || 'Couldn’t load this page. Refresh and try again.');
+    throw Object.assign(Error(data?.error || 'Couldn’t load this page. Refresh and try again.'), { status: res.status });
   if (path === '/api/login' || path === '/api/logout') accounts?.postMessage('changed');
   return data;
 }
@@ -716,7 +739,7 @@ function login(error = '', two = false) {
   page = 'overview';
   filters = defaults();
   refreshed = taskTime = chartTime = 0;
-  chartNode = '';
+  chartNode = historyError = taskError = '';
   serviceFocus = null;
   overlay.close();
   confirmBox.close();
@@ -868,13 +891,15 @@ function shell() {
     <div class="profile"><div class="avatar">${esc(user[0].toUpperCase())}</div><div><strong>${esc(user.split('@')[0])}</strong><small>${esc(user.split('@').slice(1).join('@'))}</small></div>${ib('logout', 'LogOut', 'Sign out')}</div></div>`;
   $('header').innerHTML =
     `${ib('nav', 'PanelLeft', collapsed ? 'Expand sidebar' : 'Collapse sidebar', 'desktop', `aria-expanded="${!collapsed}" aria-controls="atlasSidebar"`)}${ib('nav', 'Menu', 'Open menu', 'mobile', `aria-expanded="${layout.classList.contains('open')}" aria-controls="atlasSidebar"`)}${arrows()}<div class="divider"></div>
-    <span class="crumb">Datacenter</span>${i('ChevronRight', 14)}<span class="crumb end">${esc(currentNode || 'Cluster')}</span>
+    <span class="crumb">Datacenter</span>${i('ChevronRight', 14)}${(['files', 'consoles'].includes(page) && nodePicker()) || `<span class="crumb end">${esc(currentNode || 'Cluster')}</span>`}
     ${btn('search', i('Search', 16) + '<span>Search by name or ID…</span><kbd>Ctrl K</kbd>', 'searchbar', 'aria-label="Search containers & VMs"')}
     ${ib('refresh', 'RefreshCw', 'Refresh data', busy ? 'spinning' : '')}${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}`;
   releases.paint();
   consoleChanged();
   syncArrows();
   $('aside nav').scrollTop = navScroll;
+  if (oldFocus?.id === 'overviewNode' && !oldFocus.isConnected)
+    $('header #overviewNode')?.focus({ preventScroll: true });
   if (previous) {
     const matching = Array.from(document.querySelectorAll('aside button, header button')).find(
       (b) =>
@@ -1046,19 +1071,22 @@ async function refresh(manual = false) {
   try {
     const data = await request('/api/resources');
     if (token !== seq) return;
+    const preferred = currentNode || (config.persistWorkspace !== false && read('node.' + user, ''));
     const n =
-      data.find((r) => r.type === 'node' && r.node === currentNode) ||
+      data.find((r) => r.type === 'node' && r.node === preferred && (currentNode || r.status === 'online')) ||
       data.find((r) => r.type === 'node' && r.status === 'online') ||
       data.find((r) => r.type === 'node');
     const withTasks = ['overview', 'tasks'].includes(page),
       withChart = page === 'overview';
     const [a, b] = await Promise.allSettled([
       withTasks ? request('/api/tasks') : null,
-      withChart && n ? series(n, period) : [],
+      withChart && n?.status === 'online' ? series(n, period) : [],
     ]);
     if (token !== seq) return;
     resources = data;
-    currentNode = n?.node || data.find((g) => g.node)?.node || '';
+    const selected = n?.node || data.find((g) => g.node)?.node || '';
+    if (selected !== currentNode) resetChart();
+    currentNode = selected;
     if (trail[position]) trail[position].node = currentNode;
     if (withTasks) {
       tasks = (a.value || []).sort((a, b) => b.starttime - a.starttime);
@@ -1067,7 +1095,7 @@ async function refresh(manual = false) {
     }
     if (withChart) {
       historyData = b.value || [];
-      historyError = b.reason?.message || '';
+      historyError = b.reason?.message || (n?.status === 'offline' ? 'Node is offline.' : '');
       chartTime = Date.now();
       chartNode = currentNode;
     }
@@ -1092,6 +1120,55 @@ async function refresh(manual = false) {
   }
 }
 
+function canCreate(name) {
+  return !!config.machineCreateEnabled && nodes().some((n) => n.node === name && n.status === 'online');
+}
+function createMachine(node, type) {
+  if (!canCreate(node)) return toast('Select an online node to create a machine.');
+  if (overlay.open) return;
+  return openProvision(helpers, { node, type });
+}
+async function provisionComplete(node, vmid, action) {
+  if (!user) return;
+  if (action === 'refresh') return refresh();
+  if (action === 'tasks') return go('tasks', { node });
+  const account = user;
+  go('guests', { node });
+  const stillHere = () => user === account && page === 'guests' && currentNode === node && !overlay.open;
+  // Cluster inventory can trail the successful task by a few seconds.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (!stillHere()) return;
+    const machine = guestsById(vmid);
+    if (machine?.node === node && canMachine(vmid, action)) return openMachine(vmid, action);
+    if (attempt === 3) break;
+    if (attempt || busy) await new Promise((resolve) => setTimeout(resolve, 1250));
+    if (!stillHere()) return;
+    if (!busy) await refresh();
+  }
+  if (!stillHere()) return;
+  if (guestsById(vmid)?.node === node) {
+    toast('Console unavailable. Check the machine status.');
+    return openMachine(vmid, 'details');
+  }
+  toast('Created on ' + node + '. Refresh in a moment to see machine ' + vmid + '.');
+}
+function nodePicker() {
+  const choices = [...new Map(nodes().map((n) => [n.node, n])).values()];
+  if (choices.length < 2) return '';
+  choices.sort((a, b) => a.node.localeCompare(b.node, undefined, { numeric: true }));
+  return `<div class="select node-picker">${i('Server', 15)}
+    <select id="overviewNode" aria-label="Select node">${choices.map(({ node, status }) =>
+      `<option value="${esc(node)}" ${node === currentNode ? 'selected' : ''}>${esc(node)}${status === 'online' ? '' : ' (' + esc(status || 'unknown') + ')'}</option>`,
+    ).join('')}</select>${i('ChevronDown', 14)}</div>`;
+}
+function createActions() {
+  if (!config.machineCreateEnabled) return '';
+  const attrs = canCreate(currentNode) ? '' : 'disabled title="Choose an online node"';
+  return `<div class="create-actions">
+    ${btn('createMachine', i('Monitor', 16) + 'Create VM', 'primary', `data-type="qemu" ${attrs}`)}
+    ${btn('createMachine', i('Box', 16) + 'Create LXC', 'thin', `data-type="lxc" ${attrs}`)}
+  </div>`;
+}
 function render(keepReport = false) {
   if (!user) return;
   $('#main').hidden = page === 'consoles' || page === 'files';
@@ -1143,11 +1220,17 @@ function render(keepReport = false) {
     search = ['filter', 'taskSearch'].includes(f?.id) ? '#' + f.id : null,
     pos = f?.selectionStart;
   const n = nodes().find((r) => r.node === currentNode);
-  $('#main').innerHTML = `<div class="title"><div><h1>${pages[page][1]}</h1>
-    <div class="sub">${n ? `${stateBadge(n.status)}<span>·</span>Uptime ${uptime(n.uptime)}` : esc(currentNode)}</div></div>
-    <div class="sync"><time>${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}</time>
-    ${btn('settings', i('SlidersHorizontal', 15) + (periodicPage() && interval ? (interval === 1 ? 'Live · 1s' : interval + 's') : 'Manual'), 'thin', 'aria-label="Refresh preferences"')}</div></div>
-    ${page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && pageAllowed(page) ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
+  const inventory = page === 'overview' || page === 'guests';
+  const globalView = page === 'users' || page === 'cluster';
+  const offline = n?.status === 'offline' && ['storage', 'services', 'system', 'network', 'firewall', 'health', 'startup', 'updates'].includes(page);
+  $('#main').innerHTML = `<div class="title${inventory ? ' inventory-title' : ''}"><div>
+    <div class="page-heading"><h1>${pages[page][1]}</h1>${nodePicker()}</div>
+    <div class="sub">${globalView ? (page === 'users' ? 'Cluster-wide accounts and permissions' : 'All nodes in this cluster') : n ? `${stateBadge(n.status)}${n.status === 'online' ? `<span>·</span>Uptime ${uptime(n.uptime)}` : ''}` : esc(currentNode)}</div></div>
+    <div class="page-tools"><div class="sync"><time>${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}</time>
+    ${btn('settings', i('SlidersHorizontal', 15) + (periodicPage() && interval ? (interval === 1 ? 'Live · 1s' : interval + 's') : 'Manual'), 'thin', 'aria-label="Refresh preferences"')}</div>${inventory ? createActions() : ''}</div></div>
+    ${offline ? `<div class="card empty">${i('Server', 22)}<span>${esc(currentNode)} is offline. Select an online node or refresh to check again.</span>${btn('refresh', 'Refresh', 'thin')}</div>` : page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && pageAllowed(page) ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
+  if (f?.id === 'overviewNode') $('#overviewNode')?.focus({ preventScroll: true });
+  if (offline) return;
   if (reports.includes(page) && pageAllowed(page)) {
     if (logScope?.node !== currentNode) logScope = null;
     showReport($('#report-' + page), page, helpers, logScope, (g) => {
@@ -1375,7 +1458,9 @@ function storagePage() {
     ['Backend', s.plugintype],
     ['Scope', s.shared ? 'Shared' : 'Local'],
     ['Content', s.content?.split(',').join(', ')],
-  ])}${canReport() ? btn('capacity', i('HardDrive', 14) + 'Capacity', 'thin', 'data-volume-id="' + esc(s.storage) + '"') : ''}</section>`,
+  ])}<div class="volume-actions">
+  ${btn('storageFiles', i('FolderOpen', 14) + 'Files', 'thin', 'data-volume-id="' + esc(s.storage) + '"')}
+  ${canReport() ? btn('capacity', i('HardDrive', 14) + 'Capacity', 'thin', 'data-volume-id="' + esc(s.storage) + '"') : ''}</div></section>`,
       )
       .join('') || empty('No visible storage')
   }</div>`;
@@ -1639,6 +1724,7 @@ function settings() {
     <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
     <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
     ${user === 'root@pam' && config.hostPolicyEnabled ? `<div class="setting">Host access${btn('hostAccess', 'Manage accounts', 'thin')}</div>` : access}
+    ${config.atlasOwner ? `<div class="setting">Create VMs and LXCs<span title="ENABLE_MACHINE_CREATE">${config.machineCreateEnabled ? 'Enabled' : 'Disabled on server'}</span></div>` : ''}
     <div class="setting">Power controls<span>${config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
     ${canReport() && config.filePermissionsEnabled ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
@@ -2052,6 +2138,13 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const { id, value } = e.target;
+  if (id === 'overviewNode') {
+    if (value !== currentNode && nodes().some((n) => n.node === value)) {
+      go(page, { node: value });
+      $('#overviewNode')?.focus({ preventScroll: true });
+    }
+    return;
+  }
   if (e.target.hasAttribute('data-visibility')) {
     const key = e.target.dataset.visibility;
     if (!pageAllowed(key)) return;
@@ -2174,6 +2267,8 @@ document.addEventListener('click', async (e) => {
     case 'infraMachine':
     case 'recover':
       return openMachine(id, d.kind);
+    case 'storageFiles':
+      return uploads.browse(currentNode, d.volumeId);
     case 'capacity':
       return showCapacity(
         stores().find((s) => s.storage === d.volumeId),
@@ -2229,6 +2324,9 @@ document.addEventListener('click', async (e) => {
       break;
     case 'inspect':
       await tools.inspect(detailGuest);
+      break;
+    case 'createMachine':
+      await createMachine(currentNode, d.type);
       break;
     case 'node':
       go(page, { node: d.node });
@@ -2343,6 +2441,8 @@ async function init() {
 installDialogs();
 installContext({
   toast,
+  canCreate,
+  createMachine,
   pinConsole: dock.pin,
   currentDock: dock.current,
   canDuplicateShell: (id) => desk.canDuplicateShell(id),
@@ -2365,7 +2465,7 @@ installContext({
   canHostShell: helpers.canHostShell,
   hostShell: helpers.hostShell,
   goNode: (name, view) => go(view, { node: name }),
-  connectNode: (name) => connectHost(name, helpers),
+  connectNode: (name, ready) => connectHost(name, helpers, ready),
   isMapped: (name) => config.configuredNodes?.includes(name),
   hidePage: (key) => {
     hiddenPages.add(key);

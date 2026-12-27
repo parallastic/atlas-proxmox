@@ -180,7 +180,10 @@ function createTools(helpers) {
     suffix,
   });
   const kind = (g) => (g.type === 'node' ? 'Host' : g.type === 'qemu' ? 'VM' : 'LXC');
+  // Filtering new connections must not change an existing editor or transfer.
+  const fileScope = (g) => !helpers.fileNode?.() || g.node === helpers.fileNode();
   function fileOptions() {
+    const showNode = (helpers.nodes?.().length || 0) > 1;
     const groups = [
       ['node', 'Proxmox hosts'],
       ['lxc', 'Containers'],
@@ -189,11 +192,11 @@ function createTools(helpers) {
     return groups
       .map(([type, label]) => {
         const opts = running()
-          .filter((g) => g.type === type)
+          .filter((g) => g.type === type && (fileScope(g) || (g.vmid === current?.vmid && g.node === current.node)))
           .sort((a, b) => a.vmid - b.vmid)
           .map(
             (g) =>
-              `<option value="${esc(g.vmid)}">${esc(g.name || g.type)} · ${kind(g)}${g.type === 'node' ? '' : ' ' + esc(g.vmid)}</option>`,
+              `<option value="${esc(g.vmid)}">${esc(g.name || g.type)} · ${kind(g)}${g.type === 'node' ? '' : ' ' + esc(g.vmid) + (showNode ? ' · ' + esc(g.node) : '')}</option>`,
           )
           .join('');
         return opts ? `<optgroup label="${label}">${opts}</optgroup>` : '';
@@ -233,6 +236,7 @@ function createTools(helpers) {
     }
     if (gen !== version || !root || current || !ids) return;
     const options = [...running(), ...guests().filter((g) => !g.template && g.status !== 'running')]
+      .filter(fileScope)
       .map((g) => {
         if (g.type === 'node') return { g, score: -1, label: loginLabel(g) };
         if (g.status !== 'running') return { g, score: 4, label: 'Stopped' };
@@ -574,10 +578,11 @@ function createTools(helpers) {
   }
 
   function options() {
-    const opts = fileOptions();
+    const scope = helpers.fileNode?.();
+    const opts = `<option value="">${scope ? 'Machines on ' + esc(scope) : 'All machines'}</option>` + fileOptions();
     const select = $('[data-part=fileGuest]');
     if (select._html !== opts) {
-      select.innerHTML = '<option value="">All machines</option>' + opts;
+      select.innerHTML = opts;
       select._html = opts;
       select.value = current?.vmid || '';
     }
@@ -603,6 +608,7 @@ function createTools(helpers) {
     $('[data-part=methods]').replaceChildren();
     $('[data-part=fileQueue]').replaceChildren();
     $('[data-part=fileBody]')._landing = null;
+    options();
     $('[data-part=fileGuest]').value = '';
     await landing();
   }
@@ -612,7 +618,7 @@ function createTools(helpers) {
     if (clipboard.data && !lock && !$('.ex-transfer')) showTransfer();
     options();
     if (!current) landing();
-    if (current && !running().some((g) => g.vmid === current.vmid))
+    if (current && !running().some((g) => g.vmid === current.vmid && g.node === current.node && g.type === current.type))
       $('[data-part=fileError]').textContent =
         'This machine is no longer running or visible. Save a local copy of any edits.';
   }
@@ -699,6 +705,7 @@ function createTools(helpers) {
         resetReopen();
         queue = [];
         current = g;
+        options();
         view = directoryState();
         pendingISO = lastISO = media = null;
         cwd = doc = listing = backend = connectedAs = dragging = null;

@@ -151,9 +151,9 @@ atlas_menu() {
 }
 
 # Options map only to the listed keys. Read their defaults as data.
-atlas_keys=(ENABLE_CONSOLE ENABLE_NODE_SHELL ENABLE_POWER ENABLE_SNAPSHOT ENABLE_BACKUP ENABLE_MACHINE_SETTINGS ENABLE_UPLOAD PERSIST_WORKSPACE ENABLE_USER_ADMIN ENABLE_NETWORK_ADMIN ENABLE_FIREWALL_ADMIN ENABLE_SERVICE_ADMIN ENABLE_EXTRA_SHELLS)
-atlas_labels=('Consoles' 'Host Shell' 'Power controls' 'Snapshots' 'Backups' 'Machine settings' 'Uploads' 'Remember layout' 'User accounts' 'Network changes' 'Firewall changes' 'Service actions' 'Extra LXC shells')
-atlas_hints=('Stream a VM or container' 'Use a node terminal' 'Start, stop or restart machines' 'Take a snapshot before changes' 'Send a backup to PVE storage' 'Edit CPU, RAM and startup' 'Send images to PVE storage' 'Save paths and pins in this browser' 'Add users and set PVE passwords' 'Edit adapters and stage bridges' 'Manage rules and machine policy' 'Start or restart approved services' 'Owner root sessions on mapped LXCs')
+atlas_keys=(ENABLE_CONSOLE ENABLE_NODE_SHELL ENABLE_POWER ENABLE_SNAPSHOT ENABLE_BACKUP ENABLE_MACHINE_SETTINGS ENABLE_UPLOAD PERSIST_WORKSPACE ENABLE_USER_ADMIN ENABLE_NETWORK_ADMIN ENABLE_FIREWALL_ADMIN ENABLE_SERVICE_ADMIN ENABLE_EXTRA_SHELLS ENABLE_MACHINE_CREATE ENABLE_MEDIA_DELETE)
+atlas_labels=('Consoles' 'Host Shell' 'Power controls' 'Snapshots' 'Backups' 'Machine settings' 'Uploads' 'Remember layout' 'User accounts' 'Network changes' 'Firewall changes' 'Service actions' 'Extra LXC shells' 'Create VMs and LXCs' 'Delete media')
+atlas_hints=('Stream a VM or container' 'Use a node terminal' 'Start, stop or restart machines' 'Take a snapshot before changes' 'Send a backup to PVE storage' 'Edit CPU, RAM and startup' 'Send images to PVE storage' 'Save paths and pins in this browser' 'Add users and set PVE passwords' 'Edit adapters and stage bridges' 'Manage rules and machine policy' 'Start or restart approved services' 'Owner root sessions on mapped LXCs' 'Owners can provision new machines' 'Owners can delete ISOs and LXC templates')
 atlas_flags=()
 atlas_defaults() {
   local key value
@@ -178,10 +178,10 @@ atlas_features() {
       printf '%s%s%s\n' "$atlas_muted" "${atlas_hints[i]}" "$atlas_reset"
     done
     printf '\n'
-    ask 'Toggle 1-13 or press Enter to review'
+    ask 'Toggle 1-15 or press Enter to review'
     case "$answer" in
       '') return ;;
-      [1-9]|1[0-3])
+      [1-9]|1[0-5])
         idx=$((answer-1))
         if (( (idx == 1 || idx == 12) && atlas_flags[0] == 0 )); then
           atlas_text 'Enable Consoles before turning on shells.'

@@ -2163,3 +2163,84 @@ header .crumb.end {
 @media (max-width: 445px) {
   .ar-actions button { width: 100%; }
 }
+
+/* Node and creation actions shrink independently when a console is docked. */
+.inventory-title,
+.page-heading,
+.page-tools,
+.create-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.page-tools {
+  margin-left: auto;
+  justify-content: flex-end;
+  gap: 16px;
+}
+.node-picker select {
+  max-width: min(210px, 55vw);
+  text-overflow: ellipsis;
+  padding-left: 33px;
+  font-weight: 550;
+}
+.node-picker svg:first-child {
+  left: 10px;
+  color: var(--dim);
+}
+.create-actions {
+  gap: 8px;
+}
+.create-actions button {
+  min-height: 35px;
+  padding: 7px 12px;
+}
+@media (max-width: 730px) {
+  .inventory-title .page-tools {
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .inventory-title .page-tools:has(.create-actions) {
+    width: 100%;
+    flex-direction: row-reverse;
+  }
+  .inventory-title .sync time {
+    display: none;
+  }
+  .create-actions button {
+    font-size: 0.83rem;
+    padding-inline: 9px;
+  }
+  .inventory-title .page-heading {
+    gap: 8px;
+  }
+}
+.title:has(.node-picker) {
+  flex-wrap: wrap;
+}
+header .node-picker {
+  min-width: 0;
+}
+header .node-picker select {
+  width: auto;
+  min-width: 0;
+  max-width: min(175px, 26vw);
+  font-size: 0.87rem;
+}
+.ac-picker .ac-scope:not([hidden]) {
+  display: flex;
+  margin: 0 0 10px;
+}
+.ac-picker .ac-scope select {
+  width: 100%;
+}
+@media (max-width: 550px) {
+  header .node-picker svg:first-child {
+    display: none;
+  }
+  header .node-picker select {
+    padding: 6px 20px 6px 7px;
+  }
+}

@@ -106,6 +106,13 @@ export function createTerminal({
     }
   }
 
+  // One native attachment per LXC, even across Atlas tabs and accounts.
+  // The browser explicitly requests host PTYs for all extra shells.
+  const attached = (path) => {
+    for (const entry of streams.values()) if (entry.nativeGuest === path) return true;
+    return false;
+  };
+
   async function open(session, target) {
     check(isActive(session), 401, 'Sign in to open a console.');
     check(config.consoleEnabled, 403, 'Consoles are disabled.');
@@ -148,6 +155,7 @@ export function createTerminal({
         entry.expires = Date.now() + 30000;
         return { id };
       }
+      check(node || !attached(guest), 409, 'Console already in use. Use Add terminal for an independent login.');
       // Empty form only. Proxmox chooses the login prompt for the signed-in
       // account. No node shell accepts a command or login from the browser.
       const { user, ticket, port } = (await pve(guest + '/termproxy', session, {})) || {};
@@ -207,6 +215,14 @@ export function createTerminal({
     } else if (!enabled(false)) {
       streams.delete(id);
       return reject(socket);
+    }
+    if (!entry.node && !details.independent) {
+      // Two tabs can reserve before either has finished opening a socket.
+      if (attached(details.guest)) {
+        streams.delete(id);
+        return reject(socket);
+      }
+      entry.nativeGuest = details.guest;
     }
     gateway.handleUpgrade(req, socket, head, (browser) => {
       const { user, ticket, guest, port } = details;

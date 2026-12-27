@@ -18,14 +18,20 @@
 }
 .sv-note {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 0 21px 16px;
   color: var(--dim);
   font-size: 0.82rem;
 }
-.sv-note svg {
-  margin-top: 2px;
+.sv-note span {
+  flex: 1 1 210px;
+  overflow-wrap: anywhere;
+}
+.sv-note [data-sv='connect'] {
+  color: var(--orange);
+  border-color: var(--ix-accent, var(--line));
 }
 .sv-line {
   display: grid;

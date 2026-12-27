@@ -1,3 +1,5 @@
+import { ask } from './dialogs.js';
+
 // Keep transfer and filter state separate from the app's periodic page renders.
 const kinds = {
   iso: ['ISO image', 'CircleDot', '.iso'],
@@ -59,12 +61,17 @@ export async function uploadDisc(request, { node, storage, vmid, blob, progress 
 }
 const fileName = (row) => row.volid?.split('/').at(-1) || '—';
 const kind = (k) => (Object.hasOwn(kinds, k) ? kinds[k][0] : k || 'Other');
-const allowed = (store) => (store?.content || '').split(',').filter((k) => Object.hasOwn(kinds, k) && kinds[k][2]);
+const fileKind = (row) =>
+  row.content === 'iso' && /\.img$/i.test(row.volid) ? 'Disk image (.img)' : kind(row.content);
+const allowed = (store) =>
+  (store?.content || '').split(',').filter((k) => Object.hasOwn(kinds, k) && kinds[k][2]);
 const matchType = (name, store) =>
   allowed(store).find((k) => kinds[k][2].split(',').some((ext) => name.toLowerCase().endsWith(ext)));
 const available = (s) => ['active', 'available'].includes(s?.status);
 const date = (t, full = false) =>
-  t ? new Date(t * 1000).toLocaleString([], full ? {} : { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
+  t
+    ? new Date(t * 1000).toLocaleString([], full ? {} : { month: 'short', day: 'numeric', year: 'numeric' })
+    : '—';
 
 export function createUploads({
   i,
@@ -96,10 +103,12 @@ export function createUploads({
     transfer = null,
     note = '',
     noteError = false,
-    selected;
+    removal = null;
 
   const find = (selector) => section?.querySelector(selector);
-  const activeStore = () => stores().find((s) => s.storage === storage);
+  const localStores = () => stores().filter((s) => !s.node || s.node === currentNode());
+  const activeStore = () => node === currentNode() && localStores().find((s) => s.storage === storage);
+  const here = (item) => item.node === node && item.node === currentNode() && item.storage === storage;
   const cap = () => config().uploadMaxBytes;
   const enabled = () => config().uploadEnabled;
   const action = (name, label, cls = 'thin', attrs = '') =>
@@ -132,11 +141,12 @@ export function createUploads({
     }
     // Reattach the same controls, including any selected File, across polling and navigation.
     element.replaceChildren(section);
-    const all = stores();
+    const all = localStores();
     const next = JSON.stringify([
       currentNode(),
       all.map((s) => [s.storage, s.content, s.status]),
       enabled(),
+      config().mediaDeleteEnabled,
       cap(),
     ]);
     if (signature !== next) {
@@ -145,7 +155,8 @@ export function createUploads({
       node = currentNode();
       if (!same) {
         storage =
-          (all.find((s) => available(s) && allowed(s).length) || all.find(available) || all[0])?.storage || '';
+          (all.find((s) => available(s) && allowed(s).length) || all.find(available) || all[0])?.storage ||
+          '';
         resetView();
       }
       section.innerHTML = `<div class="panelhead">
@@ -180,7 +191,7 @@ export function createUploads({
     note = '';
   }
   async function load() {
-    if (!section) return;
+    if (!section || node !== currentNode()) return;
     const store = activeStore(),
       version = ++epoch;
     loadError = '';
@@ -201,7 +212,7 @@ export function createUploads({
       const result = await request('/api/manage/content', { node, storage });
       if (version !== epoch) return;
       if (!Array.isArray(result)) throw Error('Unable to read this storage.');
-      files = result;
+      files = result.filter((r) => (!r.node || r.node === node) && r.volid?.startsWith(storage + ':'));
       const options = Array.from(new Set(files.map((f) => f.content).filter(Boolean))).sort();
       if (!options.includes(type)) type = '';
       find('[data-field=type]').innerHTML =
@@ -222,6 +233,35 @@ export function createUploads({
       }
     }
   }
+  function removable(row) {
+    return (
+      config().mediaDeleteEnabled &&
+      ['iso', 'vztmpl'].includes(row?.content) &&
+      row.vmid == null &&
+      !Number(row.protected) &&
+      row.vmid == null && typeof row.volid === 'string' && row.volid.length <= 255 && !row.volid.includes('..') &&
+      row.volid.startsWith(storage + ':' + row.content + '/') &&
+      (row.content === 'iso' ? /:iso\/[a-z0-9_][\w.+~-]*\.(?:iso|img)$/i : /:vztmpl\/[a-z0-9_][\w.+~-]*\.tar(?:\.(?:gz|xz|zst|bz2))?$/i).test(row.volid) &&
+      row.size != null &&
+      Number.isSafeInteger(Number(row.size)) &&
+      Number(row.size) >= 0 &&
+      Number.isSafeInteger(Number(row.ctime)) &&
+      Number(row.ctime) > 0
+    );
+  }
+  function deleteButton(row) {
+    if (!removable(row)) return '';
+    const pending = removal && here(removal) && removal.volid === row.volid;
+    return action(
+      'remove',
+      i(pending ? 'RefreshCw' : 'Trash2', 15) + '<span>' + (pending ? 'Deleting…' : 'Delete') + '</span>',
+      'thin up-remove',
+      'aria-label="Delete ' +
+        esc(fileName(row)) +
+        '" title="Delete file" ' +
+        (removal || transfer || loading ? 'disabled' : ''),
+    );
+  }
   function paintRows() {
     if (!section) return;
     const needle = query.toLowerCase().trim();
@@ -237,10 +277,10 @@ export function createUploads({
         const icon = Object.hasOwn(kinds, f.content) ? kinds[f.content][1] : 'Layers';
         return `<tr data-row="${j}"><td><button type="button" title="${esc(f.volid)}">
         <span class="type ${f.content === 'vztmpl' || f.content === 'rootdir' ? 'lxc' : ''}">${i(icon, 16)}</span>
-        <span class="up-file">${esc(fileName(f))}<small>${esc(kind(f.content))}${f.vmid ? ' · ' + esc(f.vmid) : ''}</small></span>
+        <span class="up-file">${esc(fileName(f))}<small>${esc(fileKind(f))}${f.vmid ? ' · ' + esc(f.vmid) : ''}</small></span>
         ${f.protected ? '<span aria-label="Protected" title="Protected">' + i('ShieldCheck', 15) + '</span>' : ''}</button></td>
-        <td>${esc(kind(f.content))}</td><td>${esc(f.vmid || '—')}</td><td>${bytes(f.size)}</td>
-        <td>${esc(date(f.ctime))}</td><td>${i('ChevronRight', 15)}</td></tr>`;
+        <td>${esc(fileKind(f))}</td><td>${esc(f.vmid || '—')}</td><td>${bytes(f.size)}</td>
+        <td>${esc(date(f.ctime))}</td><td><div class="up-row-actions">${deleteButton(f)}${i('ChevronRight', 15)}</div></td></tr>`;
       })
       .join('');
     find('.up-table').innerHTML = !rows
@@ -249,14 +289,16 @@ export function createUploads({
             (loading ? 'Loading files…' : files.length ? 'No matching files' : 'This storage has no files'),
         )
       : `
-      <div class="scroll"><table><thead><tr><th>Name</th><th>Type</th><th>VM or LXC ID</th><th>Size</th><th>Created</th><th aria-label="Details"></th></tr></thead>
+      <div class="scroll"><table><thead><tr><th>Name</th><th>Type</th><th>VM or LXC ID</th><th>Size</th><th>Created</th><th aria-label="Actions"></th></tr></thead>
       <tbody>${rows}</tbody></table></div>
       ${visible.length > shown ? action('more', 'Show more files', 'textbtn up-more') : ''}`;
   }
   function details(row) {
     const facts = [
+      ['Node', node],
+      ['Storage', storage],
       ['Volume ID', row.volid],
-      ['Content', kind(row.content)],
+      ['Content', fileKind(row)],
       ['Format', row.format],
       ['VM or LXC ID', row.vmid],
       ['Size', bytes(row.size)],
@@ -269,8 +311,10 @@ export function createUploads({
         .filter(([, v]) => v != null)
         .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
         .join('')}</dl>
-      <button type="button" class="thin up-copy">${i('Copy', 16)}Copy volume ID</button>`,
+      <div class="up-row-actions"><button type="button" class="thin up-copy">${i('Copy', 16)}Copy volume ID</button>${deleteButton(row)}</div>`,
     );
+    const remove = overlay.querySelector('.up-remove');
+    if (remove) remove.onclick = () => deleteFile(row, remove);
     const copy = overlay.querySelector('.up-copy');
     copy.onclick = async () => {
       try {
@@ -280,6 +324,78 @@ export function createUploads({
         copy.textContent = 'Select the ID above to copy';
       }
     };
+  }
+  async function deleteFile(row, inDialog) {
+    if (!removable(row) || removal || loading || transfer) return;
+    const file = {
+      node,
+      storage,
+      volid: row.volid,
+      size: Number(row.size),
+      ctime: Number(row.ctime),
+      confirm: row.volid,
+    };
+    const current = () =>
+      here(file) &&
+      section?.isConnected &&
+      files.includes(row) &&
+      available(activeStore()) &&
+      removable(row) &&
+      (!inDialog || (overlay.open && inDialog.isConnected));
+    if (!current()) return toast('This listing changed. Refresh storage and select the file again.');
+    const yes = await ask(
+      'Permanently delete “' +
+        fileName(row) +
+        '” (' +
+        bytes(file.size) +
+        ') from ' +
+        node +
+        ' / ' +
+        storage +
+        '?\n\n' +
+        'If this storage is shared, the file will disappear from every node using it. This cannot be undone.',
+      { title: 'Delete ' + kind(row.content) + '?', confirmLabel: 'Delete file', danger: true },
+    );
+    if (!yes || removal || loading || transfer || !current()) return;
+    if (inDialog) overlay.close();
+    removal = file;
+    paintRows();
+    tell('');
+    let message,
+      failed = true;
+    try {
+      const result = await request('/api/library/remove', file);
+      if (removal !== file) return;
+      if (!result?.ok) throw Error('Deletion was not confirmed. Refresh storage and check Task history.');
+      if (result.upid) {
+        const until = Date.now() + 30000;
+        while (removal === file) {
+          const task = await request('/api/library/status', { node: file.node, upid: result.upid });
+          if (task?.status === 'stopped') {
+            if (task.exitstatus !== 'OK') throw Error('Deletion failed. Check Task history for details.');
+            break;
+          }
+          if (task?.status !== 'running' || Date.now() >= until)
+            throw Error('Deletion is not confirmed yet. Check Task history before retrying.');
+          await delay(1000);
+        }
+      }
+      message = 'Deleted ' + fileName(row) + '.';
+      failed = false;
+    } catch (err) {
+      message = err.message || 'Deletion was not confirmed. Check Task history.';
+    }
+    if (removal !== file) return;
+    removal = null;
+    const visibleHere = here(file) && section?.isConnected;
+    tell(visibleHere ? message : '', failed);
+    if (visibleHere) {
+      await load();
+      if (!failed && section?.isConnected && here(file)) refresh();
+    } else {
+      toast(file.node + ' / ' + file.storage + ' · ' + message);
+      lastLoad = 0;
+    }
   }
   function paintTransfer() {
     const box = find('.up-work');
@@ -296,18 +412,20 @@ export function createUploads({
         ${ready ? '' : '<progress aria-label="Transfer progress" max="100"></progress><small class="up-progress" role="status"></small>'}</div>
         <div class="up-actions">${action('cancel', ready ? 'Remove' : 'Cancel', 'thin')}${ready ? action('send', 'Upload', 'primary') : ''}</div>
       </div>`;
-    } else if (store && enabled() && available(store) && types.length) {
+    } else if (!removal && store && enabled() && available(store) && types.length) {
       const extensions = types.map((k) => kinds[k][2]).join(',');
       content = `<div class="up-drop">${i('ArrowUpFromLine', 20)}<div class="up-info"><strong>Drop a file to ${esc(storage)}</strong>
         <small>${types.map(kind).join(' · ')} · Up to ${bytes(cap())}</small></div>
         <input type="file" aria-label="Upload file" hidden accept="${extensions}">
         ${action('browse', 'Choose file', 'thin')}</div>`;
-    } else if (store && available(store)) {
+    } else if (!removal && store && available(store)) {
       content = `<p class="up-muted">${i('Info', 15)}${enabled() ? 'This storage does not accept file uploads.' : 'Uploads are disabled on this installation.'}</p>`;
     }
     box.innerHTML =
       content +
-      `<div class="up-note ${noteError ? 'bad' : ''}" role="${noteError ? 'alert' : 'status'}">${esc(note)}</div>`;
+      `<div class="up-note ${noteError ? 'bad' : ''}" role="${noteError ? 'alert' : 'status'}">${esc(removal ? 'Deleting ' + removal.volid + ' on ' + removal.node + '…' : note)}</div>`;
+    for (const button of section.querySelectorAll('.up-remove'))
+      button.disabled = !!(transfer || removal || loading);
     if (t && !['ready'].includes(t.stage)) progress(t);
   }
   function progress(t) {
@@ -331,7 +449,7 @@ export function createUploads({
     paintTransfer();
   }
   function choose(list) {
-    if (!list.length || transfer) return;
+    if (!list.length || transfer || removal || !available(activeStore())) return;
     const file = list[0],
       store = activeStore();
     if (list.length !== 1) return tell('Choose one file at a time.', true);
@@ -346,7 +464,8 @@ export function createUploads({
           '.',
         true,
       );
-    if (!file.size || file.size > cap()) return tell('Select a nonempty file up to ' + bytes(cap()) + '.', true);
+    if (!file.size || file.size > cap())
+      return tell('Select a nonempty file up to ' + bytes(cap()) + '.', true);
     if (file.size + 256 * 1024 ** 2 > (store.avail ?? store.maxdisk - store.disk))
       return tell('Leave at least 256 MiB available on this storage after upload.', true);
     const filename = file.name
@@ -357,14 +476,17 @@ export function createUploads({
     tell(filename === file.name ? '' : 'Review the new filename before uploading.');
   }
   async function send(t) {
-    if (t.stage !== 'ready') return;
+    if (t.stage !== 'ready' || removal || !here(t) || !available(activeStore())) return;
     const { node, storage, content, filename, file } = t;
     if (
       !/^[A-Za-z0-9][\w.-]{1,239}$/.test(filename) ||
       filename.includes('..') ||
       matchType(filename, activeStore()) !== content
     )
-      return tell('Use letters, numbers, hyphens, underscores or dots and keep the original file type.', true);
+      return tell(
+        'Use letters, numbers, hyphens, underscores or dots and keep the original file type.',
+        true,
+      );
     if (files.some((f) => fileName(f).toLowerCase() === filename.toLowerCase()))
       return tell('That name already exists. Choose another filename.', true);
     t.stage = 'checking';
@@ -386,7 +508,10 @@ export function createUploads({
         t.stage = 'receiving';
         while (t.sent < file.size) {
           const blob = file.slice(t.sent, t.sent + chunkSize, 'application/octet-stream');
-          const data = await request('/api/upload/chunk?' + new URLSearchParams({ id, offset: t.sent }), blob);
+          const data = await request(
+            '/api/upload/chunk?' + new URLSearchParams({ id, offset: t.sent }),
+            blob,
+          );
           if (transfer !== t || t.stage === 'cancel') return;
           if (data.received !== t.sent + blob.size) throw Error('Unexpected upload offset.');
           t.sent = data.received;
@@ -410,20 +535,23 @@ export function createUploads({
       }
       if (transfer !== t) return;
       transfer = null;
-      tell('Proxmox accepted the upload. Check Task history for the final result.');
-      toast(note);
-      if (section?.isConnected && storage === activeStore()?.storage) load();
-      refresh();
+      const message = t.node + ' / ' + t.storage + ' · Upload accepted. Check Task history for the final result.';
+      tell(here(t) ? message : '');
+      toast(message);
+      if (here(t) && section?.isConnected) {
+        load();
+        refresh();
+      } else lastLoad = 0;
     } catch (error) {
       if (transfer !== t) return;
       if (t.stage === 'cancel' && t.id) return;
       if (t.stage === 'receiving' && t.id) await request('/api/upload/cancel', { id: t.id }).catch(() => {});
       if (transfer !== t) return;
-      const canRename = t.stage === 'checking' && t.storage === activeStore()?.storage && t.node === currentNode();
+      const canRename = t.stage === 'checking' && here(t) && available(activeStore());
       if (canRename) t.stage = 'ready';
       else transfer = null;
-      tell(error.message, true);
-      if (!section?.isConnected) toast(note);
+      tell(here(t) ? error.message : '', true);
+      if (!section?.isConnected || !here(t)) toast(node + ' / ' + storage + ' · ' + error.message);
     }
   }
   async function cancel(t) {
@@ -446,7 +574,9 @@ export function createUploads({
     }
     if (transfer !== t) return;
     transfer = null;
-    tell(failed ? 'Cancellation could not be confirmed. Check Task history.' : 'Upload cancelled.', failed);
+    const message = failed ? 'Cancellation could not be confirmed. Check Task history.' : 'Upload cancelled.';
+    tell(here(t) ? message : '', failed);
+    if (!here(t)) toast(t.node + ' / ' + t.storage + ' · ' + message);
   }
   function onClick(event) {
     const trigger = event.target.closest('[data-upload]');
@@ -456,6 +586,8 @@ export function createUploads({
       return;
     }
     switch (trigger.dataset.upload) {
+      case 'remove':
+        return deleteFile(visible[Number(trigger.closest('[data-row]').dataset.row)]);
       case 'more':
         shown += 50;
         paintRows();
@@ -499,6 +631,7 @@ export function createUploads({
     }
   }
   function destroy() {
+    removal = null;
     if (transfer) transfer.destroyed = true;
     transfer = null;
     resetView();
@@ -506,5 +639,24 @@ export function createUploads({
     section = null;
     node = storage = signature = '';
   }
-  return { render, destroy };
+  function browse(targetNode, name) {
+    const picker = find('[data-field=storage]');
+    if (!picker?.isConnected || targetNode !== node || currentNode() !== node ||
+        !localStores().some((s) => s.storage === name)) return;
+    if (name !== storage) {
+      if (transfer?.stage === 'ready') return toast('Finish or remove the staged upload before switching storage.');
+      picker.value = name;
+      onChange({ target: picker });
+    } else {
+      const search = find('input[type=search]');
+      search.value = '';
+      query = type = '';
+      find('[data-field=type]').value = '';
+      paintRows();
+      if (!loading && !transfer && Date.now() - lastLoad >= 30000) load();
+    }
+    section.scrollIntoView({ block: 'start' });
+    picker.focus({ preventScroll: true });
+  }
+  return { render, destroy, browse };
 }

@@ -10,17 +10,14 @@ Before you start, have your Proxmox API address, a separate HTTPS hostname for A
 
 ## Get Atlas
 
-This repository is private. If you have access, clone it on the machine where you’ll run setup.
+Clone Atlas on the machine where you’ll run setup. The public HTTPS checkout works without a GitHub account or deploy key.
 
 ```sh
 git clone https://github.com/parallastic/atlas-proxmox.git
 cd atlas-proxmox
 ```
 
-There are two other ways to get the source.
-
-- **Read-only clone.** Ask the repository owner for `Atlas-Join.sh`. Review it and run `bash Atlas-Join.sh` in a directory you own. It creates a local GitHub download key. Send the owner only the printed public line to register under **Settings → Deploy keys** with write access off. Keep the private key and passphrase on your machine. The script offers to clone Atlas and start setup.
-- **Source ZIP.** Extract the archive and enter its directory. You can install without a GitHub account or key. The first install still needs network access for dependencies. Git-based updates require a clone.
+You can also review and run `bash Atlas-Join.sh` in an empty directory to clone the project and launch setup. If you download a source ZIP, extract it and enter its directory. Git updates require a clone.
 
 ## Run setup
 
@@ -53,7 +50,7 @@ The installer asks before installing missing system tools. It uses Node.js 24 an
 1. **Choose where Atlas listens.** The default port is `8787`. Native installs accept ports 1024 through 65535. Use `127.0.0.1` if the proxy shares Atlas’s host network. A separate container, including a Newt container, normally has its own loopback interface. For a remote proxy, bind to a private IPv4 address, restrict the port to that proxy and protect the connection with an encrypted tunnel.
 2. **Set the two addresses.** Enter the HTTPS hostname users will visit, such as `atlas.example.net`, then the Proxmox API address, such as `https://pve.lan:8006`. Atlas must be able to resolve the API address. An optional third address controls where the **Proxmox VE** link opens.
 3. **Verify the API certificate.** From the Proxmox host, press Enter to use the supplied public cluster CA or choose `system` for a publicly trusted issuer. For manual setup, supply the public certificate path or run `cat /etc/pve/pve-root-ca.pem` in a trusted host shell. Choose `paste`, include the BEGIN and END lines, then enter `DONE` on its own line. Never copy a private key.
-4. **Review features and start Atlas.** Enable only the actions you intend to use. The installer prints the local HTTP target. Create a separate HTTPS route for Atlas and protect the entire hostname, including both WebSocket paths. In Pangolin, create a protected resource, select your site, enter the printed target and restrict access to your administrators. You don’t need a Pangolin API key.
+4. **Review features and start Atlas.** Enable only the actions you intend to use. **Create VMs and LXCs**, **Uploads** and **Delete media** are separate options. The installer prints the local HTTP target. Create a separate HTTPS route for Atlas and protect the entire hostname, including both WebSocket paths. In Pangolin, create a protected resource, select your site, enter the printed target and restrict access to your administrators. You don’t need a Pangolin API key.
 5. **Test from your browser.** Use the new HTTPS address. Sign in with `username@realm`, your Proxmox password and a code if prompted. Compare the inventory with Proxmox and open a console. The local health check confirms Atlas responded. Test the proxy’s access policy separately.
 
 For manual configuration, see [Connect to Proxmox](configuration.md#connect-to-proxmox) and [Proxy and sessions](configuration.md#proxy-and-sessions).

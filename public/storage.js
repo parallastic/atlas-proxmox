@@ -1,13 +1,10 @@
 import { isOwner } from './access.js';
 // Disk readings and disclosure state belong to the current sign-in only.
-const snapshots = new Map();
-const pending = new Map();
-let generation = 0;
+const readings = new Map();
 
-export function clearStorage() {
-  generation++;
-  snapshots.clear();
-  pending.clear();
+export function clearStorage(node) {
+  if (node) readings.delete(node);
+  else readings.clear();
 }
 
 function total(items, field) {
@@ -41,7 +38,8 @@ function largestFirst(field) {
   return (a, b) => compare(a, b, field) || compare(a, b, field === 'size' ? 'used' : 'size') || a.id - b.id;
 }
 const measured = (n) => Number.isFinite(n) && n >= 0;
-const ratio = (n, size) => (measured(n) && measured(size) && size > 0 ? Math.min(100, (n / size) * 100) : null);
+const ratio = (n, size) =>
+  measured(n) && measured(size) && size > 0 ? Math.min(100, (n / size) * 100) : null;
 
 export async function showStorage(el, helpers) {
   const { i, esc, bytes, request, currentNode, user, guests, toast } = helpers;
@@ -54,14 +52,14 @@ export async function showStorage(el, helpers) {
     el.replaceChildren();
     return;
   }
-  const session = generation;
+  if (readings.get(node)?.account !== account) readings.set(node, { account });
+  const stateForNode = readings.get(node);
   const active = () =>
-    generation === session &&
+    readings.get(node) === stateForNode &&
     el.isConnected &&
     el.storageRequest === token &&
     user() === account &&
     currentNode() === node;
-  const key = JSON.stringify([account, node, false]);
   const machineMap = new Map(
     guests()
       .filter((g) => g.node === node)
@@ -103,7 +101,9 @@ export async function showStorage(el, helpers) {
   const displayTotal = (n) => (n.partial ? '≥ ' : '') + fmt(n.amount);
   const statusTime = (at) => {
     const when = new Date(at);
-    return when.toDateString() === new Date().toDateString() ? when.toLocaleTimeString() : when.toLocaleString();
+    return when.toDateString() === new Date().toDateString()
+      ? when.toLocaleTimeString()
+      : when.toLocaleString();
   };
   function drive(d, groups, index) {
     const p = ratio(d.used, d.size);
@@ -135,7 +135,7 @@ export async function showStorage(el, helpers) {
     </section>`;
   }
 
-  const cached = snapshots.get(key);
+  const cached = stateForNode.snapshot;
   const state = cached?.state || { open: false, drive: null, by: 'used', filter: '' };
   const header = `<div class="st-row st-head"><h2>Physical drives</h2><small role="status"></small>
     ${helpers.examineSpace ? `<button type="button" class="thin" data-host-space>${i('FolderOpen', 16)}Host folders</button>` : ''}</div>`;
@@ -213,7 +213,10 @@ export async function showStorage(el, helpers) {
       const index = drives.findIndex((d) => d.path === state.drive);
       const groups = perDrive[index] ?? all;
       summary.querySelector('small').textContent =
-        (state.drive || 'All storage') + ' · ' + groups.length + (groups.length === 1 ? ' machine' : ' machines');
+        (state.drive || 'All storage') +
+        ' · ' +
+        groups.length +
+        (groups.length === 1 ? ' machine' : ' machines');
       output
         .querySelectorAll('.st-inspect')
         .forEach((btn, k) => btn.setAttribute('aria-expanded', String(details.open && index === k)));
@@ -231,7 +234,10 @@ export async function showStorage(el, helpers) {
         ? 'No volumes'
         : `${displayTotal(total(selected, 'used'))} mapped · ${displayTotal(total(selected, 'size'))} allocated · ${selected.length} ${selected.length === 1 ? 'volume' : 'volumes'}`;
       for (const button of details.querySelectorAll('[data-order]')) {
-        button.parentElement.setAttribute('aria-sort', button.dataset.order === state.by ? 'descending' : 'none');
+        button.parentElement.setAttribute(
+          'aria-sort',
+          button.dataset.order === state.by ? 'descending' : 'none',
+        );
       }
       const amount = (row, field) => '<td>' + displayTotal(row[field]) + '</td>';
       function actual(g) {
@@ -279,7 +285,8 @@ export async function showStorage(el, helpers) {
       if (!button) return;
       event.stopPropagation();
       const g = machineMap.get(Number(button.dataset.lxcSpace));
-      if (active() && button.isConnected && g?.type === 'lxc' && g.status === 'running') helpers.examineSpace(g);
+      if (active() && button.isConnected && g?.type === 'lxc' && g.status === 'running')
+        helpers.examineSpace(g);
     };
     for (const button of output.querySelectorAll('[data-drive]'))
       button.onclick = () => {
@@ -339,11 +346,11 @@ export async function showStorage(el, helpers) {
     output.innerHTML = `<div class="st-drives">${skeleton}${skeleton}</div><div class="card st-pending-disks" aria-hidden="true"></div>`;
   }
   output.setAttribute('aria-busy', 'true');
-  let reading = pending.get(key);
+  let reading = stateForNode.pending;
   try {
     if (!reading) {
       reading = request('/api/storage', { node });
-      pending.set(key, reading);
+      stateForNode.pending = reading;
     }
     const report = await reading;
     if (!active()) return;
@@ -351,7 +358,7 @@ export async function showStorage(el, helpers) {
       throw Error('Physical drive details are unavailable.');
     const at = Date.now();
     apply(report, at);
-    if (active()) snapshots.set(key, { report, at, state });
+    if (active()) stateForNode.snapshot = { report, at, state };
   } catch (err) {
     if (!active()) return;
     if (!cached) output.replaceChildren();
@@ -362,7 +369,7 @@ export async function showStorage(el, helpers) {
       if (active()) showStorage(el, helpers);
     };
   } finally {
-    if (pending.get(key) === reading) pending.delete(key);
+    if (stateForNode.pending === reading) stateForNode.pending = null;
     if (active()) output.removeAttribute('aria-busy');
   }
 }

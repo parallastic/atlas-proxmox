@@ -149,29 +149,44 @@ export async function showOperations(el, view, h) {
   const { i, esc, currentNode, nodes, guests, bytes, pct, fmtPct, btn } = h;
   const node = currentNode(),
     account = h.user();
-  const active = () => el.isConnected && account === h.user() && node === currentNode();
-  const summaries = {
-    cluster: 'Node capacity and cluster membership',
-    network: 'Interfaces, addresses and bridge ports',
-    system: 'Proxmox services on ' + node,
-    firewall: 'Datacenter and node policy on ' + node,
-  };
+  const members = nodes();
   const nav = (label, key, n) =>
     `<button class="thin" type="button" data-jump="${key}" data-origin="${esc(n)}">${label}</button>`;
-  const cards = nodes()
+  const cards = members
     .map((n) => {
-      const running = guests().filter((g) => g.node === n.node && g.status === 'running').length;
+      const running = guests().filter(
+        (g) => g.node === n.node && !g.template && g.status === 'running',
+      ).length;
+      const selected = members.length > 1 && n.node === node;
+      const online = n.status === 'online';
+      const links =
+        nav('Overview', 'overview', n.node) +
+        nav('Machines', 'guests', n.node) +
+        (online ? nav('Storage', 'storage', n.node) : '') +
+        (online && isOwner(h)
+          ? nav('Network', 'network', n.node) +
+            nav('Firewall', 'firewall', n.node) +
+            nav('Node services', 'system', n.node)
+          : '') +
+        (online && canUseSudo(h) ? nav('Container services', 'services', n.node) : '') +
+        (h.canHostShell?.(n.node)
+          ? btn('openHost', 'Host Shell', 'thin', 'data-node="' + esc(n.node) + '"')
+          : '') +
+        (online && hasHostAccess(h) && h.config().configuredNodes?.includes(n.node)
+          ? btn('hostSession', 'Host access', 'thin', 'data-node="' + esc(n.node) + '"')
+          : '');
       const meter = (title, used, total, color) =>
         `<div class="op-line"><small>${title}</small><span>${fmtPct(pct(used, total))}</span></div>${fill(h, used, total, color)}`;
-      return `<section class="card op-node" data-node-card="${esc(n.node)}"><div class="op-caption">${btn('node', i('Server', 16) + esc(n.node), 'thin', 'data-node="' + esc(n.node) + '"')}${h.stateBadge(n.status)}</div>
+      return `<section class="card op-node" data-node-card="${esc(n.node)}" ${selected ? 'aria-current="true"' : ''}><div class="op-caption">${btn('node', i('Server', 16) + esc(n.node), 'thin', 'data-node="' + esc(n.node) + '"')}${selected ? '<small class="op-selected">Selected</small>' : ''}${h.stateBadge(n.status)}</div>
     ${meter('CPU · ' + (n.maxcpu || '—') + ' logical', n.cpu, 1, 'orange')}${meter('RAM · ' + bytes(n.mem) + ' / ' + bytes(n.maxmem), n.mem, n.maxmem, 'purple')}${meter('Root disk · ' + bytes(n.disk) + ' / ' + bytes(n.maxdisk), n.disk, n.maxdisk, 'blue')}
     <div class="op-caption"><small>${running} running</small><small>${h.uptime(n.uptime)}</small></div>
-    <div class="op-links">${nav('Overview', 'overview', n.node)}${nav('Machines', 'guests', n.node)}${nav('Storage', 'storage', n.node)}${isOwner(h) ? nav('Network', 'network', n.node) + nav('Firewall', 'firewall', n.node) + nav('Services', 'system', n.node) : ''}${h.canHostShell?.(n.node) ? btn('openHost', 'Host Shell', 'thin', 'data-node="' + esc(n.node) + '"') : ''}${(h.config().configuredNodes || []).includes(n.node) && n.status === 'online' ? btn('hostSession', 'Host access', 'thin', 'data-node="' + esc(n.node) + '"') : ''}</div></section>`;
+    <div class="op-links">${links}</div></section>`;
     })
     .join('');
-  el.innerHTML = `${view === 'cluster' ? '<div class="op-cards">' + cards + '</div>' : ''}<section class="card op-panel"><div class="panelhead"><h2>${esc(summaries[view])}</h2><label class="filter">${i('Search', 15)}<input aria-label="Filter report" placeholder="Filter rows" type="search"></label></div><div data-report><p class="loading">Checking Proxmox…</p></div></section>`;
-  jump(el, h);
+  el.innerHTML = `<div class="op-cards">${cards}</div><section class="card op-panel"><div class="panelhead"><h2>Cluster membership &amp; jobs · All nodes</h2><label class="filter">${i('Search', 15)}<input aria-label="Filter report" placeholder="Filter rows" type="search"></label></div><div data-report><p class="loading">Checking Proxmox…</p></div></section>`;
+  jump(el.querySelector('.op-cards'), h);
   const box = el.querySelector('[data-report]');
+  const active = () => box.isConnected && account === h.user() && node === currentNode();
   function table(title, rows, cols) {
     if (!rows) return '<h3>' + title + '</h3><p>Proxmox didn’t return data for this section.</p>';
     if (!rows.length) return '<h3>' + title + '</h3><p>No entries.</p>';
@@ -239,7 +254,7 @@ export async function showOperations(el, view, h) {
     if (active()) box.textContent = e.message;
   }
 }
-export async function connectHost(node, h) {
+export async function connectHost(node, h, ready) {
   if (!h.config().configuredNodes?.includes(node) || !hasHostAccess(h)) return;
   const { overlay, esc } = h;
   const account = h.user(),
@@ -247,38 +262,42 @@ export async function connectHost(node, h) {
   h.modal('Host access · ' + esc(node), '<div class="op-host"><p>Checking this session…</p></div>');
   const el = overlay.querySelector('.op-host');
   const post = (password) => h.request('/api/host-session', { node, password });
+  const active = () => modalActive(h, el) && h.user() === account;
+  function connected() {
+    if (!active()) return;
+    if (ready) {
+      overlay.close();
+      ready();
+    } else el.textContent = 'Connected as ' + name + ' on ' + node + ' for this sign-in.';
+  }
   try {
     const state = await post();
-    if (!modalActive(h, el)) return;
-    if (state.connected) {
-      el.textContent = 'Connected as ' + name + ' for this sign-in.';
-      return;
-    }
+    if (!active()) return;
+    if (state.connected) return connected();
     el.innerHTML = `<form><p>Enter the password for <strong>${esc(name)}</strong> on ${esc(node)}. The connection lasts until you sign out.${name !== 'root' && canUseSudo(h) ? ' Approved container actions use sudo.' : ''}</p><label>Host password<input type="password" autocomplete="off" required maxlength="4096"></label><button type="submit" class="primary">Connect</button><p role="alert"></p></form>`;
     const input = el.querySelector('input'),
       button = el.querySelector('button');
     input.focus();
     el.querySelector('form').onsubmit = async (e) => {
       e.preventDefault();
-      if (button.disabled || h.user() !== account || !modalActive(h, el)) return;
+      if (button.disabled || !active()) return;
       button.disabled = true;
       try {
         const response = post(input.value);
         input.value = '';
-        await response;
-        h.hostConnected();
-        if (modalActive(h, el)) {
-          el.textContent = 'Connected as ' + name + ' for this session.';
-        }
+        if (!(await response).connected) throw Error('Could not connect to this host.');
+        if (h.user() !== account) return;
+        h.hostConnected(node);
+        connected();
       } catch (error) {
-        if (modalActive(h, el)) {
+        if (active()) {
           button.disabled = false;
           el.querySelector('[role=alert]').textContent = error.message;
         }
       }
     };
   } catch (e) {
-    if (modalActive(h, el)) el.textContent = e.message;
+    if (active()) el.textContent = e.message;
   }
 }
 export async function showCapacity(s, h) {
@@ -308,18 +327,29 @@ export async function showCapacity(s, h) {
       ['Backing volume', info.device],
       ['Mounted at', info.mount],
       ['Filesystem available', bytes(info.available)],
-      ['Volume group free', bytes(info.free)],
+      ['Unassigned in volume group', bytes(info.free)],
+      ['Atlas reserve', '8 GiB'],
+      ['Above reserve', bytes(Math.max(0, info.free - 8 * gb))],
       ['Maximum increase', info.limit + ' GiB'],
     ]);
     if (!info.limit || !h.config().growEnabled) {
-      el.insertAdjacentHTML(
-        'beforeend',
-        '<p>' +
-          (!info.limit
-            ? 'No room to grow while keeping 8 GiB in reserve.'
-            : 'Growth is disabled in the server settings.') +
-          '</p>',
-      );
+      const why = !info.limit
+        ? `<strong>Growth requires 9 GiB unassigned</strong>
+          <p>Atlas keeps 8 GiB in reserve and grows volumes in whole GiB. Another ${bytes(9 * gb - info.free, 2)} would allow a 1 GiB increase. Free space inside a thin pool belongs to that pool.</p>
+          <p>Removing unused files frees space on ${esc(info.mount)}. The volume size stays the same.</p>`
+        : '<strong>Growth is disabled in the server settings.</strong>';
+      el.insertAdjacentHTML('beforeend', `<div class="op-reserve">${why}</div>`);
+      if (h.browseStorage) {
+        const browse = document.createElement('button');
+        browse.className = 'thin';
+        browse.textContent = 'Browse files on ' + storage;
+        browse.onclick = () => {
+          if (!modalActive(h, el) || h.currentNode() !== node) return;
+          overlay.close();
+          h.browseStorage(node, storage);
+        };
+        el.append(browse);
+      }
       return;
     }
     el.insertAdjacentHTML(

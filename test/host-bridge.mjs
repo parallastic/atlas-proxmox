@@ -68,10 +68,15 @@ for args in data["commands"]:
 for args in data["adminCommands"]:
     assert "\nowner ALL=(root) NOPASSWD: NOSETENV: /usr/local/libexec/atlas-host "+" ".join(args)+"\n" in rules
 assert not any(k in rules for k in ("*","NOPASSWD: ALL","/bin/sh","/usr/sbin/pct","/usr/bin/python3"))
-assert run(["check"])==dict(owner=False,shells=False,ok=True,write=[110],readOnly=[103],pythonReadOnly=[107])
+assert run(["check"])==dict(owner=False,shells=False,logins=False,ok=True,write=[110],readOnly=[103],pythonReadOnly=[107])
 assert run(["check"],"owner")["shells"]
 assert ["shell","110"] in data["adminCommands"]
 assert ["shell","103"] not in data["adminCommands"]
+for cid in ("110","103","107"):
+    assert ["login",cid] in data["adminCommands"]
+    assert run(["login",cid],"owner")==["/usr/bin/lxc-attach","-n",cid,"--clear-env","--","/usr/bin/script","-qec","/bin/login","/dev/null"]
+    reject(lambda:run(["login",cid]))
+reject(lambda:run(["login","901"],"owner"))
 `);
 });
 
@@ -80,8 +85,8 @@ test('host bridge reserves service machines for owners in both sudoers and the h
 for invalid in ("0110","110,110","110,"," 110","110.1","110\n"):
     reject(lambda:ns["render"](opts(service_ids=invalid),users))
 data,source,rules = ns["render"](opts(write="110,111",service_ids="103,110,107,600"),users)
-assert run(["check"])==dict(owner=False,shells=False,ok=True,write=[111],readOnly=[],pythonReadOnly=[])
-assert run(["check"],"owner")==dict(owner=True,shells=True,ok=True,write=[110,111],readOnly=[103],pythonReadOnly=[107])
+assert run(["check"])==dict(owner=False,shells=False,logins=False,ok=True,write=[111],readOnly=[],pythonReadOnly=[])
+assert run(["check"],"owner")==dict(owner=True,shells=True,logins=True,ok=True,write=[110,111],readOnly=[103],pythonReadOnly=[107])
 for args in data["adminCommands"]:
     reject(lambda:run(args))
     assert "\nowner ALL=(root) NOPASSWD: NOSETENV: /usr/local/libexec/atlas-host "+" ".join(args)+"\n" in rules

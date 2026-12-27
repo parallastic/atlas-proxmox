@@ -2,7 +2,7 @@
 
 # Find your way around
 
-[Consoles](#work-with-several-consoles) · [Files](#file-explorer) · [Network](#network-firewall-and-node-services) · [Updates](#package-updates) · [Storage](#read-storage-usage) · [Backups](#snapshots-and-backups)
+[Create](#create-a-vm-or-container) · [Consoles](#work-with-several-consoles) · [Files](#file-explorer) · [Network](#network-firewall-and-node-services) · [Updates](#package-updates) · [Storage](#read-storage-usage) · [Backups](#snapshots-and-backups)
 
 Press **Ctrl+K** or **⌘K** to find a page, node or machine. Use **Back** and **Forward** to revisit pages, nodes, machine details and open consoles in this tab. The header arrows follow folder history first while the explorer is open. Navigation never replays a command or reopens a closed console.
 
@@ -20,6 +20,21 @@ Press **Ctrl+K** or **⌘K** to find a page, node or machine. Use **Back** and *
 
 Right-click a machine, node, console, file, storage entry, task or user to see the actions available to your account. On a focused control, press **Shift+F10**, use the arrow keys to move and press **Enter** to choose or **Esc** to close.
 
+On a cluster, choose the node beside the page title or in the header. Atlas remembers your choice across pages. Open consoles and file connections stay on their original machines. Users and cluster information cover the whole cluster.
+
+## Create a VM or container
+
+![Choosing a node and an installer in Atlas](images/create.webp)
+
+With **Create VMs and LXCs** enabled (`ENABLE_MACHINE_CREATE=1`), owners can select **Create VM** or **Create LXC** on **Overview** or **Containers & VMs**.
+
+1. Pick the node, an unused cluster ID and a name. Choose a VM installer ISO or an LXC template available on that node. If the list is empty, check **Storage → Files**.
+2. Choose CPU, memory, disk size and storage. For a VM, review the operating system and firmware choices.
+3. Choose the bridge and optional VLAN. For an unprivileged container, set the IP configuration and a root password. **Start after creation** and **Start on boot** are separate and default to off.
+4. Review the node, storage and network before creating. Follow the task in Atlas. After starting a VM, open **Console** to install the operating system.
+
+Creating a machine leaves host access lists unchanged. Add its ID to the appropriate host mapping if you need host-backed file access, services or extra shells.
+
 ## Work with several consoles
 
 ![A Grafana console and its dashboard files](images/consoles.webp)
@@ -33,7 +48,8 @@ Each pane’s title bar shows CPU and RAM. Hover over the title for the ID, node
 Use **Add terminal** on the title bar. Each terminal has its own input and scrollback. **Open consoles** groups sessions by machine. Close the main shell and a remaining shell takes its place. Use **+** to add a console or **×** to close its connection. The sidebar remembers which lists you expanded.
 
 - **Host.** Each new shell connects to the same node with your existing permissions.
-- **LXC.** The first terminal uses Proxmox. Extra terminals on protected containers or installations without host shells use Proxmox too. Availability depends on the console mode and free TTYs. In single-console mode, two windows may share a shell.
+- **LXC.** The first terminal uses the native Proxmox console. Extra sessions require **Extra LXC shells** and a mapped host connection. Atlas blocks a second connection to the same native console so two windows cannot type into one shell.
+- **Protected LXC.** An extra owner terminal opens a fresh container login prompt. Use the container’s credentials. This requires `/usr/bin/script` and `/bin/login` inside the container and an up-to-date host helper for named owners.
 - **LXC with independent root shells enabled.** Extra owner sessions on a mapped, writable, unprotected container use a separate PTY and `pct enter` as container root. You need a connected host, a running container, `Sys.Console` and `VM.Console`. Named owners must update the host helper with the same approved access lists.
 - **VM.** A VM has one graphical desktop. Its button opens the console picker. Right-click the title bar for Atlas actions. Right-click inside the display to interact with the remote desktop.
 
@@ -171,13 +187,15 @@ Running services require [automatic host sign-in](configuration.md#automatic-hos
 
 In **Storage**, `root@pam` can inspect physical drives, health, partitions, mounted filesystems and LVM thin pools where the host reports them. Choose a storage name to open its files. Select a drive’s machine count to inspect the containers and VMs using that drive. Choose **All drives** to clear the filter. Expand **Containers & VMs** to search by name, ID or storage and sort by mapped or allocated space.
 
+**Files** shows the selected storage on the current node. Filter by name, ID or file type. Drop an ISO or template here to upload it when uploads are enabled. With **Delete media** enabled, owners can use the trash icon or right-click a supported installation image or template. Deletion is permanent and affects all nodes using shared storage. Atlas checks current and pending drives on visible VMs for mounted images. Check older snapshots and other uses before confirming. VM disks, container volumes and backups cannot be deleted here.
+
 **Allocated** is the configured virtual disk size. **Mapped** estimates blocks mapped in thin storage. Deleted files can leave blocks mapped. Clones and snapshots can share blocks. The usage bar for a running container shows its root filesystem reading from Proxmox. Reserved space means this percentage can differ from the one reported by df. A VM or a second disk may have no filesystem reading. Physical usage includes only measured filesystems and thin pool data. Shared filesystems count once, and some layouts cannot be attributed to one drive. Atlas supplements Proxmox data with read-only `lsblk` and `lvs` queries on the automatic host connection. A missing connection or incomplete host data can leave a partial report. A dash means unknown and **≥** indicates a lower bound.
 
 Choose **Host folders**, **Top folders** beside a running LXC or **Folder sizes** in its details to find large items. Each request runs a low-priority, time-limited `du` scan on one filesystem via the automatic host connection. Atlas shows up to 60 large items. Select a folder to measure it, or a file to copy its path. A partial scan can miss items. Entries appear as they are measured. Atlas reuses recent results for the same connection. **Refresh** measures the current folder again. Atlas runs no background scans.
 
 ## Grow storage
 
-Right-click a storage name on a physical drive or a storage card. Choose **Capacity** to review the backing volume. Growth requires a connected host and a supported active local directory backed by a mounted ext4 filesystem on a linear LVM volume. Growth can affect every path on that filesystem, including the host root. Atlas reserves at least 8 GiB of free volume group space.
+Right-click a storage name on a physical drive or a storage card. Choose **Capacity** to review the backing volume. Growth requires a connected host and a supported active local directory backed by a mounted ext4 filesystem on a linear LVM volume. Growth can affect every path on that filesystem, including the host root. Atlas leaves at least 8 GiB unassigned in the volume group and grows in whole GiB. A 1 GiB increase needs 9 GiB unassigned. Free space inside a thin pool such as `local-lvm` is already assigned to that pool. **Browse files** lets you look for files to remove if you only need more free space on the filesystem.
 
 For a machine, right-click and choose **Grow disk**. Check the disk, storage, increase and resulting size. The storage must have enough free space to leave an 8 GiB reserve. The OS inside a VM may still need partition or filesystem expansion. These operations require typed confirmation, cannot shrink a disk and are not reversible in Atlas. Make a verified backup first. If interrupted, verify the actual sizes before retrying.
 

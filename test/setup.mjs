@@ -222,7 +222,10 @@ for (const scenario of ['ok', 'wrong-service', 'build-error']) {
 test('installer prefers loopback, registers the service container and rejects malformed IDs', t=>{
  const {run,read,file}=project(t);
  const args=['',...answers.slice(1)];
- assert.equal(run(args,['--prepare'],'ok',{ATLAS_INSTALL_CT:'101/'}).status,1);
+ // Validation exits before the first prompt. Writing answers can race the closed pipe.
+ const invalid=run([],['--prepare'],'ok',{ATLAS_INSTALL_CT:'101/'});
+ assert.equal(invalid.status,1);
+ assert.match(invalid.output,/Invalid Atlas LXC ID/);
  assert.ok(!existsSync(file('.env')));
  const response=run(args,['--prepare'],'ok',{ATLAS_INSTALL_CT:'120'});
  assert.equal(response.status,0,response.output);

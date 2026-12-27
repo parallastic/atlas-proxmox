@@ -79,6 +79,13 @@ button.metric > div:first-child:after {
   padding: 18px;
   gap: 10px;
 }
+.op-node[aria-current] {
+  border-color: color-mix(in srgb, var(--orange) 58%, var(--line));
+}
+.op-selected {
+  color: var(--orange);
+  margin-right: auto;
+}
 .op-node .op-line small {
   color: var(--fg);
 }
@@ -233,9 +240,33 @@ button.metric > div:first-child:after {
   max-width: 170px;
   margin-top: 6px;
 }
-.storage button[data-action='capacity'] {
-  align-self: flex-start;
+.storage .volume-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
   margin-top: 12px;
+}
+.op-cap dl {
+  margin: 0;
+}
+.op-cap dl div {
+  padding: 8px 0;
+}
+.op-cap dt {
+  flex: 1;
+}
+.op-volume .op-reserve {
+  background: var(--tint);
+  border-radius: 9px;
+  padding: 12px;
+  line-height: 1.5;
+}
+.op-reserve p {
+  margin: 5px 0 0;
+  color: var(--dim);
+}
+#uploads .uploads {
+  scroll-margin-top: 65px;
 }
 .hr-why {
   margin: 10px 0;

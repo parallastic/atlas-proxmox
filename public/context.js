@@ -277,6 +277,10 @@ function commands(target, helpers) {
   } else if (node) {
     heading = node.dataset.node;
     add('Open node', 'Server', node);
+    if (helpers.canCreate?.(heading)) {
+      add('Create VM…', 'Monitor', node, () => helpers.createMachine(heading, 'qemu'));
+      add('Create LXC…', 'Box', node, () => helpers.createMachine(heading, 'lxc'));
+    }
     if (helpers.canHostShell?.(heading))
       add('Host Shell', 'SquareTerminal', node, () => helpers.hostShell(node.dataset.node));
     if (helpers.goNode) {
@@ -320,7 +324,8 @@ function commands(target, helpers) {
     const store = Array.from(document.querySelectorAll('#diskMap [data-store]')).find(
       (b) => b.dataset.store === heading,
     );
-    add('Browse storage', 'FolderOpen', store);
+    add('Browse files', 'FolderOpen', volume.querySelector('[data-action=storageFiles]'));
+    add('View volumes', 'Database', store);
     if (helpers.canHost?.() || helpers.canReport?.())
       add('Host folder sizes', 'Folder', volume, helpers.showSpace);
     add('Refresh storage', 'RefreshCw', document.querySelector('header [data-action=refresh]'));
@@ -365,6 +370,7 @@ function commands(target, helpers) {
     const parent = storage.closest('.uploads');
     add('Upload files…', 'Upload', parent?.querySelector('[data-upload=browse]'));
     add('Refresh files', 'RefreshCw', parent?.querySelector('[data-upload=reload]'));
+    add('Delete file…', 'Trash2', storage.querySelector('[data-upload=remove]'), undefined, undefined, 'danger');
   } else if (task) {
     heading = task.querySelector('.taskname')?.firstChild?.textContent;
     add('View task output', 'History', task);

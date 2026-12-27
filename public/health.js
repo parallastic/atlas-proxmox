@@ -426,7 +426,9 @@ function startupView(root, h, data, reload, active) {
     for (const r of plan) {
       if (!active()) {
         finish();
-        h.toast(saved + ' of ' + plan.length + ' startup changes saved. Reload Startup to verify.');
+        h.toast(
+          node + ' · ' + saved + ' of ' + plan.length + ' startup changes saved. Reload Startup to verify.',
+        );
         return;
       }
       const { g, draft } = r;
@@ -471,7 +473,7 @@ function startupView(root, h, data, reload, active) {
       }
     }
     finish();
-    h.toast('Startup saved for ' + saved + (saved === 1 ? ' machine' : ' machines'));
+    h.toast(node + ' · Startup saved for ' + saved + (saved === 1 ? ' machine' : ' machines'));
     if (active()) return reload();
   }
   root.onclick = async (e) => {
@@ -801,22 +803,25 @@ function scopePicker(h, scope, id, base, includeVM = true) {
 }
 const lookup = (h, id) => h.guests().find((g) => g.node === h.currentNode() && g.vmid === Number(id));
 
-// Proxmox log queries occupy one slot per Atlas session. Keep full and
-// docked views in the same queue and skip targets that are no longer visible.
-const pendingLogs = new WeakMap();
+// The server permits one in-flight scan per report type. A fast node change
+// waits only for that scan, skipping intervening views already closed.
+// Docked and full-page errors share a queue and keep their own node targets.
+const pendingReports = new WeakMap();
 let nextLogPanel = 0;
-async function readLogs(h, target, active) {
-  const previous = pendingLogs.get(h.request);
+async function readReport(h, page, target, active) {
+  let scans = pendingReports.get(h.request);
+  if (!scans) pendingReports.set(h.request, (scans = new Map()));
+  const previous = scans.get(page);
   const work = async () => {
     if (previous) await previous.catch(() => {});
-    if (active()) return h.request('/api/errors', target);
+    if (active()) return h.request('/api/' + page, target);
   };
   const current = work();
-  pendingLogs.set(h.request, current);
+  scans.set(page, current);
   try {
     return await current;
   } finally {
-    if (pendingLogs.get(h.request) === current) pendingLogs.delete(h.request);
+    if (scans.get(page) === current) scans.delete(page);
   }
 }
 
@@ -867,7 +872,7 @@ export async function showConsoleErrors(el, h, g) {
       '<div class="hr-placeholder" role="status">Checking ' + esc(machine(scope)) + ' for errors…</div>';
   }
   try {
-    const data = await readLogs(h, scope, active);
+    const data = await readReport(h, 'errors', scope, active);
     if (!active()) return;
     errorsView(el, h, data, scope, reload, true);
   } catch (e) {
@@ -889,15 +894,15 @@ export async function showConsoleErrors(el, h, g) {
 function errorsView(root, h, data, scope, reload, docked = false) {
   const { i, esc, select, age } = h;
   const notices = [];
-  const machineFor = (id) =>
-    h.guests().find((g) => g.node === (scope?.node || h.currentNode()) && g.vmid === Number(id));
+  const node = scope?.node || h.currentNode();
+  const machineFor = (id) => h.guests().find((g) => g.node === node && g.vmid === Number(id));
   const title = scope
-    ? machine(scope) + ' · ' + (machineFor(scope.vmid)?.name || scope.node)
-    : h.currentNode() + ' · Host and tasks';
+    ? [node, machine(scope), machineFor(scope.vmid)?.name].filter(Boolean).join(' · ')
+    : node + ' · Host and tasks';
   const events = [];
   if (!data.tasks) notices.push('Proxmox task history unavailable.');
   for (const t of data.tasks || []) {
-    if (scope && (Number(scope.vmid) !== Number(t.id) || (t.node && t.node !== scope.node))) continue;
+    if ((t.node && t.node !== node) || (scope && Number(scope.vmid) !== Number(t.id))) continue;
     const g = machineFor(t.id);
     events.push({
       time: t.endtime || t.starttime,
@@ -928,8 +933,13 @@ function errorsView(root, h, data, scope, reload, docked = false) {
     ? scope.type === 'lxc'
       ? { lxc: 'Container', task: 'Proxmox tasks' }
       : { task: 'Proxmox tasks' }
-    : { host: 'Host journal', task: 'Proxmox tasks', atlas: 'Atlas' };
-  const labels = { host: 'Host journal', task: 'Proxmox task', lxc: 'Container journal', atlas: 'Atlas' };
+    : { host: 'Host journal', task: 'Proxmox tasks', atlas: 'Atlas · all nodes' };
+  const labels = {
+    host: 'Host journal',
+    task: 'Proxmox task',
+    lxc: 'Container journal',
+    atlas: 'Atlas · all nodes',
+  };
   const grouped = new Map();
   for (const row of events.sort((a, b) => b.time - a.time)) {
     const k = JSON.stringify([row.group, row.source, row.message, row.warning, row.task?.upid]);
@@ -953,7 +963,7 @@ function errorsView(root, h, data, scope, reload, docked = false) {
  <div class="hr-toolbar">${find(h, docked ? 'Search logs' : 'Search errors or services')}${select(prefix + 'Severity', 'All levels', { error: 'Errors only', warning: 'Warnings only' }, 'all')}${select(prefix + 'Source', 'All sources', sources, 'all')}${select(prefix + 'Age', 'All loaded', { 3600: 'Last hour', 86400: 'Last 24 hours', 604800: 'Last 7 days' }, 'all')}${action('copyAll', i('Copy', 15) + 'Copy filtered')}</div>
  <div class="hr-log-notices"></div>
  <div class="hr-summary" role="status"></div><div class="hr-events"></div>
- ${note(h, scope ? (scope.type === 'lxc' ? 'Up to 120 journal entries and 100 tasks with warnings or errors. Repeated entries are grouped.' : 'Only Proxmox tasks appear here. Check logs inside the VM for operating system errors.') : 'Up to 200 host warnings and errors, 100 tasks with issues and 100 failed Atlas requests since restart. Select a container to see its journal.')}
+ ${note(h, scope ? (scope.type === 'lxc' ? 'Up to 120 journal entries and 100 tasks with warnings or errors. Repeated entries are grouped.' : 'Only Proxmox tasks appear here. Check logs inside the VM for operating system errors.') : 'Up to 200 journal entries and 100 tasks from this node. Atlas shows up to 100 failed requests across all nodes since restart.')}
  </section>`;
   const $ = (s) => root.querySelector(s),
     source = $('#' + prefix + 'Source'),
@@ -972,7 +982,9 @@ function errorsView(root, h, data, scope, reload, docked = false) {
   function describe(row) {
     const t = row.task;
     return [
-      stamp(row.time) + ' · ' + formatLevel(row.warning) + ' · ' + labels[row.group] + ' · ' + title,
+      [stamp(row.time), formatLevel(row.warning), labels[row.group], row.group === 'atlas' ? '' : title]
+        .filter(Boolean)
+        .join(' · '),
       row.source + ' · ' + row.message,
       row.count > 1
         ? 'Occurrences: ' + row.count + (row.times.length > 1 ? ' · ' + row.times.map(stamp).join(', ') : '')
@@ -1053,7 +1065,7 @@ function errorsView(root, h, data, scope, reload, docked = false) {
   draw(expanded);
 }
 export async function showReport(el, page, h, scope, setScope, filters) {
-  const { user, currentNode, request, esc } = h;
+  const { user, currentNode, esc } = h;
   const node = currentNode(),
     account = user();
   const token = (el.reportToken = Symbol());
@@ -1094,10 +1106,7 @@ export async function showReport(el, page, h, scope, setScope, filters) {
     ] +
     '</div>';
   try {
-    const data =
-      page === 'errors'
-        ? await readLogs(h, guest ? h.target(guest) : { node }, active)
-        : await request('/api/' + page, { node });
+    const data = await readReport(h, page, guest ? h.target(guest) : { node }, active);
     if (!active()) return;
     if (page === 'errors') errorsView(el, h, data, guest, reload);
     else if (page === 'startup') startupView(el, h, data, reload, active);
@@ -1258,8 +1267,9 @@ export function showSpace(g, h) {
 }
 
 const lastUpdates = new Map();
-export function clearUpdates() {
-  lastUpdates.clear();
+export function clearUpdates(node) {
+  if (node) lastUpdates.delete(node);
+  else lastUpdates.clear();
 }
 
 function verification(r) {
@@ -1272,8 +1282,7 @@ function verification(r) {
         Math.max(48, Math.floor((now() - r.metadata) / 3600)) +
         ' hours old. Refresh package lists on this machine.',
     );
-  if (now() - r.checked > 86400)
-    list.push('Last checked over 24 hours ago. Select “Check now” to refresh.');
+  if (now() - r.checked > 86400) list.push('Last checked over 24 hours ago. Select “Check now” to refresh.');
   if (r.issues?.length) list.push(...r.issues);
   if (!list.length && !r.verified)
     list.push('APT could not verify the local package versions. Check the machine’s package database.');
@@ -1353,7 +1362,7 @@ function packageDetails(r) {
 }
 
 function updatePage(root, h, active) {
-  const { i, esc, currentNode, request, target } = h;
+  const { i, esc, currentNode, target } = h;
   const node = currentNode(),
     includeContainers = canUseSudo(h);
   const machines = [
@@ -1367,8 +1376,8 @@ function updatePage(root, h, active) {
       .sort((a, b) => a.vmid - b.vmid),
   ];
   const label = (g) => (g.vmid ? name(g) + ' · ' + machine(g) : node + ' · Host');
-  const key = (g) => JSON.stringify([h.user(), false, node, g.vmid || null, g.name]);
-  const results = (g) => lastUpdates.get(key(g));
+  const key = (g) => JSON.stringify([h.user(), g.vmid || null, g.name]);
+  const results = (g) => lastUpdates.get(node)?.get(key(g));
   const headings = {
     available: ['Package', 'Installed', 'Available', 'Notes'],
     installed: ['Package and architecture', 'Installed version', 'Candidate / status'],
@@ -1387,9 +1396,6 @@ function updatePage(root, h, active) {
     `<div class="select"><select id="${id}" aria-label="${title}">${Object.entries(options)
       .map(([key, value]) => `<option value="${esc(key)}">${esc(value)}</option>`)
       .join('')}</select>${i('ChevronDown', 14)}</div>`;
-  const nodes = Object.fromEntries(
-    [node, ...(h.nodes?.() || []).filter((n) => n.status === 'online').map((n) => n.node)].map((n) => [n, n]),
-  );
   let pending = null,
     selected = 0,
     stop = false,
@@ -1403,7 +1409,7 @@ function updatePage(root, h, active) {
     generation = 0;
   root.innerHTML = `<section class="card hr-section hr-plan hr-updates">
     <div class="panelhead">
-     <div class="controls"><h2>Package updates</h2>${Object.keys(nodes).length > 1 ? picker('updatesNode', 'Node', nodes) : `<span class="hr-host">${esc(node)}</span>`}</div>
+     <div class="controls"><h2>Package updates</h2><span class="hr-host">${esc(node)}</span></div>
      <div class="controls">${action('stop', 'Stop after this machine', 'hidden')}${action('checkRemaining', 'Check unchecked')}<button type="button" data-hr="checkAll" class="primary">${i('RefreshCw', 15)}Check all</button></div>
     </div>
     <div class="hr-counts hr-coverage" aria-label="Filter machines by package status"></div>
@@ -1447,10 +1453,6 @@ function updatePage(root, h, active) {
     list = $('.hr-versions'),
     jump = $('.hr-jump');
   const button = (act) => $('[data-hr="' + act + '"]');
-  if ($('#updatesNode')) {
-    $('#updatesNode').value = node;
-    $('#updatesNode').onchange = (e) => h.go('updates', { node: e.target.value });
-  }
   const brief = (r) => {
     if (!r) return 'Not checked';
     if (r.error) return 'Check failed';
@@ -1705,6 +1707,8 @@ function updatePage(root, h, active) {
   async function run(indices) {
     if (pending !== null) return;
     stop = false;
+    if (!lastUpdates.has(node)) lastUpdates.set(node, new Map());
+    const cache = lastUpdates.get(node);
     let step = 0;
     for (const idx of indices) {
       if (stop || !active()) break;
@@ -1714,12 +1718,13 @@ function updatePage(root, h, active) {
       draw();
       let data;
       try {
-        data = await request('/api/updates', target(g));
+        data = await readReport(h, 'updates', target(g), active);
       } catch (e) {
         data = { error: e.message || 'This check did not complete.' };
       }
       if (!active()) return;
-      lastUpdates.set(key(g), data);
+      if (lastUpdates.get(node) !== cache) break;
+      cache.set(key(g), data);
     }
     pending = null;
     progress = '';

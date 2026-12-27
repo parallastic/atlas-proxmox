@@ -299,11 +299,11 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
     });
   };
   const retryHint =
-    type === 'lxc' && !t.hostPty
-      ? t.shell
-        ? 'This container may be out of free terminals. Close an unused console for it, then reconnect.'
-        : 'Reconnect or switch to the graphical console.'
-      : 'Reconnect to open a new shell.';
+    t.loginOnly
+      ? 'Check that the container has /usr/bin/script and /bin/login, then reconnect.'
+      : type === 'lxc' && !t.hostPty
+        ? 'Reconnect or switch to the graphical console.'
+        : 'Reconnect to open a new shell.';
   ws.onerror = () => fail('Terminal unavailable. ' + retryHint);
   ws.onclose = () => fail('Terminal disconnected. ' + retryHint);
 }
@@ -364,7 +364,7 @@ function configure({ prefs, toast, esc, tiles, reconnect }) {
       <p>Adaptive adjusts to your connection when possible. At original size, scroll to see the rest of a large desktop.</p>
       <p>Ctrl+C copies inside the remote desktop. Use Ctrl+V to paste from this device, or Shift+Insert to paste the remote clipboard where supported. If sharing fails, choose Paste and type a short line directly.</p>`
       }
-      ${t.hostPty ? '<p>Independent root shell via the host. Reconnecting opens a new session.</p>' : t.shell && t.g.type === 'lxc' ? '<p>Proxmox login. The container’s console mode and number of free terminals limit how many logins you can open.</p>' : ''}
+      ${t.loginOnly ? '<p>Independent login on a protected container. Use your container account. Reconnecting opens a new login prompt.</p>' : t.hostPty ? '<p>Independent root shell via the host. Reconnecting opens a new session.</p>' : ''}
       <div class="ac-commands">${t.g.type === 'lxc' && !t.shell ? `<button class="thin" data-switch>Use ${native ? 'graphical console' : 'text terminal'}</button>` : ''}
         <button class="thin" data-reconnect>Reconnect</button>${native ? '' : '<button class="thin" data-cad>Ctrl+Alt+Del</button>'}</div>`,
     );

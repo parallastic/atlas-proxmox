@@ -73,7 +73,7 @@ main() {
     fail 'This folder is not a Git checkout. For ZIP installs, keep a backup, clone https://github.com/parallastic/atlas-proxmox.git on main at the old path and copy .env and certs/ into it. Keep the same Compose project name. Run docker compose up --build -d once before using this updater.'
   fi
   command -v git >/dev/null || fail 'Install Git first.'
-  remote=$(git remote get-url origin 2>/dev/null) || fail 'Set origin to the private Atlas repository.'
+  remote=$(git remote get-url origin 2>/dev/null) || fail 'Set origin to the Atlas repository.'
   remote=${remote%/}
   case ${remote%.git} in
     https://github.com/parallastic/atlas-proxmox|git@github.com:parallastic/atlas-proxmox|ssh://git@github.com/parallastic/atlas-proxmox) ;;
@@ -83,7 +83,7 @@ main() {
   flock -n 9 || fail 'Another updater is running or flock is unavailable.'
   old=$(git rev-parse HEAD)
   clean "$old" || fail 'Use a clean main branch. Inspect git status and preserve any local changes first.'
-  echo 'Checking the private Atlas main branch…'
+  echo 'Checking the Atlas main branch…'
   git -c fetch.fsckObjects=true fetch --no-tags origin refs/heads/main:refs/remotes/origin/main ||
     fail 'Check your GitHub repository access and network connection. No update was applied.'
   next=$(git rev-parse --verify 'refs/remotes/origin/main^{commit}')

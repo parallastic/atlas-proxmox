@@ -25,6 +25,7 @@ export async function showServices(el, helpers, focusId = null) {
   const { i, esc, guests, currentNode, user, request, canMachine, openMachine } = helpers;
   const account = user(),
     node = currentNode();
+  const mapped = helpers.config?.()?.configuredNodes?.includes(node) ?? true;
   const manage = isOwner(helpers) && helpers.go;
   const nodeActions = manage
     ? `<button type="button" class="thin" data-sv="system">${i('Server', 15)}Node services</button><button type="button" class="thin" data-sv="startup">${i('Clock', 15)}Startup</button>`
@@ -47,7 +48,8 @@ export async function showServices(el, helpers, focusId = null) {
   const key = JSON.stringify([
     account,
     node,
-    false,
+    mapped,
+    helpers.hostRevision?.(node),
     list.map((g) => {
       const s = g.machine.machineSettings;
       return [g.id, g.name, g.running, s?.onboot, s?.startupOrder, s?.startupDelay, s?.shutdownTimeout];
@@ -78,7 +80,7 @@ export async function showServices(el, helpers, focusId = null) {
       <div class="controls"><button type="button" class="textbtn" data-sv="issues"></button>
       <button type="button" class="thin" data-sv="copy">${i('Copy', 15)}Copy filtered</button></div>
     </div>
-    <div class="sv-note">${i('Info', 15)}<span>Expand a container to see its running systemd services. Check the error log for failures.</span></div>
+    <div class="sv-note" role="status"></div>
     <div class="sv-line sv-columns"><span>Start order</span><span>Container</span><span>Start delay</span><span>Stop timeout</span><span>System services</span>
     <button type="button" class="textbtn" data-sv="all">Expand all</button></div>
     <div class="sv-list"></div>
@@ -98,6 +100,7 @@ export async function showServices(el, helpers, focusId = null) {
   let visible = [],
     busy = false,
     checked = 0,
+    hostIssue = '',
     focus = Number(focusId),
     updated = '',
     work;
@@ -129,19 +132,21 @@ export async function showServices(el, helpers, focusId = null) {
       ? 'Reading services…'
       : status === 'stopped'
         ? 'Start this container to see its running services.'
-        : status === 'unsupported'
-          ? 'Couldn’t list services. Check host access and make sure systemd is running in the container.'
-          : status !== 'ok'
-            ? 'Service details are unavailable. Refresh to try again.'
-            : !row.matches.length
-              ? 'No running system services reported.'
-              : '';
+        : hostIssue
+          ? hostIssue
+          : status === 'unsupported'
+            ? 'Couldn’t list services. Check host access and make sure systemd is running in the container.'
+            : status !== 'ok'
+              ? 'Check the container mapping and permissions on ' + node + ', then refresh.'
+              : !row.matches.length
+                ? 'No running system services reported.'
+                : '';
     const actions = `<div class="sv-unit-actions">
        ${canMachine(row.id, 'errors') ? '<button type="button" class="thin" data-sv="errors">' + i('TriangleAlert', 15) + 'Container errors</button>' : ''}
        ${row.running && canMachine(row.id, 'checkUpdates') ? '<button type="button" class="thin" data-sv="checkUpdates">' + i('ArrowDownToLine', 15) + 'Package updates</button>' : ''}
-       ${row.running && helpers.connectNode && status === 'unavailable' ? '<button type="button" class="thin" data-sv="connect">Host connection</button>' : ''}
+       ${!hostIssue && mapped && row.running && helpers.connectNode && status === 'unavailable' ? '<button type="button" class="thin" data-sv="connect">Host connection</button>' : ''}
      </div>`;
-    if (message) return actions + `<div class="sv-message">${message}</div>`;
+    if (message) return actions + `<div class="sv-message">${esc(message)}</div>`;
     return (
       actions +
       `<ul>${row.matches
@@ -182,11 +187,14 @@ export async function showServices(el, helpers, focusId = null) {
     const allOpen = visible.length && visible.every((g) => g.open);
     toggle.textContent = allOpen ? 'Collapse all' : 'Expand all';
     toggle.disabled = !visible.length;
-    const progress = busy
-      ? 'Checking ' + checked + ' of ' + list.length
-      : auto + ' at boot · ' + total + (total === 1 ? ' service' : ' services') + ' · ' + updated;
+    const progress = hostIssue
+      ? 'Service check unavailable'
+      : busy
+        ? 'Checking ' + checked + ' of ' + list.length
+        : auto + ' at boot · ' + total + (total === 1 ? ' service' : ' services') + ' · ' + updated;
     const count = visible.length === list.length ? list.length : visible.length + ' of ' + list.length;
-    find('.sv-progress').textContent = count + (list.length === 1 ? ' container · ' : ' containers · ') + progress;
+    find('.sv-progress').textContent =
+      count + (list.length === 1 ? ' container · ' : ' containers · ') + progress;
     body.innerHTML =
       visible
         .map((row) => {
@@ -257,15 +265,52 @@ export async function showServices(el, helpers, focusId = null) {
     if (busy || !valid()) return;
     checked = 0;
     busy = refresh.disabled = true;
+    hostIssue = '';
+    for (const row of list) row.data = null;
+    const note = find('.sv-note');
+    note.textContent = 'Checking host access on ' + node + '…';
     render();
-    const queue = list.slice().sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
+    // Every running container on this node uses the same pinned host connection.
+    // Check it once rather than running a failed scan for every container.
+    if (list.some((row) => row.running)) {
+      if (!mapped) hostIssue = 'Add ' + node + ' to the Atlas host map to read its container services.';
+      else if (helpers.isNodeConnected) {
+        try {
+          if (!(await helpers.isNodeConnected(node)))
+            hostIssue = 'Connect to ' + node + ' to read its container services.';
+        } catch {
+          hostIssue = 'Could not verify host access on ' + node + '. Check your permissions and refresh.';
+        }
+      }
+    }
+    if (!valid()) return;
+    note.innerHTML = hostIssue
+      ? i('Server', 16) +
+        '<span>' +
+        esc(hostIssue) +
+        '</span>' +
+        (mapped && helpers.connectNode
+          ? '<button type="button" class="thin" data-sv="connect">Connect host</button>'
+          : '')
+      : i('Info', 15) +
+        '<span>Expand a container to see its running systemd services. Check the error log for failures.</span>';
+    if (hostIssue) {
+      for (const row of list) row.data = { status: row.running ? 'unavailable' : 'stopped', services: [] };
+    }
+    const queue = hostIssue
+      ? []
+      : list.slice().sort((a, b) => Number(b.id === focus) - Number(a.id === focus));
     async function worker() {
       while (queue.length && valid()) {
         const row = queue.shift();
         try {
-          const result = await withSlot(() => (valid() ? request('/api/services', { node, vmid: row.id }) : null));
+          const result = await withSlot(() =>
+            valid() ? request('/api/services', { node, vmid: row.id }) : null,
+          );
           if (!valid()) return;
           row.data = { ...result, services: Array.isArray(result?.services) ? result.services : [] };
+          if (['ok', 'unsupported', 'stopped'].includes(row.data.status))
+            row.running = row.data.status !== 'stopped';
         } catch {
           if (!valid()) return;
           row.data = { status: 'unavailable', services: [] };
@@ -328,7 +373,10 @@ export async function showServices(el, helpers, focusId = null) {
           ),
         ].join('\n'),
       );
-    if (op === 'connect') return helpers.connectNode(node);
+    if (op === 'connect' && !busy)
+      return helpers.connectNode(node, () => {
+        if (valid()) work = load();
+      });
     if (manage && ['system', 'startup'].includes(op)) return helpers.go(op, { node });
     if (op === 'issues') {
       filter.value = filter.value === 'unavailable' ? 'all' : 'unavailable';

@@ -345,10 +345,21 @@ test('container and node terminals through the Atlas API and two WebSockets', { 
     ws.send(JSON.stringify({ ack: 6 }));
     await once(ws, 'close');
   });
+  await t.test('racing reservations cannot mirror the same LXC even across sessions', async () => {
+    const [a, b] = await Promise.all([reserve(), reserve()]);
+    const first = connect(a.id);
+    await once(first, 'message');
+    assert.match((await once(connect(b.id), 'error'))[0].message, /403/);
+    assert.equal((await api('terminal', target, alternate)).status, 409);
+    first.close();
+    await once(first, 'close');
+  });
   await t.test('logout closes both ends and invalidates unused reservations', async () => {
     const ws = connect((await reserve()).id);
     await once(ws, 'message');
-    const reserved = await reserve();
+    assert.equal((await api('terminal', target, alternate)).status, 409);
+    const reserved = (await api('terminal', { ...target, vmid: 124 }, cookie)).data;
+    assert.match(reserved.id, /^[\w-]{43}$/);
     const done = Promise.all([once(ws, 'close'), once(streams.at(-1).socket, 'close')]);
     assert.equal((await api('logout', {}, cookie)).status, 200);
     await done;

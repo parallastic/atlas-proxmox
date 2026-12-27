@@ -17,6 +17,7 @@ export function createWorkspace({
   toast,
   guests,
   nodes = () => [],
+  currentNode = () => '',
   config,
   user,
   openFiles,
@@ -55,14 +56,15 @@ export function createWorkspace({
       (base === id || /^#([2-9]|1[0-3])$/.test(id.slice(base.length)))
     );
   };
-  const canDuplicate = (g) => g.type === 'node' || g.type === 'lxc';
-  // A second Proxmox console has the same ACLs as the first. Only the
-  // separately authorized host transport can request a root PTY.
+  // Proxmox attaches repeat LXC termproxy requests to the same dtach session.
+  // Numbered tiles must use their own host PTY, including restored layouts.
+  const canDuplicate = (g) => g.type === 'node' || canUseHostPty(g);
+  const protectedLogin = (g) => !!config().protectedIds?.includes(Number(g.vmid));
+  const ptyLabel = (g) => protectedLogin(g) ? 'Independent container login' : 'Independent root shell via host';
   function canUseHostPty(g) {
     return (
       g.type === 'lxc' &&
       config().independentShellEnabled &&
-      !config().protectedIds?.includes(Number(g.vmid)) &&
       config().configuredNodes?.includes(g.node)
     );
   }
@@ -70,8 +72,8 @@ export function createWorkspace({
     g.type === 'qemu'
       ? 'Add terminal · choose a host or container'
       : canUseHostPty(g)
-        ? 'Add terminal · independent root shell via ' + g.node
-        : 'Add terminal · Proxmox login on ' + name(g);
+        ? 'Add terminal · ' + ptyLabel(g) + ' · ' + g.node
+        : g.type === 'node' ? 'Add terminal · ' + name(g) : 'Add terminal · choose another machine';
   const titleFor = (t) => name(t.g) + (t.shell ? ' #' + t.shell : '');
   const panelTarget = (t) => (t.shell ? { ...t.g, consoleId: t.id } : t.g);
   const hostRows = () =>
@@ -122,6 +124,7 @@ export function createWorkspace({
       <dialog class="ac-picker" aria-labelledby="ac-title"><div class="modalhead">
         <h2 id="ac-title">Add console</h2>${button('dismiss', i('X'), 'Close console picker')}</div>
         <div class="modalbody"><label class="filter finder">${i('Search', 17)}<input type="search" placeholder="Find a host, container or VM" aria-label="Find a host, container or VM" autocomplete="off"></label>
+        <div class="select ac-scope" hidden><select id="consoleNode" aria-label="Filter consoles by node"></select>${i('ChevronDown', 14)}</div>
         <div class="ac-hosts"></div><div class="ac-choices"></div><p class="ac-note"></p></div></dialog>`;
     grid = desk.querySelector('.ac-grid');
     picker = desk.querySelector('.ac-picker');
@@ -145,6 +148,7 @@ export function createWorkspace({
       { signal: hooks.signal },
     );
     chooser.oninput = renderChoices;
+    picker.querySelector('#consoleNode').onchange = renderChoices;
     chooser.onkeydown = (e) => {
       if (e.key === 'Enter') {
         const match = choices.querySelector('button:not(:disabled)');
@@ -194,7 +198,7 @@ export function createWorkspace({
   function identify(t) {
     const meta = t.el.querySelector('.ac-meta');
     meta.querySelector('h2').textContent = titleFor(t);
-    const mode = t.hostPty ? 'Independent root shell via host' : t.native ? 'Proxmox terminal' : 'Display';
+    const mode = t.hostPty ? ptyLabel(t.g) : t.native ? 'Proxmox terminal' : 'Display';
     meta.title = titleFor(t) + ' · ' + label(t.g) + ' · ' + mode;
   }
 
@@ -285,8 +289,21 @@ export function createWorkspace({
 
   function renderChoices() {
     const q = chooser.value.trim().toLowerCase();
+    const select = picker.querySelector('#consoleNode');
+    const names = [...new Set(nodes().map((n) => n.node))].sort();
+    const markup = '<option value="">All nodes</option>' +
+      names.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
+    if (!picker.open || select._html !== markup) {
+      const selected = picker.open ? select.value : currentNode();
+      select.innerHTML = markup;
+      select._html = markup;
+      select.value = names.length > 1 && names.includes(selected) ? selected : '';
+      select.parentElement.hidden = names.length < 2;
+    }
+    const inScope = (g) => !select.value || select.value === g.node;
     const hosts = picker.querySelector('.ac-hosts');
     const htmlHosts = hostRows()
+      .filter(inScope)
       .filter((g) => (name(g) + ' ' + label(g)).toLowerCase().includes(q))
       .map((g) => {
         const exists = !!primaryFor(g.vmid);
@@ -300,6 +317,7 @@ export function createWorkspace({
     }
     hosts.hidden = !htmlHosts;
     const rows = guests()
+      .filter(inScope)
       .filter((g) => ['qemu', 'lxc'].includes(g.type) && !g.template && g.status === 'running')
       .sort((a, b) => a.vmid - b.vmid)
       .filter((g) => (name(g) + ' ' + label(g)).toLowerCase().includes(q));
@@ -310,7 +328,7 @@ export function createWorkspace({
           const reason = locked(g) ? 'Protected' : exists && !canDuplicate(g) ? 'Open' : '';
           return `<button type="button" data-desk="choose" data-ac-id="${esc(g.vmid)}" ${reason ? 'disabled' : ''}>
         <span class="type ${g.type}">${i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 16)}</span>
-        <span>${esc(name(g))}<small>${esc(label(g))}${exists && !reason ? (canUseHostPty(g) ? ' · Independent root shell via host' : ' · Proxmox login') : ''}</small></span>
+        <span>${esc(name(g))}<small>${esc(label(g))}${exists && !reason ? ' · ' + ptyLabel(g) : ''}</small></span>
         ${reason ? `<small>${reason}</small>` : exists ? '<small class="ac-again">+ New shell</small>' : i('ChevronRight', 16)}</button>`;
         })
         .join('') || (htmlHosts ? '' : '<div class="empty">No online hosts or running machines match</div>');
@@ -397,7 +415,6 @@ export function createWorkspace({
           standalone,
           filesOrder: entry?.filesOrder === 1 ? 1 : 0,
           primary: entry?.primary === true,
-          pveLogin: entry?.pveLogin === true,
         });
       }
       return [...saved.values()];
@@ -725,7 +742,7 @@ export function createWorkspace({
     setWall(!desk.classList.contains('wall-mode'));
   }
 
-  function add(g, { restore = false, duplicate = false, savedId, savedMain = false, pveLogin = false } = {}) {
+  function add(g, { restore = false, duplicate = false, savedId, savedMain = false } = {}) {
     if (!desk) return;
     g = g && find(g.vmid);
     if (!available(g))
@@ -786,7 +803,8 @@ export function createWorkspace({
     const t = {
       id,
       shell: Number(id.split('#')[1]) || null,
-      hostPty: id !== base && !pveLogin && !!canUseHostPty(g),
+      hostPty: id !== base && g.type === 'lxc',
+      loginOnly: id !== base && g.type === 'lxc' && protectedLogin(g),
       primary: !main || (restore && (id === base || (savedMain && main.shell !== null))),
       g,
       el,
@@ -893,7 +911,7 @@ export function createWorkspace({
             if (connected || t.version !== attempt || !t.el.isConnected) return;
             t.message.insertAdjacentHTML(
               'beforeend',
-              '<small>Connect to the host, then try opening the root shell again.</small>' +
+              '<small>Connect to the host, then reopen this terminal.</small>' +
                 button('connect-node', 'Connect to ' + esc(node), 'Connect to host ' + node, 'primary'),
             );
           });
@@ -1000,7 +1018,6 @@ export function createWorkspace({
             const panel = t.panel?.dataset.kind;
             if (['files', 'errors'].includes(panel)) entry.panel = panel;
             if (t.primary && t.shell) entry.primary = true;
-            if (t.shell && t.g.type === 'lxc' && !t.hostPty) entry.pveLogin = true;
             if (pinned) {
               const store = (key, field, order) => {
                 const slot = pinned.ids.indexOf(key);
@@ -1029,8 +1046,8 @@ export function createWorkspace({
         if (tiles.size) return;
         const saved = savedLayout();
         const ready = saved.map((entry) => ({ ...entry, g: find(entry.id) })).filter(({ g }) => available(g));
-        for (const { g, id, primary, pveLogin } of ready)
-          add(g, { restore: true, savedId: id, savedMain: primary, pveLogin });
+        for (const { g, id, primary } of ready)
+          add(g, { restore: true, savedId: id, savedMain: primary });
         const pins = saved
           .flatMap((e) => [
             [e.id, e.dock, e.order],

@@ -15,7 +15,7 @@ export async function showInfrastructure(el, view, h) {
     firewall = view === 'firewall';
   const scopes = [
     ['node', 'Node · ' + node],
-    ...(firewall ? [['cluster', 'Datacenter']] : []),
+    ...(firewall ? [['cluster', 'Datacenter · all nodes']] : []),
     ...machines.map((g) => [
       String(g.vmid),
       h.displayName(g) + ' · ' + (g.type === 'qemu' ? 'VM ' : 'LXC ') + g.vmid,
@@ -36,8 +36,7 @@ export async function showInfrastructure(el, view, h) {
     data,
     base;
   const machine = () => machines.find((g) => String(g.vmid) === scope);
-  const title = () => scopes.find(([k]) => k === scope)?.[1] || node;
-  const valid = () => el.isConnected && h.currentNode() === node && account === h.user();
+  const title = () => (scopes.find(([k]) => k === scope)?.[1] || node) + (machine() ? ' · ' + node : '');
   const filters = system
     ? [
         ['', 'All states'],
@@ -61,7 +60,9 @@ export async function showInfrastructure(el, view, h) {
         ];
   el.innerHTML = `<section class="ix"><div class="ix-nav">${system ? button('services', 'Container services') + button('startup', 'Startup order') : select('scope', scopes, scope, 'Network or firewall target') + button(network ? 'firewall' : 'network', network ? 'Firewall rules' : 'Network adapters')}<span class="ix-spacer"></span><small data-time role="status"></small>${button('refresh', 'Refresh')}</div>
  <div data-summary></div><section class="card ix-main"><div class="ix-nav"><h2>${network ? 'Interfaces' : system ? 'Node services' : 'Rule order'}</h2><span class="ix-count"></span><span class="ix-spacer"></span><label class="filter">${i('Search', 15)}<input type="search" placeholder="${network ? 'Name, address or bridge' : system ? 'Service or description' : 'Port, address or comment'}" aria-label="Filter report"></label>${select('status', filters, '', 'Filter status')}</div><div data-grid></div></section><div data-after></div></section>`;
-  const $ = (q) => el.querySelector(q),
+  const root = el.querySelector('.ix'),
+    valid = () => root.isConnected && h.currentNode() === node && account === h.user(),
+    $ = (q) => root.querySelector(q),
     summary = $('[data-summary]'),
     grid = $('[data-grid]'),
     after = $('[data-after]'),
@@ -175,7 +176,7 @@ export async function showInfrastructure(el, view, h) {
     );
   }
   function draw() {
-    if (!data) return;
+    if (!valid() || !data) return;
     const q = search.value.trim().toLowerCase(),
       f = status.value;
     const rows = (system ? data.units : network ? (machine() ? data.adapters : data.links) : data.rules).filter(
@@ -256,14 +257,22 @@ export async function showInfrastructure(el, view, h) {
       );
   }
   async function load() {
+    if (!valid()) return;
     const ticket = ++requestId,
       m = machine(),
       type = m?.type || scope;
+    if (network) {
+      status.options[0].textContent = m ? 'All adapters' : 'All interfaces';
+      status.querySelector('[value="bridge"]').disabled = !!m;
+    }
     base = { node, view, type, ...(m ? { vmid: m.vmid } : {}) };
     stamp.textContent = 'Checking…';
     const old = data;
     data = null;
-    if (!old) grid.innerHTML = '<div class="ix-skeleton"></div>';
+    if (!old) {
+      $('.ix-count').textContent = '';
+      grid.innerHTML = '<div class="ix-skeleton"></div>';
+    }
     $('[data-ix="refresh"]').disabled = true;
     try {
       const result = await h.request('/api/infrastructure', base);
@@ -276,6 +285,7 @@ export async function showInfrastructure(el, view, h) {
       if (!valid() || ticket !== requestId) return;
       summary.replaceChildren();
       after.replaceChildren();
+      $('.ix-count').textContent = '';
       stamp.textContent = 'Unavailable';
       grid.innerHTML = `<p class="ix-note bad">${e(err.message)}</p>`;
     } finally {
@@ -285,11 +295,12 @@ export async function showInfrastructure(el, view, h) {
   function dialog(title, body) {
     modal(e(title), `<div class="ix-dialog">${body}</div>`, 'ix-modal');
     const d = overlay.querySelector('.ix-dialog');
+    d.targetScope = base;
     d.addEventListener('click', handle);
     return d;
   }
   function validDialog(d) {
-    return valid() && overlay.open && overlay.contains(d);
+    return valid() && overlay.open && overlay.contains(d) && d.targetScope === base;
   }
   const options = ['ACCEPT', 'DROP', 'REJECT'];
   const input = (name, value = '', ph = '') =>
@@ -432,6 +443,8 @@ export async function showInfrastructure(el, view, h) {
   function handle(ev) {
     const b = ev.target.closest('[data-ix]');
     if (!b || !valid() || b.disabled) return;
+    const d = b.closest('.ix-dialog');
+    if (d && !validDialog(d)) return;
     const key = b.dataset.ix,
       id = b.dataset.index;
     if (key === 'refresh') return load();
@@ -477,6 +490,7 @@ export async function showInfrastructure(el, view, h) {
   status.onchange = draw;
   if (!system)
     $('[name=scope]').onchange = (ev) => {
+      if (!valid()) return;
       scope = ev.target.value;
       h.setInfrastructureFocus?.(scope);
       summary.replaceChildren();
@@ -486,7 +500,7 @@ export async function showInfrastructure(el, view, h) {
       status.value = '';
       load();
     };
-  el.onclick = handle;
+  root.onclick = handle;
   // Bind only within this dialog. A previous page must never handle the next dialog.
   await load();
 }

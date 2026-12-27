@@ -51,6 +51,7 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_CONSOLE` | 1 | Machine consoles require `VM.Console`. The workspace holds 12 panes. Each relay separately permits up to 12 open or reserved connections per username. |
 | `ENABLE_POWER` | 0 | Start, graceful shutdown and restart for containers and VMs. Allows `root@pam` to hard reset a running VM. |
 | `ENABLE_NODE_RESTART` | 0 | Restart a Proxmox node. Requires `ENABLE_POWER=1`, `root@pam` and typed confirmation. |
+| `ENABLE_MACHINE_CREATE` | 0 | Let owners create VMs from ISO images and unprivileged containers from templates. Starting immediately requires `ENABLE_POWER=1`. |
 | `ENABLE_MACHINE_SETTINGS` | 0 | Allow `root@pam` to review and edit supported machine settings. Includes descriptions independently of the notes switch. |
 | `ENABLE_SNAPSHOT` | 0 | Create snapshots where supported. Delete snapshots in Proxmox. |
 | `ENABLE_BACKUP` | 0 | Allow `root@pam` to run a backup to an active backup store. |
@@ -61,8 +62,9 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_NETWORK_ADMIN` | 0 | Stage bridges and edit NICs. Editing NICs also requires machine settings. |
 | `ENABLE_FIREWALL_ADMIN` | 0 | Manage rules and machine policy. |
 | `ENABLE_SERVICE_ADMIN` | 0 | Offer reviewed actions on selected node services. |
-| `ENABLE_EXTRA_SHELLS` | 0 | Allow additional independent LXC root sessions through host access. |
+| `ENABLE_EXTRA_SHELLS` | 0 | Allow extra owner sessions through a mapped host connection. Protected containers require a separate container login. |
 | `ENABLE_PROFILE` | 0 | Edit first name, last name, email and comment for permitted users. Account creation and PVE passwords use a separate switch. |
+| `ENABLE_MEDIA_DELETE` | 0 | Let owners delete installation images and container templates from storage, independently of uploads. |
 | `ENABLE_UPLOAD` | 0 | Send supported files to compatible Proxmox storage. |
 | `ENABLE_FILE_DISCS` | 0 | Create and mount a read-only data ISO on an eligible VM. Also requires `ENABLE_UPLOAD=1`. |
 | `UPLOAD_MAX_BYTES` | 4294967296 | Per-file storage and SFTP upload cap, 4 GiB by default. |

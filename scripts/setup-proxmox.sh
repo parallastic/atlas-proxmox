@@ -63,7 +63,7 @@ atlas_send_lxc() (
   local -a files=(setup.sh scripts/setup-ui.sh scripts/setup-proxmox.sh scripts/setup-native.sh .env.example
     Dockerfile compose.yaml package.json package-lock.json LICENSE LICENSE-Lucide.txt
     src/audit.mjs src/login-limit.mjs src/authority.mjs src/console.mjs src/disk-growth.mjs src/file-access.mjs src/health.mjs src/host-bridge.mjs
-    src/idle.mjs src/infrastructure.mjs src/lxc-read-only.mjs src/machine.mjs src/manage.mjs src/operations.mjs src/recovery.mjs src/release.mjs
+    src/idle.mjs src/infrastructure.mjs src/lxc-read-only.mjs src/machine.mjs src/manage.mjs src/media.mjs src/operations.mjs src/provision.mjs src/recovery.mjs src/release.mjs
     server.mjs src/sftp.mjs src/space.mjs src/storage.mjs src/terminal.mjs src/transfers.mjs src/updates.mjs
     src/vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
   [[ ! -L scripts && ! -L src && ! -L public ]] || fail 'Unsafe release directory.'

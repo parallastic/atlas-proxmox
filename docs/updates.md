@@ -23,6 +23,8 @@ Review the changes, then follow the steps for your installation.
 
 ## Optional release notifications
 
+The optional checker uses a read-only deploy key even for public repositories. If you don’t manage the GitHub repository, use the HTTPS checkout and manual updates above.
+
 A separate systemd timer checks GitHub about once an hour. Visible owner tabs read the local status every five minutes. Clicking the version reads that file again. These checks don’t install anything, extend your session or type into a terminal. GitHub sees the checker’s network address. Atlas sends no Proxmox credentials, machine names or inventory.
 
 Run setup from a trusted copy of the release **on the machine running Atlas**. You’ll need systemd, Git, Python 3.10 or later, the OpenSSH client and util-linux. Keep the original Git checkout and its credentials for installing updates.

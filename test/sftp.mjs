@@ -172,6 +172,8 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
           const channel = open();
           channel.on('error', () => {});
           if (
+            info.command === '/usr/bin/lxc-attach -n 102 --clear-env -- /usr/bin/script -qec /bin/login /dev/null' ||
+            info.command === '/usr/bin/sudo -n -- /usr/local/libexec/atlas-host login 102' ||
             /^(?:\/usr\/sbin\/pct enter|\/usr\/bin\/sudo -n -- \/usr\/local\/libexec\/atlas-host shell) [0-9]+$/.test(
               info.command,
             )
@@ -959,6 +961,36 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       }
     },
   );
+  await t.test('protected LXC terminals use isolated login prompts and never inherit root or another PTY', async () => {
+    const env = { ...autoOptions.env, ENABLE_EXTRA_SHELLS: '1', ATLAS_OWNERS: 'tester@pam', ATLAS_SUDO_USERS: 'tester@pam' };
+    const app = createFiles({ ...autoOptions, env });
+    const owner = { username: 'tester@pam', atlasOwner: true, hostAccess: true, sudoEnabled: true };
+    for (const user of [{ ...root }, owner]) {
+      try {
+        gate.helper = { ok: true, owner: true, shells: true, logins: true, write: [], readOnly: [102], pythonReadOnly: [] };
+        assert.ok(await app.signIn(user, 'sample'));
+        const start = commands.length;
+        const open = () => app.extraShell(user, 'pve', 102);
+        const first = await open();
+        const second = await open();
+        const expected = user === owner
+          ? '/usr/bin/sudo -n -- /usr/local/libexec/atlas-host login 102'
+          : '/usr/bin/lxc-attach -n 102 --clear-env -- /usr/bin/script -qec /bin/login /dev/null';
+        assert.deepEqual(commands.slice(start).filter((c) => !c.endsWith('atlas-host check')), [expected, expected]);
+        const echoed = [once(first, 'data'), once(second, 'data')];
+        first.write('left\x03');
+        second.write('right\x1a');
+        assert.deepEqual((await Promise.all(echoed)).map(([v]) => v.toString()), ['left\x03', 'right\x1a']);
+        first.close();
+        second.close();
+      } finally {
+        user.expired = true;
+        app.prune();
+        delete gate.helper;
+        delete gate.pty;
+      }
+    }
+  });
   await t.test('named owners require current, explicitly shell-enabled host helpers', async () => {
     const env = { ...autoOptions.env, ATLAS_OWNERS: 'tester@pam', ATLAS_SUDO_USERS: 'tester@pam' };
     const app = createFiles({ ...autoOptions, env });

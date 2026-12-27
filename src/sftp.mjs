@@ -93,6 +93,7 @@ function loadTargets(env) {
           targets.set('lxc:' + cid, {
             ...target,
             container: cid,
+            protected: blocked.has(cid),
             readOnly: blocked.has(cid) && !writes.includes(cid),
             fileOverride: writes.includes(cid),
             python,
@@ -116,6 +117,7 @@ function sudoCommand(action, id) {
     ![
       'check',
       'shell',
+      'login',
       'files',
       'files-ro',
       'host-files',
@@ -220,6 +222,7 @@ export function createFiles({
         return {
           owner: v.owner,
           shells: v.shells === true,
+          logins: v.logins === true,
           write: new Set(v.write),
           readOnly: new Set(v.readOnly),
           python: new Set(v.pythonReadOnly),
@@ -1284,23 +1287,26 @@ export function createFiles({
     const access = await containerAccess(session, node, id);
     check(access, 403, 'Check the LXC mapping, host access, Sys.Console and VM.Console permissions.');
     const { target, record } = access;
+    // Never elevate a protected LXC through a file permission override.
+    // Its independent PTY starts the container's own login program.
+    const loginOnly = target.protected && env.ENABLE_EXTRA_SHELLS === '1';
     const authorized = () => {
       const mapped = targets.get('lxc:' + id);
       return (
         isActive(session) &&
         owner() &&
         hostFor(session, node) === record &&
-        !target.readOnly &&
-        !mapped.readOnly &&
-        !mapped.python &&
-        !mapped.fileOverride
+        mapped?.node === node &&
+        (loginOnly
+          ? mapped.protected
+          : !mapped.protected && !target.readOnly && !mapped.readOnly && !mapped.python && !mapped.fileOverride)
       );
     };
     check(authorized(), 403, 'Independent shells require a writable, unprotected LXC.');
     if (!isRoot(session)) {
       const status = await limits(session, record);
-      check(status?.owner && status.write.has(id), 403, 'This host has not enabled owner access to this LXC.');
-      check(status.shells, 403, 'Update the Atlas host helper, enable independent shells and sign in again.');
+      check(status?.owner && (loginOnly || status.write.has(id)), 403, 'This host has not enabled owner access to this LXC.');
+      check(loginOnly ? status.logins : status.shells, 403, 'Update the Atlas host helper and sign in again to open independent terminals.');
     }
     const guests = await pve('/cluster/resources?type=vm', session);
     check(
@@ -1310,7 +1316,11 @@ export function createFiles({
     );
     check(authorized(), 403, 'Host or LXC access changed. Reconnect to this host.');
     if (dryRun) return true;
-    const command = isRoot(session) ? '/usr/sbin/pct enter ' + id : sudoCommand('shell', id);
+    const command = !isRoot(session)
+      ? sudoCommand(loginOnly ? 'login' : 'shell', id)
+      : loginOnly
+        ? '/usr/bin/lxc-attach -n ' + id + ' --clear-env -- /usr/bin/script -qec /bin/login /dev/null'
+        : '/usr/sbin/pct enter ' + id;
     return new Promise((resolve, reject) => {
       let expired = false;
       const timer = setTimeout(() => {
