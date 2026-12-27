@@ -114,7 +114,7 @@ test(`LXC ${operation} stages the nested installer and complete runtime without 
   const files = new Set(result.stdout.trim().split('\n'));
   const modules = readdirSync(new URL('src/', root)).filter((name) => name.endsWith('.mjs'));
   const assets = readdirSync(new URL('public/', root)).filter((name) => /\.(?:js|css|html|svg)$/.test(name));
-  for (const name of ['setup.sh', 'scripts/setup-ui.sh', 'scripts/setup-proxmox.sh', 'scripts/setup-native.sh',
+  for (const name of ['setup.sh', 'setup-release.sh', 'atlas-release.py', 'scripts/setup-ui.sh', 'scripts/setup-proxmox.sh', 'scripts/setup-native.sh',
     'scripts/setup-connection.sh', 'scripts/setup-check.mjs', 'scripts/setup-host.py', 'server.mjs', 'package.json', 'package-lock.json',
     ...assets.map((name) => 'public/' + name), ...modules.map((name) => 'src/' + name)]) assert.ok(files.has(name), name);
   for (const name of ['.env', 'targets.json', 'ca.pem', 'setup-native.sh', ...modules])

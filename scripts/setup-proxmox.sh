@@ -48,6 +48,7 @@ atlas_existing_lxc() {
   else
     atlas_text 'This updates a native wizard installation and restarts Atlas.'
     atlas_text 'Open consoles will disconnect and users will sign in again.'
+    atlas_note 'Atlas checks GitHub for signed releases unless you disabled checks. You choose when to install.'
     pct exec "$id" --keep-env 0 -- test -f /opt/atlas/.atlas-native-v1 ||
       fail 'Choose a container installed by the native Atlas installer.'
   fi
@@ -60,7 +61,7 @@ atlas_existing_lxc() {
 atlas_send_lxc() (
   local id=$1 work token terminal=linux script=setup.sh arg=--native f
   local -a cmd=(pct exec "$id" --keep-env 0 --)
-  local -a files=(setup.sh scripts/setup-ui.sh scripts/setup-proxmox.sh scripts/setup-native.sh scripts/setup-connection.sh scripts/setup-check.mjs scripts/setup-host.py .env.example
+  local -a files=(setup.sh setup-release.sh atlas-release.py scripts/setup-ui.sh scripts/setup-proxmox.sh scripts/setup-native.sh scripts/setup-connection.sh scripts/setup-check.mjs scripts/setup-host.py .env.example
     Dockerfile compose.yaml package.json package-lock.json LICENSE LICENSE-Lucide.txt
     src/addresses.mjs src/audit.mjs src/login-limit.mjs src/authority.mjs src/console.mjs src/disk-growth.mjs
     src/file-access.mjs src/file-attributes.mjs src/health.mjs src/host-bridge.mjs

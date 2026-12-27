@@ -5,6 +5,9 @@ import { isOwner } from './access.js';
 const version = /^(?:0|[1-9]\d{0,15})(?:\.(?:0|[1-9]\d{0,15})){2}$/;
 const valid = (v) =>
   typeof v === 'string' && version.test(v) && v.split('.').every((n) => Number.isSafeInteger(Number(n)));
+const signedHelper = helper => helper === 2 || helper === 3;
+const validNode = node => typeof node === 'string' && /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(node);
+const validId = vmid => Number.isInteger(vmid) && vmid >= 100 && vmid <= 999999999;
 const newer = (a, b) => {
   const parts = b.split('.').map(Number);
   return (
@@ -27,39 +30,60 @@ function statusOf(data, fallback) {
   if (['disabled', 'stale', 'unavailable'].includes(status)) return { ...unknown, status };
   if (!valid(latest) || !checkedAt) return unknown;
   const expected = latest === installed ? 'current' : newer(latest, installed) ? 'available' : 'ahead';
-  if (status === 'pending' && data.helper === 2 && expected === 'available')
+  if (status === 'pending' && signedHelper(data.helper) && expected === 'available')
     return { installed, checkedAt, latest, status };
   if (status !== expected) return unknown;
   if (status !== 'available') return { installed, checkedAt, latest, status };
-  const target =
-    typeof node === 'string' &&
-    /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/i.test(node) &&
-    Number.isInteger(vmid) &&
-    vmid >= 100 &&
-    vmid <= 999999999;
+  const target = validNode(node) && validId(vmid);
+  const wizard = mode === 'native' && data.helper === 3;
+  const direct = mode === 'lxc' || wizard;
   if (
+    Object.hasOwn(data, 'error') ||
     !['lxc', 'native', 'compose'].includes(mode) ||
-    (mode !== 'lxc' && target) ||
-    (Object.hasOwn(data, 'helper') && data.helper !== 2) ||
-    (data.helper === 2 && (data.signed !== true || typeof data.docsOnly !== 'boolean' ||
-      (data.docsOnly && mode !== 'lxc'))) ||
-    (!target && (node != null || vmid != null)) ||
+    (!direct && target) ||
+    (Object.hasOwn(data, 'helper') && !signedHelper(data.helper)) ||
+    (signedHelper(data.helper) && (data.signed !== true || typeof data.docsOnly !== 'boolean' ||
+      (data.docsOnly && !direct))) ||
+    (!target && (node !== null || vmid !== null)) ||
     typeof commit !== 'string' ||
     !/^[a-f\d]{40}$/.test(commit) ||
     /^0+$/.test(commit)
   )
     return unknown;
 
-  const prefix = mode === 'lxc' && target ? 'pct exec ' + vmid + ' -- ' : '';
   // The source updater exits successfully on cancellation, too. Launch the
   // native wizard only if the checkout is actually at the reviewed commit.
   const command =
-    mode === 'lxc'
-      ? prefix + '/usr/local/sbin/atlas-upgrade --expect ' + commit
+    direct
+      ? '/usr/local/sbin/atlas-upgrade --expect ' + commit
       : mode === 'native'
         ? `bash update.sh --source-only --expect ${commit} && test "$(git rev-parse HEAD)" = ${commit} && bash setup.sh --update-lxc`
         : 'bash update.sh --expect ' + commit;
-  return { installed, checkedAt, latest, status, command, node: prefix ? node : null, vmid };
+  return { installed, checkedAt, latest, status, command, node, vmid, wizard };
+}
+
+// Resolve from the full cluster inventory at display and copy time. The node
+// selected in the sidebar is unrelated to the location of the Atlas service.
+function placement(h, info, selected) {
+  let { command, node, vmid } = info;
+  let choices = [];
+  if (info.wizard && !node) {
+    const ids = h.config().atlasServiceIds ?? [];
+    const unique = new Map();
+    for (const guest of h.guests()) {
+      if (!validId(guest.vmid)) continue;
+      unique.set(guest.vmid, unique.has(guest.vmid) ? null : guest);
+    }
+    const running = [...unique.values()].filter(g =>
+      g?.type === 'lxc' && g.status === 'running' && !g.template && validNode(g.node));
+    if (Array.isArray(ids) && !ids.length) choices = running;
+    const target = Array.isArray(ids) && ids.length === 1
+      ? running.find(g => g.vmid === ids[0])
+      : choices.find(g => g.vmid === selected?.vmid && g.node === selected.node);
+    if (target) ({ node, vmid } = target);
+  }
+  if (node) command = 'pct exec ' + vmid + ' -- ' + command;
+  return { command, node, vmid, choices };
 }
 
 export function createReleaseNotice(h, desk, version) {
@@ -121,7 +145,8 @@ export function createReleaseNotice(h, desk, version) {
         run.last = Date.now();
         const info = statusOf(data, version);
         run.info = {
-          ...info, modern: data?.helper === 2, signed: !!info.latest && data?.helper === 2 && data.signed === true,
+          ...info, modern: signedHelper(data?.helper),
+          signed: !!info.latest && signedHelper(data?.helper) && data.signed === true,
           manual: data?.manual === true, docsOnly: data?.docsOnly === true, reason: data?.reason,
         };
         paint();
@@ -186,8 +211,8 @@ export function createReleaseNotice(h, desk, version) {
     };
   }
 
-  function details(run, body, info) {
-    const { installed, status, latest, checkedAt, command, node, vmid, signed, modern, docsOnly } = info;
+  function details(run, body, info, selected) {
+    const { installed, status, latest, checkedAt, signed, modern, docsOnly } = info;
     const checked = checkedAt
       ? '<small>Last GitHub check ' + esc(new Date(checkedAt).toLocaleString()) + '</small>' : '';
     const cadence = status === 'disabled' && !info.manual ? '' : '<small>' + (modern
@@ -196,9 +221,9 @@ export function createReleaseNotice(h, desk, version) {
       (docsOnly ? '. Only documentation differs on main.' : '.') + '</small>'
       : !modern && checkedAt ? '<small>Legacy checker. Run setup-release.sh --refresh from a trusted, reviewed checkout for signature checks.</small>'
       : '';
-    if (!command) {
+    if (!info.command) {
       const failure = {
-        connection: 'GitHub did not return a release. Check the deploy key, network and release service log.',
+        connection: 'GitHub did not return a release. Check network access and the atlas-release.service log.',
         changed: 'The release tag and main differ. Wait for publication to finish, then check again.',
         signature: 'The release signature could not be verified. Review the tag and trusted signer before updating.',
         configuration: 'Check the installed release target and the atlas-release.service log.',
@@ -206,16 +231,35 @@ export function createReleaseNotice(h, desk, version) {
       const detail = {
         current: 'You’re running the latest release.',
         ahead: 'This version is newer than the latest release on GitHub.',
-        disabled: 'No release report is available. Check setup-release.sh and the release timer on the Atlas server.',
+        disabled: info.manual ? 'No release report yet. Choose Check now to request one.' : 'No release report is available.',
         unavailable: Object.hasOwn(failure, info.reason) ? failure[info.reason] : 'Atlas could not read a verified release report. Check atlas-release.service.',
         stale: 'The report is out of date. Check atlas-release.timer on the Atlas server.',
         pending: docsOnly ? 'The checkout updater requires main to match the signed tag. Wait for the next matching release.'
           : 'This release predates signed tags. Review the release manually.',
       }[status];
+      let setup = '';
+      if (status === 'disabled' && !info.manual) {
+        const standalone = h.config().standaloneLxc;
+        const instructions = standalone
+          ? 'For a standalone LXC, run this as root from a trusted Atlas checkout inside the container.'
+          : 'For a wizard install, run this once as root inside the Atlas LXC.';
+        const enable = standalone ? 'bash setup-release.sh --lxc' : 'bash /opt/atlas/current/setup-release.sh --native';
+        setup = `<p>${instructions}</p>
+          <code tabindex="0" aria-label="Set up release checks">${enable}</code>
+          ${standalone ? '<small>Using Docker Compose? Run bash setup-release.sh --compose as root from the checkout on the Docker host.</small>' : ''}
+          <small>Setup starts automatic checks over public HTTPS with no GitHub account or deploy key.
+            On LXCs, <strong>Check now</strong> appears after the next Atlas restart.</small>`;
+      }
       body.innerHTML = '<div class="ar-version"><strong>Atlas v' + installed + '</strong></div>' +
-        '<p>' + detail + '</p>' + checked + assurance + cadence;
+        '<p>' + detail + '</p>' + setup + checked + assurance + cadence;
       return;
     }
+    const { command, node, vmid, choices } = placement(h, info, selected);
+    const picker = choices.length ? `<label class="setting">Atlas container (optional)
+      <span class="select"><select data-ar-target aria-label="Atlas container">
+        <option value="">Run inside Atlas</option>
+        ${choices.map(g => `<option value="${g.vmid}" ${vmid === g.vmid ? 'selected' : ''}>${esc(g.name || 'Container')} · LXC ${g.vmid} · ${esc(g.node)}</option>`).join('')}
+      </select>${i('ChevronDown', 14)}</span></label>` : '';
     const canOpen = () => node && h.canHostShell(node) && desk.slots() < 12;
     const target = node
       ? 'Run as root on <strong>' + esc(node) + '</strong> to update Atlas in LXC ' + vmid + '.'
@@ -223,16 +267,15 @@ export function createReleaseNotice(h, desk, version) {
         ? 'Run as root inside the Atlas container.'
         : 'Run in your trusted Atlas Git checkout with administrator privileges.';
     const ready = canOpen();
-    const note = ready
-      ? 'Paste the command in the new shell and confirm the update. Use sudo only if authorized.'
-      : node
-        ? 'Paste the command in an authorized host terminal and confirm the update.'
-        : 'Review the terminal prompts before confirming.';
+    const note = node || command.startsWith('/')
+      ? `Paste the command${ready ? ' in the new shell' : ''}. When prompted, type <strong>UPDATE ${latest}</strong> to confirm or press Enter to cancel.`
+      : 'Review the terminal prompts before confirming.';
     body.innerHTML = `
       <div class="ar-version"><strong>v${installed} ${i('ArrowRight', 16)} <span>v${latest}</span></strong>
         <a href="https://github.com/parallastic/atlas-proxmox/releases/tag/v${latest}" target="_blank" rel="noopener noreferrer">Release notes ${i('ExternalLink', 14)}</a></div>
       ${checked}${assurance}
       <p class="ar-impact">${i('TriangleAlert', 17)}<span>Finish transfers and save work first. Restarting Atlas disconnects every console and signs everyone out.</span></p>
+      ${picker}
       <p>${target} Verify the commit ID against a trusted source before running it.</p>
       <code tabindex="0" aria-label="Update command">${esc(command)}</code>
       <p>${note}</p>
@@ -240,10 +283,20 @@ export function createReleaseNotice(h, desk, version) {
       <button type="button" class="${ready ? 'thin' : 'primary'}" data-ar-copy>${i('Copy', 15)} Copy command</button>
       ${ready ? '<button type="button" class="primary" data-ar-shell>' + i('SquareTerminal', 16) + ' Copy &amp; open Host Shell</button>' : ''}
       </div>${cadence}`;
-    const code = overlay.querySelector('code');
-    const validAction = () =>
-      current(run) && overlay.open && code.isConnected && run.info?.command === command &&
-      Date.now() - run.last < every;
+    const code = body.querySelector('code');
+    const validAction = () => {
+      if (!current(run) || !overlay.open || !code.isConnected || !run.info?.command || Date.now() - run.last >= every)
+        return false;
+      const next = placement(h, run.info, selected);
+      return next.command === command && next.node === node && next.vmid === vmid;
+    };
+    const select = body.querySelector('[data-ar-target]');
+    if (select) select.onchange = () => {
+      if (!validAction()) return show();
+      const choice = choices.find(g => String(g.vmid) === select.value);
+      details(run, body, info, choice && { node: choice.node, vmid: choice.vmid });
+      body.querySelector('[data-ar-target]')?.focus();
+    };
     async function copy(open) {
       if (!validAction()) return show();
       try {
@@ -256,7 +309,13 @@ export function createReleaseNotice(h, desk, version) {
         }
         return;
       }
-      if (!validAction()) return;
+      if (!validAction()) {
+        if (current(run) && overlay.open && code.isConnected) {
+          h.toast('Update details changed. Check the target and copy the command again.');
+          return show();
+        }
+        return;
+      }
       if (!open || !canOpen()) return h.toast('Update command copied.');
       overlay.close();
       h.go('consoles', { node });

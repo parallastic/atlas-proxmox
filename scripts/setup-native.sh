@@ -36,6 +36,8 @@ if [[ $mode == --update ]]; then
     $(cat "$marker") == "$(sha256sum "$unit")" && $(systemctl show -p FragmentPath --value atlas.service) == "$unit" ]] ||
     fail 'Only an existing installer-managed service can be updated. Check the marker, unit and /etc/atlas.env.'
   old=$(readlink "$base/current") || fail 'Missing current release link.'
+  [[ ! -v ATLAS_EXPECT_CURRENT || ${ATLAS_EXPECT_CURRENT:-} == "$old" ]] ||
+    fail 'Atlas changed while this update was being verified. Check for updates again.'
   [[ $old =~ ^releases/[a-zA-Z0-9]{10}$ && ! -L $base/$old ]] && regular "$base/$old/server.mjs" ||
     fail 'Unrecognized native release. No changes made.'
   previous=$(readlink "$base/previous" || :)
@@ -136,6 +138,12 @@ cleanup() {
       if [[ $owned_unit == yes ]]; then
         systemctl disable --now atlas.service
         rm -f -- "$unit"
+        # A failed first start must not block retrying on this LXC. There
+        # was no service drop-in directory before this installation.
+        if [[ -d $unit.d && ! -L $unit.d ]] && regular "$unit.d/atlas-release.conf"; then
+          rm -f -- "$unit.d/atlas-release.conf"
+          rmdir "$unit.d" 2>/dev/null || :
+        fi
         systemctl daemon-reload
         # Never delete state files, even on a failed first start.
         if [[ $(readlink /var/lib/atlas) == /var/lib/private/atlas ]] && rmdir /var/lib/private/atlas 2>/dev/null; then
@@ -235,6 +243,9 @@ if [[ $mode != --update ]]; then
   ' "$bind" "$port" || fail 'The selected port is in use or the address is unavailable.'
 fi
 status 'Installing pinned Atlas dependencies…'
+if regular setup-release.sh && regular atlas-release.py; then
+  install -m 0644 -- setup-release.sh atlas-release.py "$release/"
+fi
 for file in setup.sh scripts/setup-{proxmox,ui}.sh scripts/setup-host.py .env.example \
   server.mjs src/*.mjs package.json package-lock.json LICENSE LICENSE-Lucide.txt public/*.{js,css,html,svg}; do
   regular "$file" || fail "Invalid runtime file $file."
@@ -305,7 +316,19 @@ UNIT
   chmod 0644 "$unit"
   sha256sum "$unit" > "$marker"
   chmod 0755 "$base"
+fi
+# Install the supplementary group drop-in before Atlas starts. The optional
+# checker runs under its own account and queues checks without awaiting GitHub.
+if regular "$release/setup-release.sh"; then
+  status 'Setting up signed update checks…'
+  if ! bash "$release/setup-release.sh" --native --automatic; then
+    status 'Could not finish setting up update checks. Atlas setup will continue.'
+    status 'To retry inside the Atlas LXC, run bash /opt/atlas/current/setup-release.sh --native'
+  fi
 else
+  status 'Signed update tools are missing. Use a complete trusted checkout to enable checks.'
+fi
+if [[ $mode == --update ]]; then
   regular "$config" && cmp -s "$config" "$stage/settings" && [[ $(readlink "$base/current") == "$old" ]] ||
     fail 'Settings or release changed while updating. Try again.'
 fi

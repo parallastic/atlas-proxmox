@@ -89,6 +89,7 @@ if [[ $placement == lxc && $prepare == no ]]; then
   if [[ $operation == update ]]; then
     atlas_text 'Update this native Atlas installation and restart Atlas.'
     atlas_note 'Users will sign in again. Configuration and access policies stay in place.'
+    atlas_note 'Signed update checks run automatically unless you disabled them. You choose when to install.'
     atlas_confirm UPDATE
     exec bash ./scripts/setup-native.sh --update
   fi
@@ -116,6 +117,7 @@ if [[ $runtime == native ]]; then
   atlas_title 'Native LXC installation'
   atlas_text 'Atlas runs under its own systemd service account in this LXC.'
   atlas_text 'Setup may install missing system tools, Node.js 24 and npm packages.'
+  atlas_note 'Atlas checks GitHub for signed releases over HTTPS. You choose when to install updates.'
   atlas_note 'The service starts at boot. No Docker or SSH daemon is needed.'
   ask 'Check prerequisites and install missing tools if needed? [y/N]'
   case ${answer,,} in y|yes) bash ./scripts/setup-native.sh --prereqs ;; *) exit 0 ;; esac

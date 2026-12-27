@@ -128,6 +128,44 @@ test('new checkers describe trust and never offer source commands for a tag behi
   assert.deepEqual(await requestAtlasReleaseCheck('off'), {state:'unavailable'});
 });
 
+test('helper 3 accepts signed wizard and standalone releases with an optional validated LXC target', async t => {
+  const { record, update } = fixture(t);
+  const report = { helper: 3, signed: true, docsOnly: true, latest: (major + 1) + '.0.0', mode: 'native' };
+  const none = { node: null, vmid: null };
+  for (const mode of ['native', 'lxc']) {
+    for (const target of [none, { node: 'node-1', vmid: 100 }]) {
+      const fields = { ...report, mode, ...target };
+      assert.deepEqual(await update({ ...fields, extra: 'private' }), {
+        ...record, ...fields, status: 'available', installed,
+      });
+    }
+    const pending = await update({ ...report, mode, signed: false, docsOnly: false });
+    assert.equal(pending.status, 'pending');
+    assert.equal(pending.helper, 3);
+    assert.equal(pending.commit, null);
+    assert.equal(pending.node, null);
+  }
+  const compose = { ...report, ...none, mode: 'compose' };
+  assert.equal((await update(compose)).status, 'pending');
+  assert.equal((await update({ ...compose, docsOnly: false })).status, 'available');
+  for (const bad of [
+    { helper: 2 }, { helper: '3' }, { mode: 'compose' }, { node: null }, { vmid: null },
+    { node: 'node.1' }, { vmid: '111' }, { vmid: 0 }, { signed: false }, { signed: undefined },
+    { docsOnly: undefined }, { commit: '0'.repeat(40) }, { node: undefined, vmid: undefined },
+  ]) {
+    const result = await update({ ...report, ...bad });
+    assert.equal(result.status, 'unavailable', JSON.stringify(bad));
+    assert.equal(result.commit, null);
+  }
+  const failure = await update({ helper: 3, error: true, reason: 'connection' });
+  assert.equal(failure.reason, 'connection');
+  assert.equal(failure.helper, 3);
+  const stale = await update({ ...report, checkedAt: record.checkedAt - 3 * 60 * 60 * 1000 - 1 });
+  assert.equal(stale.status, 'stale');
+  assert.equal(stale.helper, 3);
+  assert.equal(stale.commit, null);
+});
+
 test('manual checks only signal the designated local file and share a cooldown', async (t) => {
   // Substitute the system files entirely. Never read or signal the installed service.
   const cache = '/var/cache/atlas-release/status.json';
@@ -159,6 +197,12 @@ test('manual checks only signal the designated local file and share a cooldown',
   syncBuiltinESMExports();
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   assert.equal((await readAtlasRelease()).manual, true);
+  Object.assign(data, { helper: 3, error: undefined, signed: true, docsOnly: true,
+    latest: (major + 1) + '.0.0', mode: 'native', node: null, vmid: null, commit: 'a'.repeat(40) });
+  const result = await readAtlasRelease();
+  assert.equal(result.helper, 3);
+  assert.equal(result.manual, true);
+  assert.equal(result.status, 'available');
   assert.deepEqual(await requestAtlasReleaseCheck(), {state:'cooldown',retryAfter:60});
   clock += 61000;
   assert.deepEqual(await requestAtlasReleaseCheck(), {state:'queued'});

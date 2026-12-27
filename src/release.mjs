@@ -12,6 +12,7 @@ const cache = '/var/cache/atlas-release/status.json';
 const trigger = '/var/lib/atlas-release-trigger/check';
 const cooldown = 60_000;
 const reasons = new Set(['connection', 'changed', 'configuration', 'signature']);
+const signedHelper = helper => helper === 2 || helper === 3;
 let nextRequest = 0;
 
 function version(text) {
@@ -31,8 +32,8 @@ function report(data) {
   const now = Date.now();
   const { latest, commit, checkedAt, node, vmid, mode } = data ?? {};
   if (!Number.isSafeInteger(checkedAt) || checkedAt <= 0 || checkedAt > now) return empty('unavailable');
-  const modern = data.helper === 2;
-  const helper = modern ? { helper: 2 } : {};
+  const modern = signedHelper(data.helper);
+  const helper = modern ? { helper: data.helper } : {};
   if (now - checkedAt > maxAge) return { ...empty('stale', checkedAt), ...helper };
   if (data.error === true) {
     const failure = { ...empty('unavailable', checkedAt), ...helper };
@@ -40,6 +41,9 @@ function report(data) {
     return failure;
   }
   const remote = version(latest);
+  // Helper 3 installs native releases directly from the verified tag. Older
+  // native and all Compose updaters still operate on the source checkout.
+  const direct = mode === 'lxc' || (mode === 'native' && data.helper === 3);
   const validHost =
     (node === null && vmid === null) ||
     (typeof node === 'string' &&
@@ -50,7 +54,7 @@ function report(data) {
   if (
     !running ||
     !remote ||
-    (mode !== 'lxc' && (node !== null || vmid !== null)) ||
+    (!direct && (node !== null || vmid !== null)) ||
     (Object.hasOwn(data, 'helper') && !modern) ||
     (modern && (typeof data.signed !== 'boolean' || typeof data.docsOnly !== 'boolean' ||
       (data.docsOnly && !data.signed))) ||
@@ -65,9 +69,9 @@ function report(data) {
   const i = remote.findIndex((part, index) => part !== running[index]);
   const status = i < 0 ? 'current' : remote[i] > running[i] ? 'available' : 'ahead';
   if (modern) {
-    if (status === 'available' && (!data.signed || (data.docsOnly && mode !== 'lxc'))) {
+    if (status === 'available' && (!data.signed || (data.docsOnly && !direct))) {
       // Source checkouts require main itself to match the reviewed commit.
-      return { ...empty('pending', checkedAt), helper: 2, latest, docsOnly: data.docsOnly, signed: data.signed };
+      return { ...empty('pending', checkedAt), ...helper, latest, docsOnly: data.docsOnly, signed: data.signed };
     }
     Object.assign(helper, { signed: data.signed, docsOnly: data.docsOnly });
   }
@@ -99,12 +103,12 @@ async function readCache(path) {
 // file. No paths, commit IDs or commands come from the HTTP request.
 export async function readAtlasRelease(path = cache) {
   const result = await readCache(path);
-  if (path === cache && result.mode !== 'compose' && (result.helper === 2 || result.status === 'disabled')) {
+  if (path === cache && result.mode !== 'compose' && (signedHelper(result.helper) || result.status === 'disabled')) {
     try {
       if ((await realpath(trigger)) === trigger) {
         await access(trigger, constants.W_OK);
         result.manual = true;
-        result.helper = 2;
+        result.helper ??= 2;
       }
     } catch { /* A previous helper or a service awaiting restart can only poll. */ }
   }

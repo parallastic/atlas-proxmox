@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Read release tags without web credentials. Update a flat LXC only after root confirmation."""
+"""Read release tags without web credentials. Update either LXC layout only after root confirmation."""
 import fcntl
 import http.client
 import io
@@ -22,7 +22,14 @@ SERVICE = 'atlas-release'
 SIGNED_FROM = (4, 9, 1)
 MIN_CHECK_INTERVAL = 60
 DOC_PATH = re.compile(rb'(?:README\.md|docs/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:md|webp|png|jpg|svg))')
-REPO = 'git@github.com:parallastic/atlas-proxmox.git'
+REPO = 'https://github.com/parallastic/atlas-proxmox.git'
+SSH_REPO = 'git@github.com:parallastic/atlas-proxmox.git'
+RUNTIME_PATHS = ('server.mjs', 'src', 'public', 'package.json', 'package-lock.json', 'LICENSE', 'LICENSE-Lucide.txt')
+# Native updates reuse the installer's existing health checks, switch and rollback.
+# No checkout, local configuration, hooks, or arbitrary paths enter the installer.
+NATIVE_PATHS = ('setup.sh', '.env.example', 'setup-release.sh', 'atlas-release.py',
+                'scripts/setup-native.sh', 'scripts/setup-connection.sh', 'scripts/setup-check.mjs',
+                'scripts/setup-host.py', 'scripts/setup-proxmox.sh', 'scripts/setup-ui.sh')
 SSH = ('/usr/bin/ssh -F /dev/null -i /etc/atlas-release/github -o IdentitiesOnly=yes '
        '-o BatchMode=yes -o PasswordAuthentication=no -o StrictHostKeyChecking=yes '
        '-o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=/etc/atlas-release/known_hosts '
@@ -30,7 +37,7 @@ SSH = ('/usr/bin/ssh -F /dev/null -i /etc/atlas-release/github -o IdentitiesOnly
        '-o ServerAliveCountMax=2 -o LogLevel=ERROR')
 ENV = dict(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/nonexistent', LC_ALL='C',
            GIT_TERMINAL_PROMPT='0', GIT_SSH_COMMAND=SSH, GIT_CONFIG_NOSYSTEM='1',
-           GIT_ALLOW_PROTOCOL='ssh', GIT_NO_REPLACE_OBJECTS='1')
+           GIT_ALLOW_PROTOCOL='https:ssh', GIT_NO_REPLACE_OBJECTS='1', GIT_CONFIG_GLOBAL='/dev/null')
 SHA = re.compile('[0-9a-f]{40}')
 VER = re.compile(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}')
 RUNTIME = re.compile(r'(?:server\.mjs|src/[a-z0-9-]+\.mjs|package(?:-lock)?\.json|LICENSE|LICENSE-Lucide\.txt|public/[a-z0-9-]+\.(?:js|css|svg|html))')
@@ -46,16 +53,27 @@ def version(s):
     return tuple(map(int, s.split('.')))
 
 
-def run(*args, cwd='/', timeout=40, unprivileged=False):
+def repository():
+    # Existing standalone deployments may retain a registered read-only deploy key.
+    # No URL, credentials or fetch arguments come from the browser or cache.
+    source = ETC / 'transport'
+    mode = source.read_text().strip() if source.exists() else 'https'
+    require(mode in ('https', 'ssh'), 'Unknown Atlas release transport.')
+    return REPO if mode == 'https' else SSH_REPO
+
+
+def run(*args, cwd='/', timeout=40, unprivileged=False, data=None):
     if unprivileged and os.geteuid() == 0:
         args = ('runuser', '-u', SERVICE, '--', *args)
-    return subprocess.run(args, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL, check=True,
-                          stdout=subprocess.PIPE, timeout=timeout).stdout
+    return subprocess.run(args, cwd=cwd, env=ENV, input=data, stdin=subprocess.DEVNULL if data is None else None,
+                          check=True, stdout=subprocess.PIPE, timeout=timeout).stdout
 
 
-def git(*args, cwd='/'):
+def git(*args, cwd='/', private=False, data=None):
+    options = {} if data is None else {'data': data}
     return run('git', '-c', 'fetch.fsckObjects=true', '-c', 'core.hooksPath=/dev/null',
-               *args, cwd=cwd, timeout=35, unprivileged=True)
+               '-c', 'http.followRedirects=false', '-c', 'http.sslVerify=true',
+               *args, cwd=cwd, timeout=35, unprivileged=not private, **options)
 
 
 def parse_refs(refs):
@@ -81,20 +99,35 @@ def parse_refs(refs):
     return latest, commit, head, tags[latest]
 
 
-def verify_tag(repo, name, sha, tag_oid):
+def verify_tag(repo, name, sha, tag_oid, *, private=False):
     # Bind both the tag's internal name and the object it signs. A valid
     # signature from a different release must not authorize a renamed tag.
-    obj = git('cat-file', 'tag', tag_oid, cwd=repo)
+    obj = git('cat-file', 'tag', tag_oid, cwd=repo, private=private)
     header = f'object {sha}\ntype commit\ntag {name}\n'.encode()
     require(obj.startswith(header) and b'\n-----BEGIN SSH SIGNATURE-----\n' in obj,
             'Expected an SSH-signed annotated release tag for this exact version and commit.')
     git('-c', 'gpg.ssh.allowedSignersFile=' + str(ETC / 'allowed_signers'),
         '-c', 'gpg.ssh.program=/usr/bin/ssh-keygen', '-c', 'gpg.minTrustLevel=fully',
         '-c', 'gpg.program=/bin/false', '-c', 'gpg.x509.program=/bin/false',
-        'verify-tag', tag_oid, cwd=repo)
+        'verify-tag', tag_oid, cwd=repo, private=private)
 
 
-def checked_fetch(refs, stage=None, progress=None):
+def stage_native(repo, stage, refs):
+    # The fetch account owns its temporary repo. Import just the Git objects
+    # into a private bare repo, then verify the tag again there before using
+    # any installer code. Never run Git as root in a checker-writable tree.
+    latest, sha, _, tag_oid = refs
+    with tempfile.TemporaryDirectory(prefix='objects-', dir=stage.parent) as private:
+        git('init', '--bare', '-q', cwd=private, private=True)
+        pack = git('pack-objects', '--stdout', '--all', cwd=repo)
+        git('index-pack', '--stdin', '--fsck-objects', cwd=private, private=True, data=pack)
+        verify_tag(private, 'v' + latest, sha, tag_oid, private=True)
+        archive = git('archive', '--format=tar', sha, '--', *RUNTIME_PATHS, *NATIVE_PATHS,
+                      cwd=private, private=True)
+    return extract(archive, stage, latest, native=True)
+
+
+def checked_fetch(refs, stage=None, progress=None, *, native=False):
     latest, sha, head, tag_oid = refs
     tag = 'v' + latest
     tag_ref = 'refs/tags/' + tag
@@ -108,7 +141,7 @@ def checked_fetch(refs, stage=None, progress=None):
         if progress is not None:
             progress['reason'] = 'connection'
         git('fetch', '-q', '--no-tags', '--depth=1' if head == sha else '--depth=24',
-            *options, REPO, tag_ref + ':' + tag_ref, 'refs/heads/main:refs/heads/main', cwd=repo)
+            *options, repository(), tag_ref + ':' + tag_ref, 'refs/heads/main:refs/heads/main', cwd=repo)
         if progress is not None:
             progress['reason'] = 'changed'
         for ref, expected in ((tag_ref, tag_oid), (tag_ref + '^{commit}', sha), ('refs/heads/main', head)):
@@ -125,13 +158,13 @@ def checked_fetch(refs, stage=None, progress=None):
             require(all(DOC_PATH.fullmatch(path) for path in paths.split(b'\0') if path),
                     'Main contains changes outside the documentation. Wait for a matching release.')
         if stage is not None:
-            return extract(git('archive', '--format=tar', sha, '--', 'server.mjs', 'src', 'public',
-                               'package.json', 'package-lock.json', 'LICENSE', 'LICENSE-Lucide.txt',
-                               cwd=repo), stage, latest)
+            if native:
+                return stage_native(repo, stage, refs)
+            return extract(git('archive', '--format=tar', sha, '--', *RUNTIME_PATHS, cwd=repo), stage, latest)
 
 
 def remote_refs():
-    refs = git('ls-remote', REPO, 'refs/heads/main', 'refs/tags/v*')
+    refs = git('ls-remote', repository(), 'refs/heads/main', 'refs/tags/v*')
     return parse_refs(refs.decode('utf8', 'replace'))
 
 
@@ -153,7 +186,7 @@ def config():
     mode, node, vmid = (ETC / 'target').read_text().splitlines()
     require(mode in ('native', 'lxc', 'compose'), 'Unknown installation type.')
     if node or vmid:
-        require(mode == 'lxc' and re.fullmatch('[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', node)
+        require(mode in ('native', 'lxc') and re.fullmatch('[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', node)
                 and re.fullmatch('[1-9][0-9]{2,8}', vmid), 'Invalid node or container ID.')
     return dict(mode=mode, node=node or None, vmid=int(vmid) if vmid else None)
 
@@ -169,6 +202,10 @@ def monitor():
     report = dict(error=True, helper=2, reason='configuration')
     try:
         target = config()
+        # Only native mode needs the new capability. Existing standalone and
+        # Compose dashboards also understand the older compatible report.
+        if target['mode'] == 'native':
+            report['helper'] = 3
         report['reason'] = 'connection'
         latest, sha = lookup(report)
         report.pop('reason')
@@ -183,23 +220,30 @@ def monitor():
         os.replace(out.name, status)
 
 
-def verify_candidate(expected):
+def verify_candidate(expected, *, native=False):
     require(SHA.fullmatch(expected) and expected != '0' * 40, 'Supply the full commit ID.')
     latest, sha = lookup()
     require(version(latest) >= SIGNED_FROM, 'Legacy releases cannot be installed by this helper.')
     require(sha == expected, 'The GitHub commit changed. Recheck the release and its commit ID.')
-    current = json.loads((APP / 'package.json').read_bytes())['version']
+    if native:
+        require(version(latest) >= (4, 9, 5), 'Native signed installs require Atlas 4.9.5 or later.')
+    current = installed_version(native)
     require(version(latest) > version(current), 'No newer stable version is available.')
     return current, latest
 
 
-def extract(data, stage, latest):
-    # No extraction of Git paths, links, shell scripts, settings or ownership.
+def installed_version(native):
+    runtime = APP / 'current' if native else APP
+    return json.loads((runtime / 'package.json').read_bytes())['version']
+
+
+def extract(data, stage, latest, *, native=False):
+    # Copy regular allowlisted files only. Do not restore owners or permissions.
     names = set()
     total = 0
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
         for item in archive:
-            if not RUNTIME.fullmatch(item.name):
+            if not RUNTIME.fullmatch(item.name) and not (native and item.name in NATIVE_PATHS):
                 continue
             total += item.size
             require(item.isfile() and item.name not in names and 0 <= item.size <= 4 * 1024**2
@@ -212,6 +256,8 @@ def extract(data, stage, latest):
             names.add(item.name)
     require({'package.json', 'package-lock.json', 'server.mjs', 'src/release.mjs', 'public/index.html',
              'public/app.js', 'public/styles.css', 'LICENSE-Lucide.txt'} <= names, 'Incomplete release.')
+    if native:
+        require((set(NATIVE_PATHS) | {'LICENSE'}) <= names, 'Incomplete native installer.')
     for directory in ('public', 'src'):
         (stage / directory).chmod(0o755)
     for manifest in ('package.json', 'package-lock.json'):
@@ -220,11 +266,11 @@ def extract(data, stage, latest):
     return names
 
 
-def fetch_candidate(sha, stage, latest):
+def fetch_candidate(sha, stage, latest, *, native=False):
     refs = remote_refs()
     require(refs[:2] == (latest, sha) and version(latest) >= SIGNED_FROM,
             'The release changed after confirmation. Check the version and commit again.')
-    return checked_fetch(refs, stage)
+    return checked_fetch(refs, stage, native=native)
 
 
 def manifest(directory):
@@ -303,11 +349,45 @@ def promote(stage, backup):
     stage.rename(backup)
 
 
+def check_native():
+    require(run('systemctl', 'show', 'atlas.service', '-p', 'WorkingDirectory', '--value').strip()
+            == bytes(APP / 'current'), 'This updater expects a wizard-managed Atlas service.')
+    target = os.readlink(APP / 'current')
+    require(re.fullmatch(r'releases/[a-zA-Z0-9]{10}', target), 'Unexpected Atlas release link.')
+    for path in (APP / 'releases', APP / target, APP / '.atlas-native-v1', APP / target / 'package.json'):
+        stat = path.lstat()
+        require(not path.is_symlink() and stat.st_uid == 0 and not (stat.st_mode & 0o022),
+                'Check the owner and permissions of the native installation.')
+    run('systemctl', 'is-active', '--quiet', 'atlas.service')
+    return target
+
+
+def install_native(sha):
+    old = check_native()
+    current, latest = verify_candidate(sha, native=True)
+    with tempfile.TemporaryDirectory(prefix='.atlas-signed-', dir=APP.parent) as tmp:
+        stage = Path(tmp) / 'source'
+        stage.mkdir(mode=0o700)
+        fetch_candidate(sha, stage, latest, native=True)
+        require(check_native() == old and installed_version(True) == current,
+                'Atlas changed during the download. Recheck the installed version.')
+        # No checkout or terminal is required. The installer independently
+        # validates the unit/marker and settings under its usual /opt lock.
+        subprocess.run(['/bin/bash', 'scripts/setup-native.sh', '--update'], cwd=stage,
+                       env={'PATH': ENV['PATH'], 'HOME': '/root', 'LC_ALL': 'C',
+                            'ATLAS_EXPECT_CURRENT': old}, stdin=subprocess.DEVNULL, check=True)
+        require(check_native() != old and installed_version(True) == latest,
+                'Unexpected active Atlas version. Inspect the service journal.')
+        print('Atlas', latest, 'is healthy. Previous release:', old)
+
+
 def install(sha):
     # The web session can disconnect during restart. Run the switch and
     # rollback in their own systemd service, independent of the user's PTY.
     with open('/run/atlas-upgrade.lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if config()['mode'] == 'native':
+            return install_native(sha)
         current, latest = verify_candidate(sha)
         backups = APP.parent / '.atlas-rollback'
         backups.mkdir(mode=0o700, exist_ok=True)
@@ -348,25 +428,33 @@ def main(args):
     require(os.geteuid() == 0, 'Use a root terminal or authorized sudo inside the Atlas container.')
     require(len(args) == 2 and args[0] in ('--expect', '--apply') and SHA.fullmatch(args[1]),
             'Usage: atlas-upgrade --expect FULL_COMMIT_ID')
-    require(config()['mode'] == 'lxc' and not APP.is_symlink() and APP.stat().st_uid == 0
-            and not Path('/etc/pve').exists() and not (APP / 'current').exists()
-            and run('systemd-detect-virt', '--container').strip() == b'lxc'
-            and run('systemctl', 'show', 'atlas.service', '-p', 'WorkingDirectory', '--value').strip() == bytes(APP)
-            and healthy(), 'Expected a healthy flat Atlas LXC on loopback port 8787.')
+    mode = config()['mode']
+    require(mode in ('lxc', 'native') and not APP.is_symlink() and APP.stat().st_uid == 0
+            and not (APP.stat().st_mode & 0o022)
+            and not Path('/etc/pve').exists() and not Path('/usr/sbin/pveversion').exists()
+            and run('systemd-detect-virt', '--container').strip() in (b'lxc', b'lxc-libvirt'),
+            'Use this command inside the Atlas LXC.')
+    native = mode == 'native'
+    if native:
+        check_native()
+    else:
+        require(not os.path.lexists(APP / 'current')
+                and run('systemctl', 'show', 'atlas.service', '-p', 'WorkingDirectory', '--value').strip() == bytes(APP)
+                and healthy(), 'Expected a healthy flat Atlas LXC on loopback port 8787.')
     sha = args[1]
     if args[0] == '--apply':
         require(os.environ.get('INVOCATION_ID') and not sys.stdin.isatty() and
                 '/atlas-upgrade.service' in Path('/proc/self/cgroup').read_text(), 'Use --expect in a terminal.')
         install(sha)
         return
-    old, new = verify_candidate(sha)
+    old, new = verify_candidate(sha, native=native)
     print(f'Atlas {old} → {new}\nCommit {sha}\nVerified the pinned Atlas SSH signature on v{new}.')
     print('Compare this commit ID with a trusted independent source before confirming.')
     print('Only Atlas restarts. All sessions, consoles and transfers disconnect. Settings and a rollback copy stay on disk.')
     if input(f'Type UPDATE {new} to proceed, or press Enter to cancel: ') != 'UPDATE ' + new:
         print('No changes made.')
         return
-    run('systemd-run', '--unit=atlas-upgrade', '--collect', '--quiet', '--property=RuntimeMaxSec=600',
+    run('systemd-run', '--unit=atlas-upgrade', '--collect', '--quiet', '--property=RuntimeMaxSec=1800' if native else '--property=RuntimeMaxSec=600',
         '/usr/local/sbin/atlas-upgrade', '--apply', sha)
     print('Update started. Sign in again after restart. Check journalctl -u atlas-upgrade for details.')
 

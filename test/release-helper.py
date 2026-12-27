@@ -117,8 +117,8 @@ class TestRelease(unittest.TestCase):
         repo = home / 'fixture'
         env = dict(PATH='/usr/bin:/bin', HOME=str(home), LC_ALL='C', GIT_ALLOW_PROTOCOL='file',
                    GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_DEFAULT_HASH='sha1')
-        def command(*args, cwd=home, timeout=10, unprivileged=False):
-            return subprocess.run(args, cwd=cwd, env=env, check=True, stdin=subprocess.DEVNULL,
+        def command(*args, cwd=home, timeout=10, unprivileged=False, data=None):
+            return subprocess.run(args, cwd=cwd, env=env, check=True, input=data, stdin=None if data else subprocess.DEVNULL,
                                   capture_output=True, timeout=timeout).stdout
 
         def git(*args):
@@ -139,6 +139,13 @@ class TestRelease(unittest.TestCase):
                 dest = repo / member.name
                 dest.parent.mkdir(exist_ok=True)
                 dest.write_bytes(stream.extractfile(member).read())
+        # Give the signed commit a parent that a depth-one clone will omit.
+        git('commit', '--allow-empty', '-m', 'initial')
+        for name in release.NATIVE_PATHS:
+            (repo / name).parent.mkdir(exist_ok=True)
+            (repo / name).write_text('# installer fixture')
+        (repo / 'scripts/stray.sh').write_text('unexpected')
+        (repo / '.env').write_text('unexpected')
         git('add', '.')
         git('commit', '-m', 'stable')
         commit = git('rev-parse', 'HEAD')
@@ -151,6 +158,12 @@ class TestRelease(unittest.TestCase):
             self.assertEqual(release.lookup(metadata), (LATEST, commit))
             self.assertTrue(metadata['signed'])
             self.assertFalse(metadata['docsOnly'])
+            native = self.root / 'native'
+            native.mkdir()
+            names = release.fetch_candidate(commit, native, LATEST, native=True)
+            self.assertTrue(set(release.NATIVE_PATHS) <= names)
+            self.assertFalse((native / 'scripts/stray.sh').exists())
+            self.assertFalse((native / '.env').exists())
             (repo / 'README.md').write_text('Docs only')
             git('add', '.')
             git('commit', '-m', 'docs')
@@ -158,6 +171,10 @@ class TestRelease(unittest.TestCase):
             self.assertTrue(metadata['docsOnly'])
             self.assertIn('server.mjs', release.fetch_candidate(commit, self.stage, LATEST))
             self.assertFalse((self.stage / 'README.md').exists())
+            self.assertFalse((self.stage / 'setup-release.sh').exists())
+            native2 = self.root / 'native2'
+            native2.mkdir()
+            self.assertEqual(release.fetch_candidate(commit, native2, LATEST, native=True), names)
             with self.assertRaisesRegex(RuntimeError, 'release changed'):
                 release.fetch_candidate(git('rev-parse', 'HEAD'), self.stage, LATEST)
             (repo / 'server.mjs').write_text('// unreleased code')
@@ -180,6 +197,98 @@ class TestRelease(unittest.TestCase):
             git('tag', '-f', tag, commit)
             with self.assertRaisesRegex(RuntimeError, 'signed annotated'):
                 release.lookup()
+
+    def test_transport_is_fixed_and_migration_keeps_selected_deploy_key(self):
+        self.assertEqual(release.repository(), 'https://github.com/parallastic/atlas-proxmox.git')
+        transport = self.root / 'transport'
+        transport.write_text('ssh\n')
+        self.assertEqual(release.repository(), 'git@github.com:parallastic/atlas-proxmox.git')
+        transport.write_text('https://other.example/atlas.git')
+        with self.assertRaisesRegex(RuntimeError, 'transport'):
+            release.remote_refs()
+
+    def test_only_native_reports_advertise_the_new_installer(self):
+        with patch.object(release.pwd, 'getpwnam') as account, \
+             patch.object(release, 'checked_fetch') as verify, \
+             patch.object(release, 'remote_refs', return_value=(LATEST, SHA, SHA, OTHER)):
+            account.return_value.pw_uid = os.geteuid()
+            status = self.root / 'status.json'
+            for mode, helper in [('native', 3), ('lxc', 2), ('compose', 2)]:
+                (self.root / 'target').write_text(mode + '\n\n\n')
+                release.monitor()
+                report = json.loads(status.read_text())
+                self.assertEqual((report['mode'], report['helper'], report['vmid'], report['node']),
+                                 (mode, helper, None, None))
+                self.assertTrue(report['signed'])
+                self.assertFalse(report['docsOnly'])
+                status.unlink()
+            self.assertEqual(verify.call_count, 3)
+
+    def test_native_requires_a_complete_regular_installer(self):
+        for extra, reason in [([], 'Incomplete native installer'),
+                              ([('scripts/setup-native.sh', (tarfile.SYMTYPE, 'server.mjs'))], 'Unexpected release')]:
+            with tempfile.TemporaryDirectory(dir=self.root) as stage, self.assertRaisesRegex(RuntimeError, reason):
+                release.extract(archive(extra), Path(stage), LATEST, native=True)
+
+    def native_layout(self):
+        target = 'releases/abcdefghij'
+        (self.root / 'target').write_text('native\n\n\n')
+        (self.app / target).mkdir(parents=True)
+        (self.app / target / 'package.json').write_text('{"version":"4.9.2"}')
+        (self.app / 'current').symlink_to(target)
+        return target
+
+    def test_native_rechecks_current_and_runs_fixed_installer_in_private_stage(self):
+        old, new = self.native_layout(), 'releases/klmnopqrst'
+
+        def stage_release(sha, stage, latest, *, native):
+            self.assertEqual((sha, latest, native), (SHA, LATEST, True))
+            self.assertEqual(stage.parent.stat().st_mode & 0o077, 0)
+            entries = [(f, b'test') for f in (*release.NATIVE_PATHS, 'LICENSE')]
+            release.extract(archive(entries), stage, latest, native=True)
+
+        def activate(args, *, cwd, env, stdin, check):
+            self.assertEqual(args, ['/bin/bash', 'scripts/setup-native.sh', '--update'])
+            self.assertTrue((cwd / args[1]).is_file())
+            self.assertEqual(env, dict(PATH=release.ENV['PATH'], HOME='/root', LC_ALL='C', ATLAS_EXPECT_CURRENT=old))
+            self.assertEqual(stdin, subprocess.DEVNULL)
+            self.assertTrue(check)
+            (self.app / new).mkdir()
+            shutil.copy(cwd / 'package.json', self.app / new)
+            (self.app / 'current').unlink()
+            (self.app / 'current').symlink_to(new)
+
+        with patch.object(release, 'check_native', side_effect=[old, old, new]), \
+             patch.object(release, 'lookup', return_value=(LATEST, SHA)), \
+             patch.object(release, 'fetch_candidate', side_effect=stage_release), \
+             patch.object(subprocess, 'run', side_effect=activate) as installer:
+            release.install_native(SHA)
+            installer.assert_called_once()
+            self.assertFalse(installer.call_args.kwargs['cwd'].parent.exists())
+            self.assertEqual(release.installed_version(True), LATEST)
+            self.assertTrue((self.app / old).is_dir())
+
+    def test_native_aborts_before_activation_on_drift_or_failed_verification(self):
+        old = self.native_layout()
+        with patch.object(release, 'check_native', return_value=old) as current, \
+             patch.object(release, 'lookup', return_value=(LATEST, SHA)) as lookup, \
+             patch.object(release, 'fetch_candidate') as fetch, patch.object(subprocess, 'run') as installer:
+            with self.assertRaisesRegex(RuntimeError, 'commit changed'):
+                release.install_native(OTHER)
+            lookup.return_value = ('4.9.4', SHA)
+            with self.assertRaisesRegex(RuntimeError, '4.9.5'):
+                release.install_native(SHA)
+            fetch.assert_not_called()
+            lookup.return_value = (LATEST, SHA)
+            fetch.side_effect = RuntimeError('signature failed')
+            with self.assertRaisesRegex(RuntimeError, 'signature failed'):
+                release.install_native(SHA)
+            fetch.side_effect = None
+            current.side_effect = [old, 'releases/klmnopqrst']
+            with self.assertRaisesRegex(RuntimeError, 'changed during'):
+                release.install_native(SHA)
+            installer.assert_not_called()
+            self.assertEqual(release.installed_version(True), '4.9.2')
 
     def test_extract_runtime_only(self):
         extra = [(name, b'ignored') for name in (
@@ -244,7 +353,7 @@ class TestRelease(unittest.TestCase):
             self.assertFalse(self.stage.exists())
 
     def test_prompt_must_confirm_the_exact_version_before_detached_activation(self):
-        # Stand in for root, systemd and the expected flat LXC. No host commands run.
+        # Stand in for root, systemd and both LXC layouts. No host commands run.
         def command(*args, **kwargs):
             if args == ('systemd-detect-virt', '--container'):
                 return b'lxc'
@@ -267,6 +376,17 @@ class TestRelease(unittest.TestCase):
              patch.object(release, 'lookup', return_value=(LATEST, SHA)), \
              patch.object(release, 'install', side_effect=AssertionError('unexpected install')), \
              contextlib.redirect_stdout(io.StringIO()):
+            for mode in ('lxc', 'native'):
+                if mode == 'native':
+                    self.native_layout()
+                with patch.object(release, 'check_native', return_value='releases/abcdefghij'):
+                    self.check_confirmation(run, mode)
+            (self.root / 'target').write_text('compose\n\n\n')
+            with self.assertRaisesRegex(RuntimeError, 'inside the Atlas LXC'):
+                release.main(['--expect', SHA])
+
+    def check_confirmation(self, run, mode):
+        with self.subTest(mode=mode):
             for answer in ['', 'yes', 'UPDATE 4.9.0', 'UPDATE ' + LATEST]:
                 run.reset_mock()
                 with self.subTest(answer=answer), patch('builtins.input', return_value=answer):
@@ -275,6 +395,8 @@ class TestRelease(unittest.TestCase):
                     self.assertEqual(len(launches), int(answer == 'UPDATE ' + LATEST))
                     if launches:
                         self.assertEqual(launches[0].args[-3:], ('/usr/local/sbin/atlas-upgrade', '--apply', SHA))
+                        seconds = 1800 if mode == 'native' else 600
+                        self.assertIn(f'--property=RuntimeMaxSec={seconds}', launches[0].args)
             with patch.dict(os.environ, {}, clear=True), self.assertRaises(RuntimeError):
                 release.main(['--apply', SHA])
 

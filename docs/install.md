@@ -17,7 +17,7 @@ git clone https://github.com/parallastic/atlas-proxmox.git
 cd atlas-proxmox
 ```
 
-You can also review and run `bash Atlas-Join.sh` in an empty directory to clone the project and launch setup. If you download a source ZIP, extract it and enter its directory. Git updates require a clone.
+You can also review and run `bash Atlas-Join.sh` in an empty directory to clone the project and launch setup. If you download a source ZIP, extract it and enter its directory. Compose checkout updates require a clone.
 
 ## Run setup
 
@@ -32,6 +32,8 @@ bash setup.sh
 | Proxmox host as root | **Create an LXC** for a dedicated container, or **Existing LXC** to select a running container. Verify the hostname and ID before confirming. |
 | Inside a supported LXC as root | **Native install** for a systemd service. You can also use an existing Docker installation. |
 | Separate Linux machine | **Guided install** for Docker Compose v2. **Prepare only** writes settings without starting Atlas. |
+
+The LXC wizard sets up [signed update checks](updates.md#update-an-atlas-lxc) over public HTTPS. Click the Atlas version to check for a release. You choose when to install it.
 
 To inspect the environment first, run `bash setup.sh --detect` or `bash setup.sh --preview`. Set `NO_COLOR=1` for a monochrome terminal.
 
