@@ -22,31 +22,62 @@ function available(el) {
   return !bar || window.getComputedStyle(bar).opacity !== '0';
 }
 
-function pins(id, dock) {
-  const which = dock?.id === id ? dock.side : null;
-  const rows = [];
+export function pins(id, dock, kind) {
+  const rows = [],
+    ids = dock?.ids || [],
+    pinned = ids.includes(id),
+    panel = id.startsWith('panel:'),
+    title = id === 'files' ? 'file explorer' : panel ? 'panel' : 'console';
   for (const side of ['left', 'right']) {
-    if (side === which) continue;
+    const symbol = side === 'left' ? 'PanelLeft' : 'PanelRight';
+    if (pinned) {
+      if (side !== dock.side)
+        rows.push({ side, symbol, label: (ids.length === 2 ? 'Move both to ' : 'Move to ') + side });
+    } else if (dock?.side === side && ids.length === 2) {
+      rows.push(
+        { side, symbol: 'ArrowUp', label: 'Replace upper pane', mode: 'upper' },
+        { side, symbol: 'ArrowDown', label: 'Replace lower pane', mode: 'lower' },
+      );
+    } else {
+      rows.push({
+        side,
+        symbol,
+        label:
+          dock?.side === side ? 'Stack below on ' + side : dock ? 'Pin alone on ' + side : 'Pin to ' + side,
+      });
+    }
+  }
+  if (kind && id !== 'files' && ids.length < 2) {
+    const side = dock?.side || 'right';
     rows.push({
-      side,
-      symbol: side === 'left' ? 'PanelLeft' : 'PanelRight',
-      label: (which ? 'Move to ' : 'Pin to ') + side,
+      side: 'pair',
+      symbol: kind === 'files' ? 'FolderOpen' : 'TriangleAlert',
+      label: 'Pin console + ' + kind + ' on ' + side,
+      mode: 'pair',
+      place: side,
     });
   }
-  if (which) rows.push({ side: 'none', symbol: 'PinOff', label: 'Unpin console' });
+  if (pinned) rows.push({ side: 'none', symbol: 'PinOff', label: 'Unpin ' + title });
   return rows;
 }
-export function showDockOptions(trigger, tile, dock, pin) {
+export function showDockOptions(trigger, tile, dock, pin, id = String(tile.vmid)) {
   dismissContext();
-  const rect = trigger.getBoundingClientRect(),
-    id = String(tile.vmid);
-  const rows = pins(id, dock).map((row) => ({
+  const rect = trigger.getBoundingClientRect();
+  const kind = tile.panel?.dataset.kind;
+  const rows = pins(id, dock, kind).map((row) => ({
     ...row,
     tone: '',
-    active: () => true,
-    run: () => pin(id, row.side),
+    active: () => trigger.isConnected,
+    run: () => pin(id, row.place || row.side, false, row.mode),
   }));
-  showMenu({ rows, heading: tile.name }, rect.right + 6, rect.top);
+  showMenu(
+    {
+      rows,
+      heading: (id.startsWith('panel:') ? (kind === 'errors' ? 'Errors' : 'Files') + ' · ' : '') + tile.name,
+    },
+    rect.right + 6,
+    rect.top,
+  );
 }
 function commands(target, helpers) {
   const rows = [];
@@ -57,8 +88,8 @@ function commands(target, helpers) {
   };
   const dockActions = (el, id) => {
     if (!helpers.pinConsole) return;
-    for (const { side, label, symbol } of pins(id, helpers.currentDock?.()))
-      add(label, symbol, el, () => helpers.pinConsole(id, side));
+    for (const { side, label, symbol, mode } of pins(id, helpers.currentDock?.()))
+      add(label, symbol, el, () => helpers.pinConsole(id, side, false, mode));
   };
   const machineActions = (source, id) => {
     if (!Number.isSafeInteger(id) || id < 1 || !helpers.openMachine || !helpers.canMachine) return;
@@ -159,6 +190,14 @@ function commands(target, helpers) {
       if (list.classList.contains('ex-tiles')) add('Details view', 'List', file('listview'));
       else add('Icon view', 'Grid2x2', file('gridview'));
     }
+  } else if (target.closest('.pane-bar')) {
+    const bar = target.closest('.pane-bar');
+    const panel = bar.closest('.ac-companion');
+    const key = panel ? 'panel:' + panel.dataset.acFor : 'files';
+    heading = panel?.dataset.kind === 'errors' ? 'Errors' : 'Files';
+    dockActions(bar, key);
+    add('Expand', 'Maximize2', bar.querySelector('.pane-expand,[data-action=showMainFiles]'));
+    add('Close panel', 'X', bar.querySelector('[data-action=hideFiles]'));
   } else if (tile) {
     heading = tile.querySelector('h2')?.textContent;
     const button = (name) => tile.querySelector('[data-desk="' + name + '"]');

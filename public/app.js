@@ -7,7 +7,7 @@ import { showHostAccess } from './host-access.js';
 import { showFilePermissions } from './file-permissions.js';
 import { createPanels } from './panels.js';
 import { editMachine, machineBusy, machineDirty, canLeaveMachine } from './machine.js';
-import { createDock } from './dock.js';
+import { createDock, pinKeyFor } from './dock.js';
 import { renderConsoleTree } from './console-tree.js';
 import { installContext, dismissContext, showDockOptions } from './context.js';
 import { showServices } from './services.js';
@@ -72,7 +72,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.5.0</small></span>`;
+const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.6.0</small></span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
   guests: ['Boxes', 'Containers & VMs'],
@@ -212,7 +212,7 @@ const helpers = {
     else save('backups.view.' + user, value);
   },
   getDock: () => dock.current(),
-  restoreDock: (id, side) => dock.pin(id, side, true),
+  restoreDock: (ids, side) => dock.restore(ids, side),
   returnToConsole,
   idleMinutes: activity.get,
   setIdleMinutes: activity.set,
@@ -301,6 +301,9 @@ const desk = createWorkspace(helpers),
     ib,
     changed: consoleChanged,
     jump: returnToConsole,
+    expanded: () => trail[position]?.expanded,
+    goFiles: () => go('files'),
+    showFiles: () => mainTools.files(),
   }),
   uploads = createUploads(helpers),
   mainTools = createTools({
@@ -373,6 +376,10 @@ function mountFiles() {
   const el = $('#files');
   panels.mount(el);
   mainTools.mount(el);
+  el.querySelector('.ex-title').insertAdjacentHTML(
+    'beforeend',
+    ib('dockOptions', 'Pin', 'Pin file explorer', 'ac-pin', 'data-id="files"'),
+  );
 }
 function fileNavChanged() {
   if (!filesVisible()) return;
@@ -628,7 +635,6 @@ function consoleChanged() {
   const group = $('#openConsoles');
   if (!user || !group) return;
   const tiles = desk.list();
-  panels.reconcile(tiles);
   const nav = $('aside nav'),
     offset = nav.scrollTop;
   $('#consoleCount').textContent = tiles.length || '';
@@ -636,6 +642,7 @@ function consoleChanged() {
   $('#addConsole').disabled = desk.slots() >= 12 || !config.consoleEnabled;
   group.hidden = !consoleGroup;
   dock.sync(tiles);
+  panels.reconcile(tiles);
   renderConsoleTree(group, tiles, { btn, ib, esc, i, typeIcon, page, dock: dock.current() });
   nav.scrollTop = offset;
 }
@@ -1088,8 +1095,15 @@ function render(keepReport = false) {
   }
   panels.update(trail[position]?.expanded);
   desk.refresh();
+  const rootTools =
+    page === 'files'
+      ? panels.pageTools() || mainTools
+      : $('#files')?.dataset.dockMain === 'true'
+        ? mainTools
+        : null;
+  rootTools?.files();
   if (filesVisible()) {
-    tools.files();
+    if (tools !== rootTools) tools.files();
     fileDepth = tools.fileDepth();
     syncArrows();
   }
@@ -1371,8 +1385,47 @@ const match = (g, q) =>
     .join(' ')
     .toLowerCase()
     .includes(q.trim().toLowerCase());
+// Only use measurements supplied by the inventory. VM disk size is allocated
+// storage, not a filesystem reading. A stopped LXC has no current reading.
+function fleetUsage(g, field) {
+  if (g.status !== 'running' || g.template || (field === 'disk' && g.type !== 'lxc')) return null;
+  const value = g[field],
+    total = field === 'cpu' ? 1 : g['max' + field];
+  return Number.isFinite(value) && value >= 0 && Number.isFinite(total) && total > 0
+    ? pct(value, total)
+    : null;
+}
+
+// A configuration belongs to one sign-in. Record at most one CPU sample per
+// inventory refresh, even when the same rows are sorted or filtered repeatedly.
+const fleetHistory = new WeakMap();
+function fleetTrends() {
+  const last = fleetHistory.get(config);
+  if (last?.source === resources && last.node === currentNode) return last.samples;
+  const samples = new Map();
+  const consecutive = last?.node === currentNode && refreshed - last.time < 300000;
+  for (const g of guests()) {
+    const value = fleetUsage(g, 'cpu');
+    if (value === null) continue;
+    const old = consecutive && last.samples.get(g.vmid);
+    const points = old && old.type === g.type && !(g.uptime < old.uptime) ? old.points.slice(-19) : [];
+    points.push(value);
+    samples.set(g.vmid, { type: g.type, uptime: g.uptime, points });
+  }
+  fleetHistory.set(config, { source: resources, node: currentNode, time: refreshed, samples });
+  return samples;
+}
+function fleetSpark(points) {
+  const scale = Math.max(10, ...points);
+  const line = points
+    .map((v, j) => ((j * 100) / (points.length - 1)).toFixed(1) + ',' + (19 - (v / scale) * 17).toFixed(1))
+    .join(' ');
+  return `<svg class="fleet-trend" viewBox="0 0 100 21" preserveAspectRatio="none" aria-hidden="true"><polygon points="0,21 ${line} 100,21" fill="currentColor" opacity=".1"/><polyline points="${line}" stroke="currentColor" fill="none" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
+}
 function listed() {
   const { state, kind, search, order, dir } = filters;
+  const metric = ['cpu', 'mem', 'disk'].includes(order);
+  const value = (g) => (metric ? fleetUsage(g, order) : order === 'name' ? displayName(g) : g[order]);
   return guests()
     .filter(
       (g) =>
@@ -1380,35 +1433,90 @@ function listed() {
         (kind === 'all' || g.type === kind) &&
         (state === 'all' || g.status === state || (state === 'pinned' && pinned.includes(g.vmid))),
     )
-    .sort(
-      (a, b) =>
-        dir * (typeof a[order] === 'number' ? a[order] - b[order] : String(a[order]).localeCompare(b[order])),
-    );
+    .sort((a, b) => {
+      const x = value(a),
+        y = value(b);
+      if (x == null || y == null) return Number(x == null) - Number(y == null);
+      return dir * (typeof x === 'number' ? x - y : String(x).localeCompare(y));
+    });
 }
 function guestTable() {
-  const sort = (key, label) =>
-    btn(
+  const sort = (key, label) => {
+    const selected = filters.order === key;
+    const order = selected ? (filters.dir === 1 ? 'ascending' : 'descending') : 'none';
+    return `<th scope="col" aria-sort="${order}">${btn(
       'sort',
-      label + i(filters.order === key ? (filters.dir === 1 ? 'ArrowUp' : 'ArrowDown') : 'ArrowUpDown', 13),
+      label + i(selected ? (filters.dir === 1 ? 'ArrowUp' : 'ArrowDown') : 'ArrowUpDown', 13),
       '',
       `data-order="${key}"`,
-    );
-  return `<section class="card guests"><div class="panelhead"><h2>Containers &amp; VMs <span class="total">${listed().length}</span></h2><div class="controls"><label class="filter">${i('Search', 16)}<input id="filter" aria-label="Filter by name or ID" value="${esc(filters.search)}" placeholder="Filter by name or ID…" type="search"></label>
+    )}</th>`;
+  };
+  const list = listed();
+  return `<section class="card guests fleet"><div class="panelhead"><h2>Containers &amp; VMs <span class="total">${list.length}</span></h2><div class="controls"><label class="filter">${i('Search', 16)}<input id="filter" aria-label="Filter by name or ID" value="${esc(filters.search)}" placeholder="Filter by name or ID…" type="search"></label>
   ${select('kind', 'All types', { qemu: 'VMs', lxc: 'Containers' }, filters.kind)}${select('state', 'All states', { running: 'Running', stopped: 'Stopped', pinned: 'Pinned' }, filters.state)}</div></div>
-  <div class="scroll"><table><thead><tr><th>${sort('name', 'Name')}</th><th>${sort('vmid', 'ID')}</th><th>Type</th><th>${sort('status', 'Status')}</th><th>${sort('cpu', 'CPU')}</th><th>${sort('mem', 'Memory')}</th><th>${sort('uptime', 'Uptime')}</th><th aria-label="Details"></th></tr></thead>
-  <tbody>${rows()}</tbody></table></div></section>`;
+  <div class="scroll"><table class="fleet-table" aria-label="Containers and VMs on ${esc(currentNode)}"><thead><tr>${sort('name', 'Machine')}${sort('vmid', 'ID')}${sort('status', 'State')}${sort('cpu', 'CPU')}${sort('mem', 'Memory')}${sort('disk', 'Root disk')}${sort('uptime', 'Uptime')}<th scope="col">Actions</th></tr></thead>
+  <tbody>${rows(list)}</tbody></table></div></section>`;
 }
-function rows() {
+function rows(list = listed()) {
+  const trends = fleetTrends();
+  function reading(g, field, label, color) {
+    const value = fleetUsage(g, field);
+    const usage = field === 'cpu' ? '' : bytes(g[field]) + ' / ' + bytes(g['max' + field]);
+    if (value === null) {
+      const reason =
+        field === 'disk' && g.type === 'qemu'
+          ? 'Proxmox inventory does not report usage inside a VM.'
+          : g.status !== 'running'
+            ? 'No live reading while offline.'
+            : 'No measurement available.';
+      const known = field === 'mem' && g.status === 'running' ? bytes(g.mem) : '—';
+      return `<td><div class="fleet-missing" title="${reason}">${known}</div></td>`;
+    }
+    const points = field === 'cpu' && trends.get(g.vmid)?.points;
+    const trend = points?.length >= 2;
+    const info = trend ? ' · Last ' + points.length + ' readings, peak ' + fmtPct(Math.max(...points)) : '';
+    const title = label + ' ' + fmtPct(value) + (usage ? ' · ' + usage : '') + info;
+    return `<td><div class="fleet-load" title="${title}" aria-label="${title}">
+      ${trend ? fleetSpark(points) : meter(value, color)}
+      <span>${fmtPct(value)}</span>${usage ? '<small>' + usage + '</small>' : ''}
+    </div></td>`;
+  }
   return (
-    listed()
-      .map(
-        (
-          g,
-        ) => `<tr data-action="guest" data-id="${g.vmid}"><td><button type="button"><span class="type ${g.type}">${typeIcon(g)}</span><span class="name">${esc(displayName(g))}</span>${pinned.includes(g.vmid) ? i('Pin', 13) : ''}</button></td>
-    <td>${g.vmid}</td><td>${g.type === 'qemu' ? 'VM' : 'LXC'}</td><td>${stateBadge(g.status)}</td>
-    <td><div class="usagebar">${meter(g.cpu * 100)}${fmtPct(g.cpu * 100)}</div></td>
-    <td><div class="usagebar">${meter(pct(g.mem, g.maxmem), 'purple')}${bytes(g.mem)}</div></td><td>${uptime(g.uptime)}</td><td>${i('ChevronRight', 16)}</td></tr>`,
-      )
+    list
+      .map((g) => {
+        const name = displayName(g);
+        const restricted = config.consoleBlockedIds?.includes(g.vmid);
+        const locked = g.lock
+          ? 'Proxmox lock · ' + g.lock
+          : config.protectedIds.includes(g.vmid)
+            ? 'Protected machine'
+            : '';
+        const action = (key, icon, title) =>
+          ib(
+            'infraMachine',
+            icon,
+            title + ' · ' + name,
+            'fleet-' + key,
+            `data-id="${g.vmid}" data-kind="${key}"`,
+          );
+        const active = !restricted && !g.template && g.status === 'running';
+        const files =
+          config.sftpEnabled ||
+          (g.type === 'qemu' &&
+            config.vmExplorerEnabled &&
+            canReport() &&
+            !config.protectedIds.includes(g.vmid));
+        return `<tr data-action="guest" data-id="${g.vmid}">
+      <td><button type="button" title="Open details · ${esc(name)}"><span class="type ${g.type}">${typeIcon(g)}</span><span class="name">${esc(name)}</span>${pinned.includes(g.vmid) ? i('Pin', 13) : ''}${locked ? `<span class="fleet-lock" title="${esc(locked)}" aria-label="${esc(locked)}">${i('LockKeyhole', 13)}</span>` : ''}</button></td>
+      <td>${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid}</td><td>${stateBadge(g.template ? 'template' : g.status)}</td>
+      ${reading(g, 'cpu', 'CPU', 'green')}${reading(g, 'mem', 'Memory', 'purple')}${reading(g, 'disk', 'Root filesystem', 'blue')}
+      <td>${uptime(g.uptime)}</td><td><div class="fleet-actions">
+        ${active && config.consoleEnabled ? action('console', 'SquareTerminal', 'Open console') : ''}
+        ${active && files ? action('files', 'FolderOpen', 'Open files') : ''}
+        ${active && g.type === 'lxc' && canUseSudo(helpers) ? action('services', 'Activity', 'Services') : ''}
+        ${action('details', 'ChevronRight', 'Open details')}
+      </div></td></tr>`;
+      })
       .join('') ||
     `<tr><td colspan="8">${empty('No matching containers or VMs')}${btn('clear', 'Clear filters', 'textbtn')}</td></tr>`
   );
@@ -1526,7 +1634,7 @@ function settings() {
     <div class="setting">Power controls<span>${config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
     ${canReport() && config.filePermissionsEnabled ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
-    <p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.5.0</p>`,
+    <p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.6.0</p>`,
   );
   const idle = overlay.querySelector('#idleMinutes');
   idle.onchange = async () => {
@@ -1606,6 +1714,8 @@ function taskDetail(t) {
 function canMachine(id, action) {
   const g = guestsById(id);
   if (!g || !user) return false;
+  if (config.consoleBlockedIds?.includes(Number(g.vmid)) && !['details', 'pin'].includes(action))
+    return false;
   if (['snapshot', 'backup', 'restore'].includes(action)) return canRecover(g, action, helpers);
   if (action === 'checkUpdates' || action === 'folderSizes')
     return canUseSudo(helpers) && g.type === 'lxc' && !g.template && g.status === 'running';
@@ -1696,7 +1806,7 @@ async function openMachine(id, action, consoleId) {
     await helpers.openFiles({ ...g, consoleId: consoleFor(g).vmid });
   else {
     go('files', { node: g.node });
-    await tools.pick(g);
+    await mainTools.pick(g);
   }
 }
 function canNode(name) {
@@ -1997,10 +2107,21 @@ document.addEventListener('click', async (e) => {
       await panels.action(b);
       break;
     case 'dockOptions': {
-      const tile = desk.list().find((t) => String(t.vmid) === d.id);
-      if (tile) showDockOptions(b, tile, dock.current(), dock.pin);
+      const id = pinKeyFor(b);
+      const tile =
+        id === 'files'
+          ? { vmid: id, name: 'File explorer' }
+          : desk.list().find((t) => String(t.vmid) === id.replace(/^panel:/, ''));
+      if (tile) showDockOptions(b, tile, dock.current(), dock.pin, id);
       break;
     }
+    case 'showMainFiles':
+      go('files');
+      break;
+    case 'unpinMainFiles':
+      dock.pin('files', 'none');
+      break;
+    case 'swapDock':
     case 'unpinConsole':
     case 'backToConsoles':
     case 'flipDock':
@@ -2082,7 +2203,7 @@ document.addEventListener('click', async (e) => {
       const g = detailGuest;
       overlay.close();
       go('files', { node: g.node });
-      tools.pick(g);
+      mainTools.pick(g);
       break;
     }
     case 'machineErrors':
@@ -2116,7 +2237,11 @@ document.addEventListener('click', async (e) => {
       break;
     case 'sort':
       filters.dir =
-        filters.order === d.order ? -filters.dir : ['cpu', 'mem', 'uptime'].includes(d.order) ? -1 : 1;
+        filters.order === d.order
+          ? -filters.dir
+          : ['cpu', 'mem', 'disk', 'uptime'].includes(d.order)
+            ? -1
+            : 1;
       filters.order = d.order;
       render();
       break;

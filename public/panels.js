@@ -10,6 +10,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     targets = new Map();
   let current = null,
     expanded = null,
+    previousPage,
     main,
     pendingInventory;
   const open = (p) => p?.el.isConnected && !p.el.closest('[hidden]');
@@ -22,15 +23,21 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
   };
   const card = (p) => document.querySelector('.ac-tile[data-ac-id="' + p.id + '"]');
   const onFiles = (p) => p?.el.dataset.kind === 'files';
-  const visibleFile = () =>
-    page() === 'files'
-      ? expanded?.files || main
-      : page() === 'consoles' && open(current) && onFiles(current)
-        ? current.files
-        : null;
+  // A docked explorer can be open beside a different full-sized explorer.
+  // Route history and navigation to the selected channel, never by machine ID.
+  const pageTools = () => (page() === 'files' ? expanded?.tools : null);
+  const mainPinned = () => main?.dataset.dockMain === 'true';
+  const activeMain = () =>
+    mainPinned() && !main.closest('[hidden]') && !!main.closest('.ac-global.panel-current');
+  const activeFiles = () => open(current) && onFiles(current) && current !== expanded;
+  const visibleFile = () => {
+    if (activeFiles()) return current.files;
+    if (page() === 'files') return expanded?.files || main;
+    return activeMain() ? main : null;
+  };
   const select = (p) => {
     current = p;
-    selectTools(p && onFiles(p) ? p.tools : null);
+    selectTools(activeFiles() ? current.tools : pageTools() || null);
   };
   function highlight(el) {
     const old = document.querySelector('.panel-current');
@@ -39,8 +46,17 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     el?.classList.add('panel-current');
   }
   function activate(e) {
-    const el = e.target.closest?.('.ac-tile,.ac-companion,.workspace > .file-root');
-    if (!el || el.closest('[hidden]') || e.target.closest('dialog')) return;
+    const el = e.target.closest?.('.ac-tile,.ac-companion,.ac-global,.workspace > .file-root');
+    if (e.target.closest?.('dialog')) return;
+    if (!el) {
+      // Clicking back into the report returns Back/Forward to page history.
+      if ((current || activeMain()) && e.type !== 'pointerover' && e.target.closest?.('#main')) {
+        highlight(null);
+        select(null);
+      }
+      return;
+    }
+    if (el.closest('[hidden]')) return;
     if (e.type === 'mousedown' && e.button === 0) return;
     if (e.type === 'pointerover') {
       if (
@@ -58,11 +74,10 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
       )
         return;
     }
+    const changedPane = !el.classList.contains('panel-current');
     highlight(el);
-    if (page() === 'consoles') {
-      const p = panelFor(el);
-      if (p !== current) select(p || null);
-    }
+    const p = panelFor(el) || null;
+    if (changedPane || p !== current) select(p);
   }
   for (const type of ['pointerover', 'pointerdown', 'focusin', 'mousedown'])
     document.addEventListener(type, activate, true);
@@ -123,7 +138,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
             ? 'Upload or clear the queued files first.'
             : 'Save or discard your file changes first.',
       );
-      if (page() === 'consoles' && p.el.isConnected) reveal(p, 'files');
+      if (open(p)) reveal(p, 'files');
       return false;
     }
     return true;
@@ -138,7 +153,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
       p.files.remove();
       if (main && page() === 'files') {
         main.hidden = false;
-        selectTools(null);
+        if (!activeFiles()) selectTools(null);
       }
     }
     panes.delete(p.id);
@@ -208,6 +223,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     <div class="pane-bar">
      <div role="group" aria-label="Console panel">${tab('returnFiles', 'FolderOpen', 'Files', 'files-' + id)}${canReport(g) ? tab('returnErrors', 'TriangleAlert', 'Errors', 'consoleErrors-' + id) : ''}</div>
      <small>${esc(label)}</small>
+     ${ib('dockOptions', 'Pin', 'Pin panel', 'ac-pin', 'aria-haspopup="menu"')}
      ${btn('expandFiles', i('Scan', 15) + '<span>Expand</span>', 'thin pane-expand')}
      ${ib('hideFiles', 'X', 'Close file pane')}</div>
     <div class="file-root" id="files-${id}" hidden></div>
@@ -273,6 +289,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
   }
   function reveal(p, kind, restore = false) {
     const files = kind === 'files';
+    const switching = open(p) && p.el.dataset.kind !== kind;
     p.el.dataset.kind = kind;
     if (!open(p) && !desk.attach(p.id, p.el)) return false;
     p.files.hidden = !files;
@@ -289,18 +306,25 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
       p.reading = false;
       clearConsoleErrors(p.body);
     }
-    if (!restore) p.el.scrollIntoView({ block: 'nearest' });
+    if (!restore && page() === 'consoles') p.el.scrollIntoView({ block: 'nearest' });
+    if (switching) h.consoleChanged?.();
     return true;
   }
+  function available(g) {
+    if (page() === 'consoles') return ensure(g);
+    const p = get(g.consoleId ?? g.vmid);
+    // Only tabs in a visible companion may switch views from another page.
+    if (open(p) && p !== expanded && g.type === p.g.type && g.vmid === p.g.vmid) return p;
+  }
   function errors(g, { restore = false } = {}) {
-    if (!g || !canReport(g) || page() !== 'consoles') return;
-    const p = ensure(g);
+    if (!g || !canReport(g)) return;
+    const p = available(g);
     if (p) reveal(p, 'errors', restore);
   }
   async function files(g, incoming, { restore = false } = {}) {
     if (document.fullscreenElement) await document.exitFullscreen();
-    if (!h.user() || page() !== 'consoles') return;
-    const p = ensure(g);
+    if (!h.user() || !g) return;
+    const p = available(g);
     if (!p || !reveal(p, 'files', restore)) return;
     if (p.changing || p.tools.isBusy()) {
       if (incoming?.length) toast('Wait for the file operation to finish before dropping files.');
@@ -353,37 +377,56 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
         p.el.classList.remove('panel-current');
         desk.attach(p.id, null);
         buttons(p);
-        highlight(card(p));
+        const tile = card(p);
+        if (tile && !tile.closest('[hidden]')) highlight(tile);
+        else if (page() === 'files') highlight(expanded?.files || main);
     }
   }
   function update(expandId) {
     const next = page() === 'files' && expandId ? get(expandId) : null;
+    const enteringFiles = page() === 'files' && (previousPage !== 'files' || next !== expanded);
+    previousPage = page();
     if (expanded && expanded !== next) {
       expanded.el.insertBefore(expanded.files, expanded.logs);
       expanded.files.hidden = !onFiles(expanded);
+      if (expanded.files.classList.contains('panel-current')) {
+        current = open(expanded) ? expanded : null;
+        highlight(current?.el || null);
+      }
       expanded = null;
     }
-    main.hidden = page() !== 'files' || !!next;
+    main.hidden = !mainPinned() && (page() !== 'files' || !!next);
     if (next && !expanded) {
       expanded = next;
       main.after(next.files);
       next.files.hidden = false;
     }
-    if (page() === 'files') {
-      selectTools(next?.tools || null);
+    if (enteringFiles) {
+      select(null);
       highlight(next?.files || main);
-    } else if (page() === 'consoles') {
-      if (!open(current)) current = null;
-      select(current);
-      const active = document.querySelector('.panel-current');
-      if (!active || active.closest('[hidden]') || !active.closest('#desk'))
-        highlight(current?.el || document.querySelector('.ac-tile:not([hidden])'));
     } else {
-      highlight(null);
-      selectTools(null);
+      select(open(current) ? current : null);
+      reconcileFocus();
     }
+    syncLogs();
+  }
+  function reconcileFocus() {
+    if (current && !open(current)) select(null);
+    const active = document.querySelector('.panel-current');
+    if (active === main && mainPinned()) {
+      highlight(main.closest('.ac-global'));
+      select(null);
+      return;
+    }
+    if (active && !active.closest('[hidden]')) return;
+    if (page() === 'files') highlight(expanded?.files || main);
+    else if (page() === 'consoles')
+      highlight(current?.el || document.querySelector('.ac-tile:not([hidden])'));
+    else highlight(current?.el || null);
+  }
+  function syncLogs() {
     for (const p of panes.values()) {
-      const shown = page() === 'consoles' && open(p) && !onFiles(p);
+      const shown = open(p) && !p.logs.hidden && !onFiles(p);
       if (p.reading && !shown) {
         p.reading = false;
         clearConsoleErrors(p.body);
@@ -399,17 +442,14 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
         dispose(p);
         targets.delete(p.id);
       }
-    if (page() === 'consoles') {
-      if (current && !open(current)) select(null);
-      const active = document.querySelector('.panel-current');
-      if (!active || active.closest('[hidden]')) highlight(document.querySelector('.ac-tile:not([hidden])'));
-    }
+    reconcileFocus();
+    syncLogs();
   }
   function destroy() {
     for (const p of panes.values()) dispose(p, false);
     closing.clear();
     targets.clear();
-    current = expanded = main = pendingInventory = null;
+    current = expanded = main = pendingInventory = previousPage = null;
   }
   return {
     mount,
@@ -421,6 +461,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     canClose,
     reconcile,
     visibleFile,
+    pageTools,
     applyFileAccess(snapshot, id) {
       for (const p of panes.values()) p.tools.applyFileAccess(snapshot, id);
     },

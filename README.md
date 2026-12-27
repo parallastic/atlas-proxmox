@@ -4,11 +4,17 @@ Atlas runs on its own address alongside Proxmox VE. Use your Proxmox account to 
 
 For an existing installation, see [Feature settings](#feature-settings) and [Automatic host sign-in](#automatic-host-sign-in). For a fresh install, start with [Install on your own network](#install-on-your-own-network).
 
-## Version 4.5.0
+## Version 4.6.0
 
-**Pin a live console.** In **Open consoles**, use the pin beside a shell or right-click its row to choose **Pin to left** or **Pin to right**. The selected console stays visible on other pages. Drag the divider, use its arrow keys, or double-click it to reset. On narrow screens it moves above the page. Open **Consoles** for the full grid. Unpinning leaves the session open. Shells for the same machine group together. If you close Main, a remaining shell becomes Main without restarting. In-app page switches keep the sessions and paired panels mounted. **Save layout** remembers the arrangement and pin. Restoring a layout opens fresh sessions. Save work before reloading, signing out or restarting Atlas.
+**Move and pin panes.** On the Consoles grid, drag the empty part of a terminal, Files or Errors title bar. Drop it on the destination shown in the preview. A companion moves with its console. Escape cancels a drag. You can also focus the grip and use the arrow keys. Shells on the same machine group together and a remaining shell takes over as Main when the original closes.
 
-**Health & backups** offers **Compact**, **Inspector** and **Table**. Compact fits two lists on wide screens and avoids repeated empty columns. Inspector keeps one machine's details and actions beside the list. Atlas starts in Compact when there are no visible backups and remembers a manual choice. Only visible storage is checked. An unverified report cannot establish that no backups exist.
+Use the pin on a title bar or beside a shell in **Open consoles**. Choose a side and open a report. A terminal pin shows just that terminal. Choose **Pin console + files** to keep a pair together, or pin a second item to the same side with **Stack below**. Both the main File explorer and individual Files or Errors companions can be pinned. At two panes, choose which one to replace. An unpinned pane stays open in its original location. On smaller screens pinned panes are above the report. The Consoles page retains its normal grid. A file explorer shown at full size is hidden from the dock until you leave its page.
+
+Drag the dividers to resize or use the arrow keys. Double-click to reset. Swap two stacked panes by dragging one title bar onto the other, or use the swap button. **Save layout** includes the console arrangement, companion types and pin order. Switching pages keeps live sessions. Restoring a layout opens fresh sessions. Finish work before reloading, signing out or restarting Atlas.
+
+**Wider reports.** Pages use the available workspace width and adapt to pinned panes. Health & backups starts in **Inspector** and remembers an explicit view preference. Select a machine to inspect backup status, storage and available actions. **Compact** fits three columns on wide screens, two on intermediate widths and one on narrow screens. **Table** remains available. The report checks visible backup stores. A missing or incomplete result cannot establish that no backup exists elsewhere.
+
+**Containers & VMs** shows recent CPU samples, memory and LXC root filesystem usage from the existing inventory refresh. CPU trends need at least two readings. Unknown usage stays blank or marked with a dash. VM disk allocation cannot establish filesystem usage inside a VM.
 
 **Access changes** include a separate service-container boundary, local audit events, a 24-hour session ceiling, per-source login throttling and [optional commit verification](#get-updates). Review [privacy and access](#privacy-and-access) before enabling any host integration.
 
@@ -259,6 +265,10 @@ docker compose up --build -d
 ```
 
 Without a custom binding, Compose publishes port 8787 on the host’s loopback interface. Atlas runs as the unprivileged `node` user with a read-only root filesystem. A named volume provides private temporary upload space under `/var/lib/atlas/uploads`. The `certs/` directory is mounted read-only.
+
+### Local tests
+
+Run `node --test test/*.mjs` from an installed source checkout on Linux with Node.js 24, Python 3, OpenSSL, Git and OpenSSH client tools. The SSH fixtures create disposable host keys with `ssh-keygen`. They run on loopback without using your SSH account.
 
 ### Node.js 24 on Linux
 

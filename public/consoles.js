@@ -210,7 +210,13 @@ export function createWorkspace({
     );
   }
 
-  const visible = () => desk?.isConnected && !desk.hidden && !document.hidden && tiles.size && user();
+  const visible = () =>
+    desk?.isConnected &&
+    !desk.hidden &&
+    !document.hidden &&
+    tiles.size &&
+    (!docked || docked.some((key) => tiles.has(key))) &&
+    user();
   function stopMonitor() {
     if (!monitor) return;
     clearInterval(monitor.timer);
@@ -366,7 +372,20 @@ export function createWorkspace({
         used += panel ? 2 : 1;
         if (used > limit) break;
         const dock = ['left', 'right'].includes(entry?.dock) ? entry.dock : null;
-        saved.set(id, { id, panel, dock, primary: entry?.primary === true });
+        const order = entry?.dockOrder === 1 ? 1 : 0;
+        const companion = panel && ['left', 'right'].includes(entry?.panelDock) ? entry.panelDock : null;
+        const standalone = ['left', 'right'].includes(entry?.filesDock) ? entry.filesDock : null;
+        saved.set(id, {
+          id,
+          panel,
+          dock,
+          order,
+          companion,
+          companionOrder: entry?.panelOrder === 1 ? 1 : 0,
+          standalone,
+          filesOrder: entry?.filesOrder === 1 ? 1 : 0,
+          primary: entry?.primary === true,
+        });
       }
       return [...saved.values()];
     } catch {
@@ -375,11 +394,14 @@ export function createWorkspace({
   }
   // The same grid and clients stay mounted across pages. Docking is a
   // presentation override, never a destructive change to the saved focus.
-  function dockView(id) {
+  function dockView(ids) {
     if (!desk) return false;
-    const next = id == null ? null : tiles.get(String(id));
-    if (id != null && !next) return false;
-    if (next === docked) return true;
+    const next = ids?.length ? ids : null;
+    if (
+      (!next && !docked) ||
+      (next && docked && next.length === docked.length && next.every((key, n) => docked[n] === key))
+    )
+      return true;
     cancelDrag();
     if (!docked) gridScroll = grid.scrollTop;
     docked = next;
@@ -396,9 +418,9 @@ export function createWorkspace({
     if (count < 2) focus = null;
     desk.querySelector('[data-desk="wall"]').hidden = !count;
     if (!count) setWall(false);
-    grid.hidden = !count;
+    grid.hidden = !count && !docked;
     const empty = desk.querySelector('.ac-empty');
-    empty.hidden = count !== 0;
+    empty.hidden = !!docked || count !== 0;
     empty.querySelector('h2').textContent = enabled() ? 'Open your first console' : 'Consoles are disabled';
     empty.querySelector('p').textContent = !enabled()
       ? 'The Atlas administrator can enable console access on this installation.'
@@ -409,21 +431,21 @@ export function createWorkspace({
       b.hidden = !enabled() || used >= limit || (!count && !empty.contains(b));
     });
     const visibleTile = docked || focus;
-    grid.dataset.size = String(docked ? 1 : focus ? (focus.panel ? 2 : 1) : used);
+    grid.dataset.size = String(docked ? docked.length : focus ? (focus.panel ? 2 : 1) : used);
     grid.classList.toggle('ac-paired', !docked && (focus ? !!focus.panel : used > count));
     // Preserve terminal nodes and focus. CSS order places each companion
     // immediately beside its console, even if it opened after other rows.
     const ordered = [...tiles.values()];
     let half = false;
     for (const [index, t] of ordered.entries()) {
-      t.el.hidden = !!visibleTile && visibleTile !== t;
-      t.el.style.order = String(index * 2);
+      t.el.hidden = docked ? !docked.includes(t.id) : !!focus && focus !== t;
+      t.el.style.order = String(docked ? docked.indexOf(t.id) : index * 2);
       const next = visibleTile ? null : ordered[index + 1];
       t.el.classList.toggle('ac-wide', !t.panel && !half && (!next || !!next.panel));
       if (!t.el.hidden) half = !t.panel && !half;
       if (t.panel) {
-        t.panel.hidden = !!docked || t.el.hidden;
-        t.panel.style.order = String(index * 2 + 1);
+        t.panel.hidden = docked ? !docked.includes('panel:' + t.id) : t.el.hidden;
+        t.panel.style.order = String(docked ? docked.indexOf('panel:' + t.id) : index * 2 + 1);
       }
       t.grip.hidden = count < 2 || !!visibleTile;
       t.grip.setAttribute('aria-label', 'Move ' + titleFor(t) + ' using arrow keys');
@@ -462,7 +484,7 @@ export function createWorkspace({
       active:
         t.el.contains(document.activeElement) ||
         !!t.panel?.contains(document.activeElement) ||
-        (docked ? docked === t : !!focus && focus === t),
+        (docked ? docked.includes(t.id) : !!focus && focus === t),
     }));
   }
   function jump(vmid) {
@@ -508,16 +530,37 @@ export function createWorkspace({
     layout();
     return true;
   }
-  function move(t, position) {
+  // CSS order keeps the existing transport, focus and file editor intact.
+  // Animate transforms once at drop time, never during the pointer-move loop.
+  const moving = new WeakMap();
+  function move(t, position, anchor = t.el) {
     const order = [...tiles.values()];
     const current = order.indexOf(t);
     if (current < 0 || current === position || position < 0 || position >= order.length) return;
+    const nodes = order.flatMap((tile) => (tile.panel ? [tile.el, tile.panel] : [tile.el]));
+    const animate = !!t.el.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const before = animate && nodes.map((el) => el.getBoundingClientRect());
+    for (const el of nodes) moving.get(el)?.cancel();
     order.splice(current, 1);
     order.splice(position, 0, t);
     tiles.clear();
     for (const item of order) tiles.set(item.id, item);
     layout();
-    t.el.scrollIntoView({ block: 'nearest' });
+    anchor.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
+    if (!animate) return;
+    const after = nodes.map((el) => el.getBoundingClientRect());
+    nodes.forEach((el, index) => {
+      const dx = before[index].left - after[index].left;
+      const dy = before[index].top - after[index].top;
+      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+      moving.set(
+        el,
+        el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], {
+          duration: 185,
+          easing: 'cubic-bezier(.2,.78,.24,1)',
+        }),
+      );
+    });
   }
   function moveByKey(e) {
     if (docked || !e.target.matches('.ac-grip') || e.altKey || e.metaKey || e.ctrlKey || drag || focus)
@@ -538,8 +581,8 @@ export function createWorkspace({
     move(t, positions[e.key]);
   }
 
-  // Capture only the title or its grip. Terminal selections, VM pointer
-  // events, native file drops and the panel splitter keep their own handlers.
+  // Either header moves the whole pair. Buttons, editors, terminal selections,
+  // file drops and the resize handle retain their own pointer behavior.
   function startDrag(e) {
     if (
       docked ||
@@ -551,17 +594,32 @@ export function createWorkspace({
       document.fullscreenElement
     )
       return;
-    if (!e.target.closest('.ac-grip, .ac-meta')) return;
-    const t = tiles.get(e.target.closest('.ac-tile')?.dataset.acId);
-    if (!t) return;
+    if (e.target.closest('button, input, select, textarea, a, dialog, [contenteditable], [role="button"]'))
+      return;
+    const bar = e.target.closest('.ac-bar, .pane-bar');
+    const anchor = bar?.parentElement;
+    if (anchor?.parentElement !== grid) return;
+    const t = tiles.get(anchor.dataset.acId || anchor.dataset.acFor);
+    if (!t || t.grip.hidden) return;
     e.preventDefault();
-    t.grip.focus({ preventScroll: true });
+    if (anchor === t.el) t.grip.focus({ preventScroll: true });
     grid.setPointerCapture(e.pointerId);
-    drag = { t, id: e.pointerId, x: e.clientX, y: e.clientY };
+    drag = { t, anchor, id: e.pointerId, x: e.clientX, y: e.clientY };
   }
   function mark(t, className, on) {
     t?.el.classList.toggle(className, on);
     t?.panel?.classList.toggle(className, on);
+  }
+  function dragPreview(t) {
+    const preview = document.createElement('div');
+    preview.className = 'ac-drag-preview';
+    preview.setAttribute('aria-hidden', 'true');
+    const paired = t.panel?.dataset.kind;
+    const companion = paired ? i(paired === 'errors' ? 'TriangleAlert' : 'FolderOpen', 15) : '';
+    // Display the title and pane type only. Never copy terminal or file content.
+    preview.innerHTML = `${i(t.native ? 'SquareTerminal' : 'Monitor', 16)}<strong>${esc(titleFor(t))}</strong>${companion}<small></small>`;
+    document.body.append(preview);
+    return preview;
   }
   function dragTarget() {
     const el = document.elementFromPoint(drag.x, drag.y)?.closest('.ac-tile, .ac-companion');
@@ -571,6 +629,10 @@ export function createWorkspace({
       mark(drag.target, 'ac-destination', false);
       drag.target = target;
       mark(target, 'ac-destination', true);
+      const before = Number(target?.el.style.order) < Number(drag.t.el.style.order);
+      drag.preview.querySelector('small').textContent = target
+        ? (before ? 'Before ' : 'After ') + titleFor(target)
+        : 'Drop on another pane';
     }
   }
   function dragFrame() {
@@ -584,12 +646,16 @@ export function createWorkspace({
       if (grid.scrollTop !== before) drag.frame = requestAnimationFrame(dragFrame);
     }
     dragTarget();
+    const leftEdge = Math.max(6, Math.min(x + 14, window.innerWidth - 236));
+    const topEdge = y > 78 ? y - 72 : Math.max(6, y + 16);
+    drag.preview.style.transform = `translate3d(${leftEdge}px, ${topEdge}px, 0)`;
   }
   function moveDrag(e) {
     if (!drag || drag.id !== e.pointerId) return;
     if (!drag.active) {
       if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
       drag.active = true;
+      drag.preview = dragPreview(drag.t);
       grid.classList.add('ac-sorting');
       mark(drag.t, 'ac-moving', true);
     }
@@ -599,18 +665,21 @@ export function createWorkspace({
   }
   function endDrag(e) {
     if (!drag || drag.id !== e.pointerId) return;
+    // A touch may hand its implicit capture from a header child to the grid.
+    if (e.type === 'lostpointercapture' && e.target !== grid) return;
     if (drag.active && e.type === 'pointerup') {
       drag.x = e.clientX;
       drag.y = e.clientY;
       dragTarget();
-      const { t, target } = drag;
+      const { t, target, anchor } = drag;
       cancelDrag();
-      if (target) move(t, [...tiles.values()].indexOf(target));
+      if (target) move(t, [...tiles.values()].indexOf(target), anchor);
     } else cancelDrag();
   }
   function cancelDrag() {
     if (!drag) return;
     const { id, frame, t, target } = drag;
+    drag.preview?.remove();
     drag = null;
     if (frame) cancelAnimationFrame(frame);
     if (grid.hasPointerCapture(id)) grid.releasePointerCapture(id);
@@ -689,6 +758,7 @@ export function createWorkspace({
       ${canDuplicate(g) ? button('new-shell', i('Plus', 15) + '<span>New shell</span>', g.type === 'node' ? 'New shell on ' + g.node : 'New shell · independent root login via ' + g.node, 'ib ac-new-shell') : ''}
       ${errorsAllowed(g) ? button('errors', i('TriangleAlert', 16), 'Errors for ' + label(g) + (g.type === 'qemu' ? ' · Proxmox tasks' : ' · Journal and Proxmox tasks'), 'ib ac-errors') : ''}
       ${g.type !== 'node' || config().hostAccess ? button('files', i('FolderOpen', 16), 'Open file explorer') : ''}
+      <button type="button" class="ib ac-pin" data-action="dockOptions" aria-label="Pin console" title="Pin console">${i('Pin', 16)}</button>
       ${button('options', i('SlidersHorizontal', 16), 'Console settings and reconnect')}
       ${button('focus', i('Monitor', 16), 'Focus this console')}
       ${button('full', i('Scan', 17), 'Full screen')}
@@ -740,7 +810,7 @@ export function createWorkspace({
         return toast('Host files are not enabled for this account.');
       if (e.dataTransfer.files.length) {
         const files = Array.from(e.dataTransfer.files);
-        if (docked === t) returnToConsole(t.id);
+        if (docked?.includes(t.id)) returnToConsole(t.id);
         if (t.el.isConnected) openFiles(panelTarget(t), files);
       }
     });
@@ -875,7 +945,6 @@ export function createWorkspace({
 
   function remove(t) {
     if (focus === t) focus = null;
-    if (docked === t) docked = null;
     if (drag) cancelDrag();
     disconnect(t);
     t.panel?.remove();
@@ -891,7 +960,7 @@ export function createWorkspace({
     const b = e.target.closest('[data-desk]');
     if (!b || b.disabled) return;
     const t = tiles.get(b.closest('.ac-tile')?.dataset.acId);
-    if (t && docked === t && ['files', 'errors', 'focus', 'new-shell'].includes(b.dataset.desk)) {
+    if (t && docked?.includes(t.id) && ['files', 'errors', 'focus', 'new-shell'].includes(b.dataset.desk)) {
       returnToConsole(t.id);
       if (!t.el.isConnected || docked) return;
     }
@@ -910,8 +979,17 @@ export function createWorkspace({
             const panel = t.panel?.dataset.kind;
             if (['files', 'errors'].includes(panel)) entry.panel = panel;
             if (t.primary && t.shell) entry.primary = true;
-            if (String(pinned?.id) === vmid && ['left', 'right'].includes(pinned.side))
-              entry.dock = pinned.side;
+            if (pinned) {
+              const store = (key, field, order) => {
+                const slot = pinned.ids.indexOf(key);
+                if (slot < 0) return;
+                entry[field] = pinned.side;
+                if (slot === 1) entry[order] = 1;
+              };
+              store(vmid, 'dock', 'dockOrder');
+              if (panel) store('panel:' + vmid, 'panelDock', 'panelOrder');
+              if (tiles.keys().next().value === vmid) store('files', 'filesDock', 'filesOrder');
+            }
             return Object.keys(entry).length === 1 ? vmid : entry;
           });
           if (config().persistWorkspace === false) {
@@ -930,11 +1008,17 @@ export function createWorkspace({
         const saved = savedLayout();
         const ready = saved.map((entry) => ({ ...entry, g: find(entry.id) })).filter(({ g }) => available(g));
         for (const { g, id, primary } of ready) add(g, { restore: true, savedId: id, savedMain: primary });
-        const pinned = ready.find(({ id, dock }) => dock && tiles.has(id));
-        if (pinned) restoreDock(pinned.id, pinned.dock);
+        const pins = saved
+          .flatMap((e) => [
+            [e.id, e.dock, e.order],
+            ['panel:' + e.id, e.companion, e.companionOrder],
+            ['files', e.standalone, e.filesOrder],
+          ])
+          .filter(([, side]) => side)
+          .sort((a, b) => a[2] - b[2]);
         grid.scrollTop = 0;
         if (ready.length < saved.length) toast('Some saved consoles are stopped or unavailable.');
-        await Promise.all(
+        const opening = Promise.all(
           ready.map(async ({ id, panel }) => {
             const tile = tiles.get(id);
             if (!tile) return;
@@ -943,6 +1027,13 @@ export function createWorkspace({
             if (panel === 'errors' && errorsAllowed(g)) await openErrors?.(g, { restore: true });
           }),
         );
+        // Companions attach synchronously before loading remote content.
+        if (pins.length)
+          restoreDock(
+            pins.map(([id]) => id),
+            pins[0][1],
+          );
+        await opening;
         break;
       }
       case 'dismiss':

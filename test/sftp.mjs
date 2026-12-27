@@ -1,3 +1,4 @@
+import { testHostKey } from './ssh-host-key.js';
 import test from 'node:test';
 import { Readable, Writable } from 'node:stream';
 import assert from 'node:assert/strict';
@@ -130,7 +131,7 @@ function serve(s, files, gate) {
 test('guest file bridge', { timeout: 20000 }, async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), 'atlas-sftp-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  const pair = utils.generateKeyPairSync('ed25519');
+  const pair = testHostKey();
   const hostKey =
     'SHA256:' +
     createHash('sha256').update(Buffer.from(pair.public.trim().split(/\s+/)[1], 'base64')).digest('base64').replace(/=+$/, '');
@@ -1090,7 +1091,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
   await t.test(
     'a pinned secondary node gets its own host login, permissions, channels and lifetime',
     async (t) => {
-      const pair = utils.generateKeyPairSync('ed25519');
+      const pair = testHostKey();
       const fingerprint =
         'SHA256:' +
         createHash('sha256')

@@ -1,3 +1,4 @@
+import { testHostKey } from './ssh-host-key.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -315,7 +316,7 @@ test('constrained Proxmox gateway', async (t) => {
       ]);
       let connected;
       async function endpoint(name) {
-        const key = ssh2.utils.generateKeyPairSync('ed25519');
+        const key = testHostKey();
         const fingerprint = createHash('sha256')
           .update(Buffer.from(key.public.trim().split(/\s+/)[1], 'base64'))
           .digest('base64')

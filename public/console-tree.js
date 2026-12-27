@@ -118,7 +118,7 @@ export function renderConsoleTree(group, tiles, { btn, ib, esc, i, typeIcon, pag
   const byId = new Map(tiles.map((t) => [String(t.vmid), t]));
   for (const row of group.querySelectorAll('.sideconsole')) {
     const t = byId.get(row.dataset.tile);
-    const side = String(dock?.id) === row.dataset.tile ? dock.side : '';
+    const side = dock?.ids?.includes(row.dataset.tile) ? dock.side : '';
     const pinned = side === 'left' || side === 'right';
     row.classList.toggle('selected', page === 'consoles' ? !!t.active : pinned);
     row.querySelector('.light').classList.toggle('on', /^(connected|live)$/i.test(t.state));

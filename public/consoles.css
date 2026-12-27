@@ -422,10 +422,16 @@
 .ac-grid > .ac-tile:fullscreen .ac-grip {
   display: none;
 }
-.ac-grid:not([data-size='1']) .ac-tile:has(.ac-grip:not([hidden])):not(:fullscreen) .ac-meta,
+.ac-grid:has(.ac-grip:not([hidden])) > :not(:fullscreen) > :is(.ac-bar, .pane-bar),
 .ac-grip {
   cursor: grab;
+  touch-action: none;
   user-select: none;
+}
+.ac-grid:has(.ac-grip:not([hidden])) .ac-companion > .pane-bar::before {
+  color: var(--dim);
+  margin: 0 10px 0 6px;
+  flex: none;
 }
 .ac-grip {
   display: grid;
@@ -438,7 +444,8 @@
   color: var(--dim);
   touch-action: none;
 }
-.ac-grip::before {
+.ac-grip::before,
+.ac-grid:has(.ac-grip:not([hidden])) .ac-companion > .pane-bar::before {
   content: '';
   width: 2.5px;
   height: 2.5px;
@@ -460,11 +467,47 @@
   outline: 1px solid var(--orange);
 }
 .ac-grid.ac-sorting,
-.ac-grid.ac-sorting :is(.ac-grip, .ac-meta) {
+.ac-grid.ac-sorting :is(.ac-grip, .ac-bar, .pane-bar) {
   cursor: grabbing !important;
   user-select: none;
 }
+.ac-drag-preview {
+  position: fixed;
+  transform: translate(-110%, -110%);
+  z-index: 500;
+  top: 0;
+  left: 0;
+  width: min(230px, calc(100vw - 12px));
+  pointer-events: none;
+  user-select: none;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 3px 8px;
+  align-items: center;
+  border: 1px solid var(--blue);
+  border-radius: 9px;
+  padding: 8px 11px;
+  background: var(--card);
+  color: var(--blue);
+  font-size: 0.84rem;
+  line-height: 1.3;
+  box-shadow: 0 7px 28px #0005;
+  will-change: transform;
+}
+.ac-drag-preview strong,
+.ac-drag-preview small {
+  color: var(--fg);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.ac-drag-preview small {
+  grid-column: 2 / -1;
+  color: var(--dim);
+  font-size: 0.76rem;
+}
 .ac-grid > .ac-moving {
+  opacity: 0.64;
   outline: 1px dashed var(--dim);
   outline-offset: -2px;
 }
@@ -472,7 +515,7 @@
   outline: 2px solid var(--orange);
   outline-offset: -2px;
 }
-.ac-grid > .ac-tile.ac-destination .ac-bar {
+.ac-grid > .ac-destination > :is(.ac-bar, .pane-bar) {
   background: color-mix(in srgb, var(--orange) 16%, var(--card));
 }
 .ac-tile {
@@ -772,7 +815,9 @@
     background: transparent;
     pointer-events: none;
   }
-  :is(#desk.wall-mode, .ac-tile:fullscreen) .ac-bar:has(.ac-errors):not(:hover, :focus-within) > :not(.ac-errors) {
+  :is(#desk.wall-mode, .ac-tile:fullscreen)
+    .ac-bar:has(.ac-errors):not(:hover, :focus-within)
+    > :not(.ac-errors) {
     opacity: 0;
   }
   :is(#desk.wall-mode, .ac-tile:fullscreen) .ac-errors {

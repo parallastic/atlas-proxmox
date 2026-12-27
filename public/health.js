@@ -62,8 +62,9 @@ export function showAddresses(el, g, h) {
     }
   };
 }
-const metric = (icon, label, value, sub, color = 'fg') =>
-  `<div class="card hr-stat"><div>${icon}${label}</div><strong class="hr-${color}">${value}</strong><small>${sub}</small></div>`;
+const metric = (icon, label, value, sub, color = 'fg', fraction) =>
+  `<div class="card hr-stat"><div>${icon}${label}</div><strong class="hr-${color}">${value}</strong><small>${sub}</small>
+   <span class="hr-stat-meter" aria-hidden="true" ${Number.isFinite(fraction) ? '' : 'hidden'}><b style="width:${Math.min(100, Math.max(0, (fraction || 0) * 100))}%;background:var(--${color === 'amber' ? 'orange' : color})"></b></span></div>`;
 const find = (h, placeholder) =>
   `<label class="filter">${h.i('Search', 16)}<input type="search" autocomplete="off" placeholder="${placeholder}" aria-label="${placeholder}"></label>`;
 const refresh = (h) => action('refresh', h.i('RefreshCw', 15) + 'Refresh');
@@ -81,11 +82,12 @@ function overview(data, h) {
   const count = machines.filter((g) => g.backup).length,
     enabled = schedules?.filter((s) => s.enabled).length;
   const vms = machines.filter((g) => g.type === 'qemu');
+  const agents = vms.filter((g) => g.access?.agent).length;
   return `<div class="hr-stats">
- ${metric(i('HardDrive', 17), 'Host root disk', pct === null ? 'Unknown' : pct + '% used', pct === null ? 'Capacity unavailable' : bytes(available) + ' available · ' + bytes(root.total) + ' total', pct >= 90 ? 'red' : pct >= 80 ? 'amber' : 'fg')}
- ${metric(i('Archive', 17), 'Backup found', count + ' / ' + machines.length, partial ? 'Some stores unavailable' : names.length ? 'Checked ' + esc(names.join(', ')) : 'No backup stores', count === machines.length && !partial ? 'green' : 'amber')}
- ${metric(i('Clock', 17), 'Backup jobs', schedules ? enabled + ' enabled' : 'Unknown', schedules ? schedules.length + ' configured for this node' : 'Schedules unavailable', enabled ? 'fg' : 'amber')}
- ${metric(i('Monitor', 17), 'VM guest agent', vms.filter((g) => g.access?.agent).length + ' / ' + vms.length, 'Enabled in VM settings')}
+ ${metric(i('HardDrive', 17), 'Host root disk', pct === null ? 'Unknown' : pct + '% used', pct === null ? 'Capacity unavailable' : bytes(available) + ' available · ' + bytes(root.total) + ' total', pct >= 90 ? 'red' : pct >= 80 ? 'amber' : 'fg', pct === null ? null : pct / 100)}
+ ${metric(i('Archive', 17), 'Backup found', count + ' / ' + machines.length, partial ? 'Some stores unavailable' : names.length ? 'Checked ' + esc(names.join(', ')) : 'No backup stores', count === machines.length && !partial ? 'green' : 'amber', names.length && !partial && machines.length ? count / machines.length : null)}
+ ${metric(i('Clock', 17), 'Backup jobs', schedules ? enabled + ' enabled' : 'Unknown', schedules ? schedules.length + ' configured for this node' : 'Schedules unavailable', enabled ? 'fg' : 'amber', schedules ? enabled / (schedules.length || 1) : null)}
+ ${metric(i('Monitor', 17), 'VM guest agent', agents + ' / ' + vms.length, 'Enabled in VM settings', 'fg', agents / vms.length)}
  </div>${pct >= 85 ? note(h, 'Low root disk space. Available space excludes reserved blocks. ' + action('space', 'Find large folders')) : ''}
  ${schedules?.length ? `<details class="card hr-jobs"><summary>Backup schedules · ${schedules.length}</summary>${schedules.map((s) => `<div class="hr-row"><strong>${esc(s.schedule) || 'Custom schedule'}</strong><span>${esc(s.scope)}</span><span>${esc(s.storage)}</span><span>${!s.enabled ? 'Disabled' : s.next ? 'Next ' + esc(stamp(s.next)) : 'Enabled'}</span></div>`).join('')}</details>` : ''}`;
 }
@@ -521,19 +523,19 @@ function backupViews(root, h, data, initial) {
   const missing = data.partial || !data.names.length ? 'Unverified' : 'None found';
   let selected = initial?.selected ?? null;
   let visible = [];
-  const defaultView = data.machines.length && !data.machines.some((g) => g.backup) ? 'compact' : 'table';
+  const inspector = root.querySelector('.hr-inspector');
   const layout = initial?.layout ?? h.backupLayout?.();
-  chooser.value = ['table', 'compact', 'inspector'].includes(layout) ? layout : defaultView;
+  chooser.value = ['table', 'compact', 'inspector'].includes(layout) ? layout : 'inspector';
   const resource = (g) =>
     h.guests?.().find((r) => r.node === h.currentNode() && r.type === g.type && Number(r.vmid) === g.vmid);
   function permitted(g, op) {
     return !!h.canMachine?.(g.vmid, op) && (!h.guests || !!resource(g));
   }
-  function backup(g) {
+  function backup(g, full = false) {
     return permitted(g, 'backup')
       ? action(
           'backupNow',
-          i('Archive', 14) + 'Back up…',
+          i('Archive', full ? 18 : 14) + (full ? 'Back up now' : 'Back up…'),
           'data-id="' + g.vmid + '" aria-label="Back up ' + esc(name(g)) + '"',
         )
       : '';
@@ -541,24 +543,70 @@ function backupViews(root, h, data, initial) {
   function renderSide(g) {
     const b = g.backup,
       r = resource(g);
-    const row = (key, value) => `<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`;
-    const usage = (label, pct, color, value) => {
+    const row = (icon, key, value) => `<div><dt>${i(icon, 16)}${key}</dt><dd>${esc(value)}</dd></div>`;
+    const usage = (icon, label, pct, value) => {
       if (!Number.isFinite(pct)) return '';
       const amount = Math.max(0, Math.min(100, Math.round(pct)));
-      return `<div class="hr-gauge"><div>${label}<small>${esc(value)} · ${amount}%</small></div><div><b style="width:${amount}%;background:var(--${color})"></b></div></div>`;
+      const color = amount >= 90 ? 'red' : amount >= 80 ? 'orange' : 'green';
+      return `<div class="hr-gauge" title="${esc(value)}">${i(icon, 17)}<span>${label}</span><div><b style="width:${amount}%;background:var(--${color})"></b></div><strong>${amount}%</strong></div>`;
     };
-    return `<div class="hr-machine-head"><div>${i(g.type === 'lxc' ? 'Box' : 'Monitor', 21)}<strong>${esc(name(g))}</strong></div><small>${machine(g)} · ${esc(h.currentNode())} · ${esc(g.status)}</small></div>
-  <div class="hr-backup-result"><small>Latest visible backup</small><strong class="${!b || now() - b.time > 604800 ? 'hr-amber' : 'hr-green'}">${b ? esc(h.age(b.time)) : missing}</strong>
-  <dl>${b ? row('Created', stamp(b.time)) + row('Storage', b.store) + row('Size', bytes(b.size)) : row('Visible stores', data.names.join(', ') || 'None available') + row('Search', data.partial ? 'Incomplete' : data.names.length ? 'Visible stores checked' : 'No stores to check')}</dl></div>
-  ${r?.status === 'running' ? usage('CPU', Number.isFinite(r.cpu) ? r.cpu * 100 : NaN, 'orange', r.maxcpu ? r.maxcpu + ' vCPU' : 'CPU') + usage('Memory', Number.isFinite(r.mem) && r.maxmem > 0 ? (100 * r.mem) / r.maxmem : NaN, 'purple', bytes(r.mem) + ' / ' + bytes(r.maxmem)) : ''}
-  <div class="hr-machine-actions">${backup(g)}${action('detail', 'Details', 'data-id="' + g.vmid + '"')}${permitted(g, 'console') ? action('openShell', i('SquareTerminal', 14) + 'Console', 'data-id="' + g.vmid + '"') : ''}</div>`;
+    const gauges =
+      r?.status === 'running'
+        ? [
+            usage(
+              'Cpu',
+              'CPU',
+              Number.isFinite(r.cpu) ? r.cpu * 100 : NaN,
+              r.maxcpu ? r.maxcpu + ' vCPU' : 'CPU',
+            ),
+            usage(
+              'MemoryStick',
+              'Memory',
+              Number.isFinite(r.mem) && r.maxmem > 0 ? (100 * r.mem) / r.maxmem : NaN,
+              bytes(r.mem) + ' / ' + bytes(r.maxmem),
+            ),
+            // A VM's allocated virtual disk is not its filesystem use.
+            g.type === 'lxc' && Number.isFinite(r.disk) && r.maxdisk > 0
+              ? usage(
+                  'HardDrive',
+                  'Root disk',
+                  (100 * r.disk) / r.maxdisk,
+                  bytes(r.disk) + ' / ' + bytes(r.maxdisk),
+                )
+              : '',
+          ].join('')
+        : '';
+    const healthy = b && now() - b.time <= 604800;
+    const label = b
+      ? 'Latest backup · ' + h.age(b.time)
+      : missing === 'Unverified'
+        ? 'Backup status unverified'
+        : 'No backup found';
+    const jobs = data.schedules;
+    const links = [
+      ['console', 'openShell', 'SquareTerminal', 'Console'],
+      ['files', 'openFiles', 'Folder', 'Files'],
+      ['errors', 'openLogs', 'FileText', 'Logs'],
+    ]
+      .filter(([op]) => permitted(g, op))
+      .map(([, key, icon, label]) => action(key, i(icon, 19) + label, 'data-id="' + g.vmid + '"'))
+      .join('');
+    return `<div class="hr-machine-head">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 42)}
+      <div><strong>${esc(name(g))}</strong><small><span class="${g.status === 'running' ? 'hr-green' : ''}">${esc(g.status)}</span> · ${machine(g)} · ${esc(h.currentNode())}</small></div>
+      ${action('detail', i('Info', 17), 'title="Machine details" aria-label="Machine details" data-id="' + g.vmid + '"')}</div>
+      <div class="hr-backup-result"><strong class="${healthy ? 'hr-green' : 'hr-amber'}">${i(healthy ? 'CircleCheck' : 'TriangleAlert', 18)}${esc(label)}</strong>
+        <dl>${b ? row('Clock', 'Created', stamp(b.time)) + row('Database', 'Storage', b.store) + row('HardDrive', 'Size', bytes(b.size)) : row('Database', 'Checked stores', data.names.join(', ') || 'None available')}
+          ${row('History', 'Node schedules', jobs ? (jobs.length ? jobs.filter((j) => j.enabled).length + ' of ' + jobs.length + ' enabled' : 'None configured') : 'Unavailable')}</dl>
+        ${backup(g, true)}</div>
+      ${gauges ? '<div class="hr-gauges">' + gauges + '</div>' : ''}
+      ${links ? '<div class="hr-machine-actions">' + links + '</div>' : ''}`;
   }
   function inspect(g) {
     selected = g.vmid;
     list
       .querySelectorAll('[data-hr=inspect]')
       .forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === String(g.vmid))));
-    list.querySelector('.hr-inspector').innerHTML = renderSide(g);
+    inspector.innerHTML = renderSide(g);
   }
   function paint(rows) {
     const compact = chooser.value === 'compact';
@@ -568,7 +616,7 @@ function backupViews(root, h, data, initial) {
       list.innerHTML = empty('No matching machines.');
       return;
     }
-    const canSummarize = compact && rows.every((g) => !g.backup);
+    const canSummarize = rows.every((g) => !g.backup);
     const body = rows
       .map((g) => {
         const b = g.backup;
@@ -579,10 +627,9 @@ function backupViews(root, h, data, initial) {
         return `<div class="hr-row" data-vmid="${g.vmid}"><button type="button" class="hr-name" ${detail} title="${esc(name(g) + ' · ' + g.status)}">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 16)}<span>${esc(name(g))}</span><small>${machine(g)}</small>${status}${compact ? '' : i('ChevronRight', 14)}</button>${compact ? backup(g) || action('detail', 'Details', 'data-id="' + g.vmid + '"') : ''}</div>`;
       })
       .join('');
-    if (compact) {
-      list.innerHTML = `<div class="hr-list-summary">${rows.length} ${rows.length === 1 ? 'machine' : 'machines'}${canSummarize ? (missing === 'Unverified' ? ' · Backup status unverified' : ' · No matching backups on ' + esc(data.names.join(', '))) : ''}</div><div class="hr-pairs">${body}</div>`;
-    } else {
-      list.innerHTML = `<div class="hr-machine-list">${body}</div><section class="hr-inspector" aria-label="Selected machine" aria-live="polite"></section>`;
+    list.innerHTML = `<div class="hr-list-summary">${rows.length} ${rows.length === 1 ? 'machine' : 'machines'}${canSummarize ? (missing === 'Unverified' ? ' · Backup status unverified' : ' · No matching backups on ' + esc(data.names.join(', '))) : ''}</div>
+    <div class="${compact ? 'hr-pairs' : 'hr-machine-list'}">${body}</div>`;
+    if (!compact) {
       inspect(rows.find((g) => g.vmid === selected) || rows[0]);
       const current = list.querySelector('[aria-pressed=true]');
       if (current)
@@ -597,7 +644,9 @@ function backupViews(root, h, data, initial) {
       if (!g) return;
       if (b.dataset.hr === 'inspect') inspect(g);
       else {
-        const op = b.dataset.hr === 'backupNow' ? 'backup' : 'console';
+        const op = { backupNow: 'backup', openShell: 'console', openFiles: 'files', openLogs: 'errors' }[
+          b.dataset.hr
+        ];
         if (permitted(g, op)) h.openMachine(g.vmid, op);
       }
     },
@@ -609,14 +658,16 @@ function machinesView(root, h, data, reload, initial) {
   const { i, esc, bytes, select } = h,
     all = data.machines;
   const filters = { missing: 'No visible backup', old: 'Over 7 days old', found: 'Backup found' };
-  root.innerHTML = `${overview(data, h)}<section class="card hr-section">
+  root.innerHTML = `${overview(data, h)}<div class="hr-backup-layout"><section class="card hr-section">
  <div class="panelhead"><div class="controls">${action('backup', 'Backups', 'aria-pressed="true"') + action('access', 'VM access', 'aria-pressed="false"')}</div>
  <div class="controls">${find(h, 'Machine or ID')}${select('reportFilter', 'All machines', filters, 'all')}<div class="select"><select id="backupView" aria-label="Backup layout"><option value="table">Table</option><option value="compact">Compact</option><option value="inspector">Inspector</option></select>${i('ChevronDown', 14)}</div>${refresh(h)}</div></div>
- <div class="hr-explain"></div><div class="hr-list"></div></section>`;
+ <div class="hr-explain"></div><div class="hr-list"></div></section>
+  <section hidden class="card hr-inspector" aria-label="Selected machine" aria-live="polite"></section></div>`;
   const input = root.querySelector('input'),
     filter = root.querySelector('select'),
     list = root.querySelector('.hr-list');
   const views = backupViews(root, h, data, initial);
+  const inspector = root.querySelector('.hr-inspector');
   let access = !!initial?.access;
   if (initial) {
     input.value = initial.query;
@@ -640,6 +691,13 @@ function machinesView(root, h, data, reload, initial) {
         }[filter.value],
       );
     });
+    const dual = !access && views.chooser.value === 'inspector' && rows.length > 0;
+    root.querySelector('.hr-backup-layout').classList.toggle('hr-dual', dual);
+    root
+      .querySelector('.hr-stats')
+      .classList.toggle('hr-show-meters', !access && views.chooser.value === 'compact');
+    inspector.hidden = !dual;
+    if (!dual) inspector.replaceChildren();
     const titles = access
       ? ['Virtual machine', 'Agent', 'VNC clipboard', 'File access', '']
       : ['Machine', 'Latest visible backup', 'Storage', 'Size', ''];
@@ -698,7 +756,8 @@ function machinesView(root, h, data, reload, initial) {
   root.onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    if (['inspect', 'backupNow', 'openShell'].includes(b.dataset.hr)) return views.change(b);
+    if (['inspect', 'backupNow', 'openShell', 'openFiles', 'openLogs'].includes(b.dataset.hr))
+      return views.change(b);
     if (b.dataset.detail) return h.openMachine(b.dataset.detail, 'details');
     const act = b.dataset.hr;
     if (act === 'refresh') return reload();

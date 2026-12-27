@@ -1,4 +1,4 @@
-/* Keep a single visible live pane alongside any report. No duplicated canvases. */
+/* Pinned terminals and file panels share the original grid and connections. */
 .workspace[data-dock] {
   --head: 66px;
   --track: clamp(335px, var(--dock-share, 39%), min(920px, 100% - 485px));
@@ -78,10 +78,9 @@
   min-height: 0;
   min-width: 0;
 }
-#desk.ac-docked .ac-tile:not(:fullscreen) {
-  grid-column: 1;
-  grid-row: 1;
-}
+
+#desk .ac-global[hidden],
+#desk .dock-split[hidden],
 #desk .dock-bar[hidden],
 #desk .dock-divider[hidden],
 #desk .dock-bar button[hidden] {
@@ -289,4 +288,138 @@
     position: relative;
     top: 0;
   }
+}
+
+/* Pinned panes live in the same grid as the console wall. Use auto rows so
+   changing their order never removes a terminal or file channel. */
+#desk.ac-docked .ac-grid > :is(.ac-tile, .ac-companion, .ac-global):not(:fullscreen) {
+  grid-column: 1;
+  grid-row: auto;
+  min-height: 0;
+  min-width: 0;
+}
+#desk.ac-docked .pane-handle,
+#desk .ac-global .ex-title > .ac-pin {
+  display: none;
+}
+#desk.ac-docked.ac-dual > .ac-grid {
+  grid-template-rows: clamp(140px, var(--upper-share, 50%) - 5px, 100% - 150px) 10px minmax(140px, 1fr);
+  row-gap: 0;
+  overflow: auto;
+}
+#desk.ac-docked .ac-grid > .dock-split {
+  grid-column: 1;
+  grid-row: 2;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  cursor: row-resize;
+  touch-action: none;
+  border-radius: 5px;
+}
+#desk .dock-split::after {
+  content: '';
+  width: 42px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--muted);
+}
+#desk .dock-split:is(:hover, :focus-visible)::after,
+#desk.sizing-stack .dock-split::after {
+  background: var(--blue);
+}
+#desk.sizing-stack {
+  cursor: row-resize;
+  user-select: none;
+}
+#desk.sizing-stack :is(canvas, .ac-output) {
+  pointer-events: none;
+}
+#desk .ac-global {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg);
+}
+#desk .ac-global .pane-bar > span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.83rem;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+#desk .ac-global .pane-bar > span svg {
+  color: var(--orange);
+}
+#desk .ac-global.panel-current {
+  border-color: #51a9ff;
+  box-shadow:
+    0 0 0 1px #51a9ff,
+    0 0 12px #51a9ff36;
+}
+#desk .ac-global.panel-current .pane-bar {
+  background: color-mix(in srgb, #51a9ff 8%, var(--card));
+}
+#desk .ac-pin[aria-pressed='true'],
+#files .ac-pin[aria-pressed='true'] {
+  color: var(--orange);
+  background: color-mix(in srgb, var(--orange) 13%, transparent);
+}
+#files > .ex-title > .ac-pin {
+  flex: none;
+}
+#files > .ex-title > .ex-connection {
+  margin-left: auto;
+}
+#desk.ac-docked .pane-bar small {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  min-width: 0;
+}
+#desk .ac-pin svg {
+  width: 15px;
+  height: 15px;
+}
+#desk .ac-tile:fullscreen .ac-pin {
+  display: none;
+}
+#desk .dock-bar small {
+  min-width: 0;
+}
+@media (max-width: 980px) {
+  .workspace[data-dock]:has(.ac-dual) {
+    --term: clamp(220px, 45dvh, 430px);
+  }
+  #desk.ac-docked.ac-dual > .ac-grid {
+    grid-template-rows: repeat(2, max(160px, calc((100% - 8px) / 2)));
+    row-gap: 8px;
+    overflow: auto;
+    overscroll-behavior: auto;
+  }
+  .workspace[data-dock]:has(.ac-dual) #desk.ac-docked:has(.file-split:not([hidden])) .ac-grid {
+    grid-template-rows: repeat(2, minmax(260px, 1fr));
+  }
+}
+
+#desk.ac-dual :is(.ac-bar, .pane-bar) {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+#desk.ac-dual :is(.ac-bar, .pane-bar) button {
+  touch-action: manipulation;
+}
+#desk.ac-dual .stack-source {
+  opacity: 0.58;
+}
+#desk.ac-dual .stack-source :is(.ac-bar, .pane-bar) {
+  cursor: grabbing;
+}
+#desk.ac-dual .stack-target {
+  box-shadow: inset 0 0 0 2px var(--blue);
+  outline: 2px solid var(--blue);
+  outline-offset: -1px;
 }

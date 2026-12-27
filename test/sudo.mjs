@@ -1,3 +1,4 @@
+import { testHostKey } from './ssh-host-key.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -73,7 +74,7 @@ const packages = {
 async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'atlas-local-user-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const pair = ssh2.utils.generateKeyPairSync('ed25519');
+  const pair = testHostKey();
   const hostKey =
     'SHA256:' +
     createHash('sha256')
