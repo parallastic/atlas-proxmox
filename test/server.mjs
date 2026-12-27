@@ -59,6 +59,7 @@ test('the sign-in page serves its styles and complete local module graph before 
   // Guard against dropping an entry point as well as missing server allowlist entries.
   const required = [
     'app.js', 'nav.js', 'react.js', 'react-ui.js',
+    'explorers.js', 'explorer-picker.js', 'explorers.css',
     'viewport.js', 'viewport.css', 'updates-ui.js', 'updates.css',
   ];
   for (const file of required)
@@ -250,6 +251,8 @@ test('constrained Proxmox gateway', async (t) => {
       ATLAS_SUDO_USERS: 'maintainer@pam,limited@pam,support@pam',
     });
     assert.equal((await read(route)).status, 401);
+    const checkRoute = route + '/check';
+    assert.equal((await read(checkRoute, { body: {} })).status, 401);
     for (const username of ['mfa@pve', 'operator@pve', 'limited@pam', 'support@pam', 'maintainer@pam', 'root@pam']) {
       const { cookie } = await read('login', { body: { ...credentials, username } });
       const count = calls.length;
@@ -258,11 +261,16 @@ test('constrained Proxmox gateway', async (t) => {
       assert.equal(result.status, owner ? 200 : username === 'mfa@pve' ? 401 : 403);
       assert.match(result.headers.get('cache-control'), /no-store/);
       if (!owner) {
+        assert.equal((await read(checkRoute, { cookie, body: {} })).status, result.status);
         assert.equal(result.data.commit, undefined);
         continue;
       }
       assert.equal(result.data.status, 'available');
       assert.equal(result.data.vmid, 144);
+      assert.equal((await read(checkRoute, { cookie, body: { ref: 'main' } })).status, 400);
+      assert.equal((await read(checkRoute, { cookie, body: {}, headers: { Origin: 'https://other.invalid' } })).status, 403);
+      assert.equal((await read(checkRoute, { cookie, body: {}, headers: { 'X-Atlas-Account': 'other%40pam' } })).status, 401);
+      assert.equal((await read(checkRoute, { cookie, body: {} })).status, 200);
       assert.equal((await read(route + '?ref=main', { cookie })).status, 400);
       assert.equal((await read(route, { cookie, body: {} })).status, 404);
       assert.equal((await read(route, { cookie, headers: { 'X-Atlas-Account': 'diff%40pam' } })).status, 401);
@@ -280,6 +288,7 @@ test('constrained Proxmox gateway', async (t) => {
     assert.deepEqual(owner.data, { username: credentials.username });
     const cookie = owner.cookie;
     const config = await api('config', { cookie });
+    assert.equal(config.data.atlasVersion, JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version);
     assert.equal(config.data.nativeUrl, env.NATIVE_URL);
     assert.equal(config.data.powerEnabled, true);
     assert.deepEqual(config.data.protectedIds, [110, 111]);

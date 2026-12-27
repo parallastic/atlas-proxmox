@@ -28,9 +28,63 @@ export function captureSize(el) {
   };
 }
 
-// A single navigation boundary for all routes, including the two persistent
-// surfaces. An animation never owns navigation or delays a terminal event.
+// Name only the changing surface. The sidebar, header and pinned sessions
+// remain live. Native view transitions retain the outgoing pixels without
+// duplicating a terminal, an editor, or a large table in the DOM.
 const arrivals = new WeakMap();
+let switching;
+const enter = { duration: 320, easing: 'cubic-bezier(.2,.7,.18,1)' };
+function animateEntry(surface, page) {
+  if (!enabled(surface) || surface.hidden) return;
+  const frames = { opacity: [.38, 1] };
+  if (page !== 'consoles') frames.translate = ['0 8px', '0 0'];
+  return surface.animate(frames, { ...enter, id: 'atlas-page' });
+}
+function cleanup(change) {
+  if (switching !== change) return;
+  delete document.documentElement.dataset.atlasSwitch;
+  change.surface.removeAttribute('data-atlas-surface');
+  switching = null;
+}
+export function stopPageSwitch() {
+  if (!switching) return;
+  const previous = switching;
+  cleanup(previous);
+  previous.transition?.skipTransition();
+}
+export function switchPage(workspace, update) {
+  stopPageSwitch();
+  const before = arrivals.get(workspace);
+  if (!enabled(before?.surface) || !document.startViewTransition || document.hidden ||
+      !before.surface.isConnected || before.surface.hidden || document.fullscreenElement)
+    return update();
+
+  const change = { surface: before.surface, committing: false };
+  switching = change;
+  document.documentElement.dataset.atlasSwitch = '';
+  change.surface.dataset.atlasSurface = '';
+  // Skipped transitions can still invoke their update callback. Only the
+  // latest click may change history, and a sign-out invalidates all callbacks.
+  try {
+    change.transition = document.startViewTransition(() => {
+      if (switching !== change || !workspace.isConnected) return;
+      change.committing = true;
+      try { update(); } finally { change.committing = false; }
+    });
+  } catch {
+    cleanup(change);
+    return update();
+  }
+  change.transition.ready.catch(() => {
+    if (switching !== change) return;
+    const after = arrivals.get(workspace);
+    if (after && after !== before) after.animation = animateEntry(after.surface, after.page);
+  });
+  change.transition.finished.then(() => cleanup(change), () => cleanup(change));
+}
+
+// Synchronous actions such as opening a console and focusing its input
+// in the same event use the same timing without deferring the action.
 export function pageMotion(workspace, page, node) {
   const previous = arrivals.get(workspace);
   const selector = page === 'consoles' ? '#desk'
@@ -41,14 +95,17 @@ export function pageMotion(workspace, page, node) {
   previous?.animation?.cancel();
   const state = { page, node, surface };
   arrivals.set(workspace, state);
-  if (!enabled(surface) || surface.hidden) return;
-  const frames = { opacity: [0.16, 1] };
-  // Keep terminal text and the active cursor on whole pixels.
-  if (page !== 'consoles') frames.translate = ['0 7px', '0 0'];
-  state.animation = surface.animate(frames, { ...timing, duration: 255, id: 'atlas-page' });
-  if (page !== previous?.page) {
+  if (switching?.committing && surface) {
+    switching.surface.removeAttribute('data-atlas-surface');
+    switching.surface = surface;
+    surface.dataset.atlasSurface = '';
+  } else {
+    stopPageSwitch();
+    state.animation = animateEntry(surface, page);
+  }
+  if (page !== previous?.page && enabled(surface)) {
     const link = workspace.parentElement?.querySelector('aside [aria-current="page"]');
-    link?.animate?.({ opacity: [0.55, 1] }, { ...timing, id: 'atlas-selected' });
+    link?.animate?.({ opacity: [.62, 1] }, { ...enter, duration: 215, id: 'atlas-selected' });
   }
 }
 
@@ -58,9 +115,9 @@ export async function settlePage(el, work) {
   if (!enabled(el)) return work;
   const start = performance.now();
   await work;
-  if (!el.isConnected || performance.now() - start < 145 || !enabled(el)) return;
-  el.animate({ opacity: [0.38, 1], translate: ['0 4px', '0 0'] },
-    { ...timing, duration: 205, id: 'atlas-results' });
+  if (!el.isConnected || performance.now() - start < 180 || !enabled(el)) return;
+  el.animate({ opacity: [0.62, 1], translate: ['0 4px', '0 0'] },
+    { ...timing, duration: 265, id: 'atlas-results' });
 }
 
 // Let focus return immediately. A fading menu must not retain IDs or remain

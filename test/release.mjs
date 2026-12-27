@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readAtlasRelease } from '../src/release.mjs';
+import { syncBuiltinESMExports } from 'node:module';
+import fs from 'node:fs/promises';
+import { readAtlasRelease, requestAtlasReleaseCheck } from '../src/release.mjs';
 
 const installed = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version;
 const [major, minor, patch] = installed.split('.').map(Number);
@@ -101,4 +103,68 @@ test('rejects invalid JSON, oversized files, directories, and links even to vali
   symlinkSync(dir, join(dir, 'alias'));
   for (const file of [dir, join(dir, 'link'), join(dir, 'alias', 'release.json'), 'relative.json'])
     assert.equal((await readAtlasRelease(file)).status, 'unavailable');
+});
+
+test('new checkers describe trust and never offer source commands for a tag behind main', async (t) => {
+  const { record, update, path } = fixture(t);
+  const signed = { helper: 2, signed: true, docsOnly: true, latest: (major + 1) + '.0.0' };
+  assert.deepEqual(await update(signed), { ...record, ...signed, status: 'available', installed });
+  for (const mode of ['native', 'compose']) {
+    const result = await update({ ...signed, mode, vmid: null, node: null });
+    assert.equal(result.status, 'pending');
+    assert.equal(result.commit, null);
+  }
+  for (const fields of [{ signed:'yes' }, { helper:9 }, { docsOnly:2 }, { signed:false }, { mode:'native' }]) {
+    const result = await update({ ...signed, ...fields });
+    assert.equal(result.status, 'unavailable');
+    assert.equal(result.commit, null);
+  }
+  const failure = await update({ helper: 2, error: true, reason: 'signature', detail: 'hidden' });
+  assert.equal(failure.reason, 'signature');
+  assert.equal(failure.commit, null);
+  assert.ok(!Object.hasOwn(failure, 'detail'));
+  assert.ok(!Object.hasOwn(await update({ helper: 2, error: true, reason: 'secret' }), 'reason'));
+  assert.deepEqual(await requestAtlasReleaseCheck(path), {state:'unavailable'});
+  assert.deepEqual(await requestAtlasReleaseCheck('off'), {state:'unavailable'});
+});
+
+test('manual checks only signal the designated local file and share a cooldown', async (t) => {
+  // Substitute the system files entirely. Never read or signal the installed service.
+  const cache = '/var/cache/atlas-release/status.json';
+  const trigger = '/var/lib/atlas-release-trigger/check';
+  const now = Date.now();
+  let clock = now, owner = 0;
+  const data = { helper: 2, checkedAt: now, reason: 'connection', error: true };
+  const writes = [];
+  const read = {
+    stat: async () => ({isFile:()=>true, size:Buffer.byteLength(JSON.stringify(data))}),
+    read: async buf => ({bytesRead:buf.write(JSON.stringify(data))}),
+    close: async () => {},
+  };
+  const file = {
+    stat: async () => ({isFile:()=>true, mode:0o100620, uid:owner, nlink:1}),
+    write: async (...args) => writes.push(args),
+    close: async () => {},
+  };
+  t.mock.method(Date, 'now', () => clock);
+  t.mock.method(fs, 'realpath', async p => p);
+  t.mock.method(fs, 'access', async p => assert.equal(p, trigger));
+  t.mock.method(fs, 'open', async (p, flags) => {
+    assert.ok(flags & fs.constants.O_NOFOLLOW);
+    if (p === cache) return read;
+    assert.equal(p, trigger);
+    assert.ok(flags & fs.constants.O_WRONLY);
+    return file;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  assert.equal((await readAtlasRelease()).manual, true);
+  assert.deepEqual(await requestAtlasReleaseCheck(), {state:'cooldown',retryAfter:60});
+  clock += 61000;
+  assert.deepEqual(await requestAtlasReleaseCheck(), {state:'queued'});
+  assert.deepEqual(await requestAtlasReleaseCheck(), {state:'cooldown',retryAfter:60});
+  clock += 61000;
+  owner = 12;
+  assert.deepEqual(await requestAtlasReleaseCheck(), {state:'unavailable'});
+  assert.deepEqual(writes, [['1',0,'utf8']]);
 });

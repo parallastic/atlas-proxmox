@@ -1,5 +1,5 @@
 import { savePosition, restorePosition, cancelRestore } from './viewport.js';
-import { reveal, captureSize, pageMotion, settlePage } from './motion.js';
+import { reveal, captureSize, pageMotion, settlePage, switchPage, stopPageSwitch } from './motion.js';
 import { trackActivity } from './activity.js';
 import { createReleaseNotice } from './release.js';
 import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo } from './access.js';
@@ -20,7 +20,7 @@ import { showStorage, clearStorage } from './storage.js';
 import { installDialogs, dismissDialogs, ask } from './dialogs.js';
 import { createWorkspace } from './consoles.js';
 import { createUploads, uploadDisc } from './uploads.js';
-import { createTools } from './tools.js';
+import { createExplorers } from './explorers.js';
 import { icon as i } from './icons.js';
 import { rack } from './rack.js';
 
@@ -80,7 +80,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const atlasVersion = '4.9.0';
+const atlasVersion = '4.9.1';
 const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${canReport()
   ? btn('atlasRelease', 'v' + atlasVersion, 'atlas-version', 'aria-label="Atlas ' + atlasVersion + ' · Check for updates" title="Atlas updates"')
   : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
@@ -338,8 +338,14 @@ const desk = createWorkspace(helpers),
     showFiles: () => mainTools.files(),
   }),
   uploads = createUploads(helpers),
-  mainTools = createTools({
+  mainTools = createExplorers({
     ...helpers,
+    filePaneChanged() {
+      if (tools !== mainTools) return;
+      fileDepth = tools.fileDepth();
+      restoringFolder = false;
+      syncArrows();
+    },
     fileNode: () => (nodes().length > 1 ? currentNode : ''),
     fileNavChanged: () => {
       if (tools === mainTools) fileNavChanged();
@@ -561,6 +567,14 @@ function moveHistory(direction) {
 }
 function restore(index) {
   if (!user || !trail[index]) return;
+  if (trail[index].page === page || trail[index].guest || overlay.open) {
+    stopPageSwitch();
+    return applyHistory(index);
+  }
+  switchPage($('.workspace'), () => applyHistory(index));
+}
+function applyHistory(index) {
+  if (!user || !trail[index]) return;
   const old = trail[position],
     entry = trail[index];
   old.filters = { ...filters };
@@ -734,6 +748,7 @@ async function request(path, body, expected = user) {
   return data;
 }
 function login(error = '', two = false) {
+  stopPageSwitch();
   cancelRestore();
   unmountUpdates();
   disposeNavigation();
@@ -850,7 +865,30 @@ function login(error = '', two = false) {
     }
   };
 }
+// Only reload at sign-in, before any editor, console or transfer is open.
+// A cache serving the wrong bundle must never cause an endless reload loop.
+function loadCurrentVersion(version) {
+  const key = 'atlas.versionReload';
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) return true;
+  try {
+    if (version === atlasVersion) {
+      sessionStorage.removeItem(key);
+      return true;
+    }
+    if (sessionStorage.getItem(key) !== version) {
+      sessionStorage.setItem(key, version);
+      location.reload();
+      return false;
+    }
+  } catch {
+    if (version === atlasVersion) return true;
+  }
+  root.innerHTML = '<main class="loading">Atlas was updated. <a href="./">Reload Atlas</a></main>';
+  return false;
+}
+
 function start(username, fresh = false) {
+  if (!loadCurrentVersion(config.atlasVersion)) return;
   user = username;
   activity.start(username, fresh);
   releases.start();
@@ -2650,7 +2688,13 @@ document.addEventListener('click', async (e) => {
       if (!pageAllowed(d.page)) return;
       if (overlay.open) overlay.close();
       if (d.page === 'errors') logScope = null;
-      go(d.page);
+      if (d.page === page) {
+        stopPageSwitch();
+        go(d.page);
+      } else {
+        const next = d.page;
+        switchPage($('.workspace'), () => go(next));
+      }
       break;
     case 'console': {
       const g = detailGuest;

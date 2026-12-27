@@ -25,22 +25,38 @@ Review the changes, then follow the steps for your installation.
 
 The optional checker uses a read-only deploy key even for public repositories. If you don’t manage the GitHub repository, use the HTTPS checkout and manual updates above.
 
-A separate systemd timer checks GitHub about once an hour. Visible owner tabs read the local status every five minutes. Clicking the version reads that file again. These checks don’t install anything, extend your session or type into a terminal. GitHub sees the checker’s network address. Atlas sends no Proxmox credentials, machine names or inventory.
+A separate systemd timer checks GitHub every 12 minutes with up to a minute of jitter. Visible owner tabs read the local report every five minutes. Clicking the version also reads the report. Checks never install releases or type into a terminal. GitHub sees the checker’s network address. Atlas sends no Proxmox credentials, machine names or inventory.
 
-Run setup from a trusted copy of the release **on the machine running Atlas**. You’ll need systemd, Git, Python 3.10 or later, the OpenSSH client and util-linux. Keep the original Git checkout and its credentials for installing updates.
+**Check now** asks the local systemd service to check GitHub. It is available to owners on native and standalone LXC installations after the helper has been configured and Atlas has restarted. Requests share a one-minute cooldown. Only a fixed notification file is writable by the app. The checker chooses the repository and release. It receives no command or target from the browser.
+
+**Refresh status** rereads the local report on Compose, custom report paths and older helpers. For an immediate remote check, run `sudo systemctl start atlas-release.service` on the machine hosting the checker, then refresh the status.
+
+Run setup from a trusted copy of the release **on the machine running Atlas**. You’ll need systemd, Git 2.34 or later, Python 3.10 or later, an OpenSSH client with SSH signature support and util-linux. Keep the original Git checkout and its credentials for installing updates.
 
 1. For a wizard-managed installation, run `sudo bash setup-release.sh --native` inside the LXC. For Compose, run `sudo bash setup-release.sh --compose` on the Docker host. Recreate older Compose installations using the current `compose.yaml` so the status directory is mounted read-only.
 2. Give the repository owner only the printed public key. Add it under **Settings → Deploy keys** with write access off. This key is separate from the one used for your checkout. Anyone with the private key can read the repository history. Revoke it in GitHub when retiring an installation.
 3. Run `sudo systemctl start atlas-release.service`. Check the schedule with `systemctl list-timers atlas-release.timer` and view logs with `journalctl -u atlas-release.service`. Atlas reads `/var/cache/atlas-release/status.json`. The SSH key stays outside the web service and Docker mounts.
 4. When an update appears, review the release notes, verify the commit and run the command from the notice in a privileged terminal in your trusted checkout.
 
-The checker compares stable `vMAJOR.MINOR.PATCH` tags numerically. It supports annotated tags and ignores prerelease names and build suffixes. The highest stable tag must point to the same commit as `main`. If GitHub access fails, the references disagree or the result is older than three hours, Atlas withholds the update command.
+The checker compares stable `vMAJOR.MINOR.PATCH` tags numerically and ignores prerelease names and build suffixes. Starting with v4.9.1, it verifies an annotated SSH signature with the Atlas release key, fingerprint `SHA256:LCW1vK2EtLR8BUOBsOn4vh7TX2sQ/w7q/QMJmC09BR8`. The deploy key and release signer are separate. Older tags may be unsigned. The new standalone updater only installs signed releases.
 
-To turn off checks, run `sudo systemctl disable --now atlas-release.timer`. Wait for any running check to finish before removing the cached status file.
+The checker verifies that the tag names the expected version and exact commit. It normally requires that commit at the tip of `main`. For a signed tag, it also accepts an ancestor within the last 24 fetched commits when only README or documentation files differ. The standalone LXC updater still installs the signed commit. Native and Compose checkout commands remain unavailable until `main` matches. If verification fails or the report is older than three hours, Atlas withholds the update command.
+
+### Refresh an existing helper
+
+Updating the web app leaves the installed helper unchanged. Older helpers check hourly and do not verify SSH signatures. From a reviewed v4.9.1 or newer checkout on the machine hosting the checker, run the following command.
+
+```sh
+sudo bash setup-release.sh --refresh
+```
+
+This keeps the deploy key and installation target, updates the checker and timer, and starts a release check. It does not restart Atlas. On systemd installations the next planned Atlas restart enables **Check now**. To troubleshoot, inspect `journalctl -u atlas-release.service` and `systemctl status atlas-release.path`. Compose continues to use read-only reports.
+
+To turn off checks, run `sudo systemctl disable --now atlas-release.timer` and, if installed, `sudo systemctl disable --now atlas-release.path`. Wait for any running check to finish before removing the cached status file.
 
 ## Standalone LXC updates
 
-**Upgrading from the 4.7.0 standalone installer** — Refresh the helper once before updating. The new release keeps server modules in `src/`. From a reviewed 4.7.1 checkout in the Atlas container, rerun `bash setup-release.sh --lxc NODE ID` with your original arguments as root. It reuses the existing read-only key. Run `systemctl start atlas-release.service` and reopen the update notice. This step only applies if you already installed the standalone 4.7.0 helper.
+**Upgrading from the 4.7.0 standalone installer** — [Refresh the helper](#refresh-an-existing-helper) before updating. That older helper omits required modules in `src/`.
 
 This option applies to a root-managed service running directly from `/opt/atlas` on loopback port 8787. It requires systemd, the distribution’s Node.js 24 and `mv --exchange`. Use `--native` for wizard-managed installations that run from `/opt/atlas/current`.
 

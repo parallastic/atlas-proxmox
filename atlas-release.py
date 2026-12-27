@@ -19,6 +19,9 @@ ETC = Path('/etc/atlas-release')
 CACHE = Path('/var/cache/atlas-release')
 APP = Path('/opt/atlas')
 SERVICE = 'atlas-release'
+SIGNED_FROM = (4, 9, 1)
+MIN_CHECK_INTERVAL = 60
+DOC_PATH = re.compile(rb'(?:README\.md|docs/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+\.(?:md|webp|png|jpg|svg))')
 REPO = 'git@github.com:parallastic/atlas-proxmox.git'
 SSH = ('/usr/bin/ssh -F /dev/null -i /etc/atlas-release/github -o IdentitiesOnly=yes '
        '-o BatchMode=yes -o PasswordAuthentication=no -o StrictHostKeyChecking=yes '
@@ -72,13 +75,78 @@ def parse_refs(refs):
     require(tags, 'No stable Atlas tags found.')
     latest = max(tags, key=version)
     commit = peeled.get(latest, tags[latest])
-    require(head == commit, 'The latest stable tag and main do not match. Check again after publication.')
-    return latest, commit
+    require(head, 'Missing main branch.')
+    require(head == commit or (latest in peeled and version(latest) >= SIGNED_FROM),
+            'An unverified release must match main.')
+    return latest, commit, head, tags[latest]
 
 
-def lookup():
+def verify_tag(repo, name, sha, tag_oid):
+    # Bind both the tag's internal name and the object it signs. A valid
+    # signature from a different release must not authorize a renamed tag.
+    obj = git('cat-file', 'tag', tag_oid, cwd=repo)
+    header = f'object {sha}\ntype commit\ntag {name}\n'.encode()
+    require(obj.startswith(header) and b'\n-----BEGIN SSH SIGNATURE-----\n' in obj,
+            'Expected an SSH-signed annotated release tag for this exact version and commit.')
+    git('-c', 'gpg.ssh.allowedSignersFile=' + str(ETC / 'allowed_signers'),
+        '-c', 'gpg.ssh.program=/usr/bin/ssh-keygen', '-c', 'gpg.minTrustLevel=fully',
+        '-c', 'gpg.program=/bin/false', '-c', 'gpg.x509.program=/bin/false',
+        'verify-tag', tag_oid, cwd=repo)
+
+
+def checked_fetch(refs, stage=None, progress=None):
+    latest, sha, head, tag_oid = refs
+    tag = 'v' + latest
+    tag_ref = 'refs/tags/' + tag
+    require(tag_oid != sha, 'New Atlas releases require a signed annotated tag.')
+    with tempfile.TemporaryDirectory(prefix='atlas-fetch-', dir='/var/tmp') as repo:
+        if os.geteuid() == 0:
+            shutil.chown(repo, SERVICE, SERVICE)
+        git('init', '--bare', '-q', cwd=repo)
+        # Polls need tags and trees only. Installation gets full blobs.
+        options = ['--filter=blob:none'] if stage is None else []
+        if progress is not None:
+            progress['reason'] = 'connection'
+        git('fetch', '-q', '--no-tags', '--depth=1' if head == sha else '--depth=24',
+            *options, REPO, tag_ref + ':' + tag_ref, 'refs/heads/main:refs/heads/main', cwd=repo)
+        if progress is not None:
+            progress['reason'] = 'changed'
+        for ref, expected in ((tag_ref, tag_oid), (tag_ref + '^{commit}', sha), ('refs/heads/main', head)):
+            require(git('rev-parse', '--verify', ref, cwd=repo).decode().strip() == expected,
+                    'The fetched references changed. Check the release again.')
+        if progress is not None:
+            progress['reason'] = 'signature'
+        verify_tag(repo, tag, sha, tag_oid)
+        if head != sha:
+            if progress is not None:
+                progress['reason'] = 'changed'
+            git('merge-base', '--is-ancestor', sha, head, cwd=repo)
+            paths = git('diff', '--no-renames', '--name-only', '-z', sha, head, '--', cwd=repo)
+            require(all(DOC_PATH.fullmatch(path) for path in paths.split(b'\0') if path),
+                    'Main contains changes outside the documentation. Wait for a matching release.')
+        if stage is not None:
+            return extract(git('archive', '--format=tar', sha, '--', 'server.mjs', 'src', 'public',
+                               'package.json', 'package-lock.json', 'LICENSE', 'LICENSE-Lucide.txt',
+                               cwd=repo), stage, latest)
+
+
+def remote_refs():
     refs = git('ls-remote', REPO, 'refs/heads/main', 'refs/tags/v*')
     return parse_refs(refs.decode('utf8', 'replace'))
+
+
+def lookup(progress=None):
+    refs = remote_refs()
+    latest, sha, head, _ = refs
+    if progress is not None:
+        progress['reason'] = 'signature'
+    if version(latest) >= SIGNED_FROM:
+        checked_fetch(refs, progress=progress)
+    else:
+        require(head == sha, 'Legacy tags must match main.')
+    if progress is not None:
+        progress.update(signed=version(latest) >= SIGNED_FROM, docsOnly=head != sha)
+    return latest, sha
 
 
 def config():
@@ -92,23 +160,33 @@ def config():
 
 def monitor():
     require(os.geteuid() == pwd.getpwnam(SERVICE).pw_uid, 'Use systemctl start atlas-release.service.')
-    report = dict(error=True)
+    # Timer and explicit requests share a single systemd unit and cooldown.
+    status = CACHE / 'status.json'
+    if status.exists():
+        last = status.stat().st_mtime
+        if last >= Path(__file__).stat().st_mtime and 0 <= time.time() - last < MIN_CHECK_INTERVAL:
+            return
+    report = dict(error=True, helper=2, reason='configuration')
     try:
         target = config()
-        latest, sha = lookup()
-        report = dict(latest=latest, commit=sha, **target)
+        report['reason'] = 'connection'
+        latest, sha = lookup(report)
+        report.pop('reason')
+        report.pop('error')
+        report.update(latest=latest, commit=sha, **target)
         print('Latest stable Atlas version', latest, sha)
     finally:
         report['checkedAt'] = int(time.time() * 1000)
         with tempfile.NamedTemporaryFile('w', dir=CACHE, delete=False) as out:
             json.dump(report, out)
             os.fchmod(out.fileno(), 0o644)
-        os.replace(out.name, CACHE / 'status.json')
+        os.replace(out.name, status)
 
 
 def verify_candidate(expected):
     require(SHA.fullmatch(expected) and expected != '0' * 40, 'Supply the full commit ID.')
     latest, sha = lookup()
+    require(version(latest) >= SIGNED_FROM, 'Legacy releases cannot be installed by this helper.')
     require(sha == expected, 'The GitHub commit changed. Recheck the release and its commit ID.')
     current = json.loads((APP / 'package.json').read_bytes())['version']
     require(version(latest) > version(current), 'No newer stable version is available.')
@@ -143,14 +221,10 @@ def extract(data, stage, latest):
 
 
 def fetch_candidate(sha, stage, latest):
-    with tempfile.TemporaryDirectory(prefix='atlas-fetch-', dir='/var/tmp') as repo:
-        shutil.chown(repo, SERVICE, SERVICE)
-        git('init', '--bare', '-q', cwd=repo)
-        git('fetch', '-q', '--no-tags', '--depth=1', REPO, 'refs/heads/main', cwd=repo)
-        require(git('rev-parse', '--verify', 'FETCH_HEAD^{commit}', cwd=repo).decode().strip() == sha,
-                'The fetched commit differs from the reviewed release.')
-        return extract(git('archive', '--format=tar', sha, '--', 'server.mjs', 'src', 'public', 'package.json',
-                           'package-lock.json', 'LICENSE', 'LICENSE-Lucide.txt', cwd=repo), stage, latest)
+    refs = remote_refs()
+    require(refs[:2] == (latest, sha) and version(latest) >= SIGNED_FROM,
+            'The release changed after confirmation. Check the version and commit again.')
+    return checked_fetch(refs, stage)
 
 
 def manifest(directory):
@@ -261,7 +335,10 @@ def install(sha):
             stage.rename(ready)
             promote(ready, backup)
         print('Atlas', latest, 'is healthy. Rollback copy:', backup)
-        run('systemctl', 'start', '--no-block', 'atlas-release.service')
+        try:
+            run('systemctl', 'start', '--no-block', 'atlas-release.service')
+        except (OSError, subprocess.SubprocessError):
+            print('Atlas updated. The release report will refresh on the next timer run.', file=sys.stderr)
 
 
 def main(args):
@@ -283,7 +360,8 @@ def main(args):
         install(sha)
         return
     old, new = verify_candidate(sha)
-    print(f'Atlas {old} → {new}\nCommit {sha}\nCompare this ID with a trusted independent source. This updater does not verify signatures.')
+    print(f'Atlas {old} → {new}\nCommit {sha}\nVerified the pinned Atlas SSH signature on v{new}.')
+    print('Compare this commit ID with a trusted independent source before confirming.')
     print('Only Atlas restarts. All sessions, consoles and transfers disconnect. Settings and a rollback copy stay on disk.')
     if input(f'Type UPDATE {new} to proceed, or press Enter to cancel: ') != 'UPDATE ' + new:
         print('No changes made.')

@@ -1,13 +1,18 @@
 // Only the separate updater contacts GitHub. Atlas reads its local status
 // without a deploy key, access to a privileged shell or a network request.
 import { constants, readFileSync } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { access, open, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 
 // Keep the running version even if the checkout changes before the restart.
 const installed = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const maxAge = 3 * 60 * 60 * 1000;
 const maxBytes = 4096;
+const cache = '/var/cache/atlas-release/status.json';
+const trigger = '/var/lib/atlas-release-trigger/check';
+const cooldown = 60_000;
+const reasons = new Set(['connection', 'changed', 'configuration', 'signature']);
+let nextRequest = 0;
 
 function version(text) {
   if (typeof text !== 'string') return;
@@ -26,8 +31,14 @@ function report(data) {
   const now = Date.now();
   const { latest, commit, checkedAt, node, vmid, mode } = data ?? {};
   if (!Number.isSafeInteger(checkedAt) || checkedAt <= 0 || checkedAt > now) return empty('unavailable');
-  if (now - checkedAt > maxAge) return empty('stale', checkedAt);
-  if (data.error === true) return empty('unavailable', checkedAt);
+  const modern = data.helper === 2;
+  const helper = modern ? { helper: 2 } : {};
+  if (now - checkedAt > maxAge) return { ...empty('stale', checkedAt), ...helper };
+  if (data.error === true) {
+    const failure = { ...empty('unavailable', checkedAt), ...helper };
+    if (modern && reasons.has(data.reason)) failure.reason = data.reason;
+    return failure;
+  }
   const remote = version(latest);
   const validHost =
     (node === null && vmid === null) ||
@@ -39,6 +50,10 @@ function report(data) {
   if (
     !running ||
     !remote ||
+    (mode !== 'lxc' && (node !== null || vmid !== null)) ||
+    (Object.hasOwn(data, 'helper') && !modern) ||
+    (modern && (typeof data.signed !== 'boolean' || typeof data.docsOnly !== 'boolean' ||
+      (data.docsOnly && !data.signed))) ||
     !validHost ||
     !['lxc', 'native', 'compose'].includes(mode) ||
     typeof commit !== 'string' ||
@@ -49,11 +64,18 @@ function report(data) {
     return empty('unavailable');
   const i = remote.findIndex((part, index) => part !== running[index]);
   const status = i < 0 ? 'current' : remote[i] > running[i] ? 'available' : 'ahead';
+  if (modern) {
+    if (status === 'available' && (!data.signed || (data.docsOnly && mode !== 'lxc'))) {
+      // Source checkouts require main itself to match the reviewed commit.
+      return { ...empty('pending', checkedAt), helper: 2, latest, docsOnly: data.docsOnly, signed: data.signed };
+    }
+    Object.assign(helper, { signed: data.signed, docsOnly: data.docsOnly });
+  }
   // Project the allowed fields explicitly. The file is never returned verbatim.
-  return { installed, status, latest, commit, checkedAt, node, vmid, mode };
+  return { installed, status, latest, commit, checkedAt, node, vmid, mode, ...helper };
 }
 
-export async function readAtlasRelease(path = '/var/cache/atlas-release/status.json') {
+async function readCache(path) {
   if (path === 'off') return empty('disabled');
   try {
     if (!isAbsolute(path) || (await realpath(path)) !== path) return empty('unavailable');
@@ -70,5 +92,44 @@ export async function readAtlasRelease(path = '/var/cache/atlas-release/status.j
     }
   } catch (err) {
     return empty(err.code === 'ENOENT' ? 'disabled' : 'unavailable');
+  }
+}
+
+// Only a local systemd installation has this group-writable notification
+// file. No paths, commit IDs or commands come from the HTTP request.
+export async function readAtlasRelease(path = cache) {
+  const result = await readCache(path);
+  if (path === cache && result.mode !== 'compose' && (result.helper === 2 || result.status === 'disabled')) {
+    try {
+      if ((await realpath(trigger)) === trigger) {
+        await access(trigger, constants.W_OK);
+        result.manual = true;
+        result.helper = 2;
+      }
+    } catch { /* A previous helper or a service awaiting restart can only poll. */ }
+  }
+  return result;
+}
+
+export async function requestAtlasReleaseCheck(path = cache) {
+  const status = await readAtlasRelease(path);
+  if (!status.manual) return { state: 'unavailable' };
+  const now = Date.now();
+  const wait = Math.max(nextRequest, status.checkedAt + cooldown) - now;
+  if (wait > 0) return { state: 'cooldown', retryAfter: Math.ceil(wait / 1000) };
+  nextRequest = now + cooldown;
+  try {
+    const handle = await open(trigger, constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.uid !== 0 || stat.nlink !== 1 || (stat.mode & 0o7777) !== 0o620)
+        return { state: 'unavailable' };
+      await handle.write('1', 0, 'utf8');
+    } finally {
+      await handle.close();
+    }
+    return { state: 'queued' };
+  } catch {
+    return { state: 'unavailable' };
   }
 }

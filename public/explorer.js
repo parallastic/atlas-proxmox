@@ -209,6 +209,7 @@ export function makeExplorer({
   join,
   parent,
   readOnly = () => false,
+  multi = false,
   canDelete = () => false,
   machineRoot = () => '',
   suffix = '',
@@ -378,7 +379,7 @@ export function makeExplorer({
             image = symbol(f);
           const meta = dir ? 'Folder' : regular ? bytes(f.size) : 'Special';
           const selected = v.selected.has(k);
-          return `<div class="filerow ${selected ? 'picked' : ''}" ${key} draggable="${movable && !readOnly()}" ${dir ? attr(join(cwd, f.name)) : ''}>
+          return `<div class="filerow ${selected ? 'picked' : ''}" ${key} draggable="${(movable && !readOnly()) || (multi && regular)}" ${dir ? attr(join(cwd, f.name)) : ''}>
         <input type="checkbox" data-pick="${k}" aria-label="Select ${esc(f.name)}" ${selected ? 'checked' : ''} ${movable ? '' : 'disabled'}>
         ${button('open', i(image, tiles ? 40 : 19) + '<span>' + esc(f.name) + '</span><small>' + meta + '</small><time>' + (f.mtime ? new Date(f.mtime * 1000).toLocaleDateString() : '') + '</time>' + (details ? attributes(f) : ''), 'fileline ex-' + image, key + ' title="' + esc(f.name) + '"' + (movable ? '' : ' disabled'))}
         <div class="fileactions">${regular ? icon('get', 'Download', 'Download ' + f.name, key) + icon('transfer', 'FolderInput', 'Copy ' + f.name + ' to another machine', key) + (readOnly() ? '' : icon('copy', 'Copy', 'Copy ' + f.name, key)) : ''}

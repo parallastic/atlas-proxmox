@@ -7,7 +7,7 @@ import { ask } from './dialogs.js';
 
 function createTools(helpers) {
   const { i, esc, bytes, toast, request, config, guests, target, empty } = helpers;
-  const manage = createManagement(helpers);
+  const manage = helpers.management || createManagement(helpers);
   const clipboard = helpers.fileClipboard || {};
   clipboard.listeners ??= new Set();
   const button = (a, text, css = 'thin', attrs = '') =>
@@ -175,6 +175,7 @@ function createTools(helpers) {
     parent,
     readOnly,
     canDelete,
+    multi: !!helpers.isActivePane,
     machineRoot: () => (current.type === 'node' ? current.node : kind(current) + ' ' + current.vmid),
     part,
     suffix,
@@ -217,26 +218,10 @@ function createTools(helpers) {
       <p>Enable the QEMU guest agent in Proxmox, then start it inside the VM. File browsing also requires PowerShell on Windows or Python 3 on Linux. Some machines are protected or read only.</p>
       ${button('refreshAccess', i('RefreshCw', 15) + 'Check connections')}</details>`;
   }
-  async function landing() {
-    if (!root || current || discovering) return;
-    const gen = version;
-    const body = $('[data-part=fileBody]');
-    if (!ids || stamp() !== inventoryStamp) {
-      discovering = true;
-      body._landing = null;
-      body.innerHTML = empty('Checking file access…');
-      try {
-        await access();
-      } catch (e) {
-        if (gen === version) body.innerHTML = connectionHelp(e.message);
-        return;
-      } finally {
-        if (gen === version) discovering = false;
-      }
-    }
-    if (gen !== version || !root || current || !ids) return;
-    const options = [...running(), ...guests().filter((g) => !g.template && g.status !== 'running')]
-      .filter(fileScope)
+  // Additional explorers use the same ACLs and connection labels as the
+  // original landing page, without its selected-node filter.
+  function connections() {
+    return [...running(), ...guests().filter((g) => !g.template && g.status !== 'running')]
       .map((g) => {
         if (g.type === 'node') return { g, score: -1, label: loginLabel(g) };
         if (g.status !== 'running') return { g, score: 4, label: 'Stopped' };
@@ -261,6 +246,32 @@ function createTools(helpers) {
         };
       })
       .sort((a, b) => a.score - b.score || a.g.vmid - b.g.vmid);
+  }
+  async function explorerTargets() {
+    const gen = version;
+    await access();
+    if (!root || gen !== version || !ids || stamp() !== inventoryStamp) return [];
+    return connections();
+  }
+  async function landing() {
+    if (!root || current || discovering) return;
+    const gen = version;
+    const body = $('[data-part=fileBody]');
+    if (!ids || stamp() !== inventoryStamp) {
+      discovering = true;
+      body._landing = null;
+      body.innerHTML = empty('Checking file access…');
+      try {
+        await access();
+      } catch (e) {
+        if (gen === version) body.innerHTML = connectionHelp(e.message);
+        return;
+      } finally {
+        if (gen === version) discovering = false;
+      }
+    }
+    if (gen !== version || !root || current || !ids) return;
+    const options = connections().filter(({ g }) => fileScope(g));
     const markup = options.length
       ? `<section class="card ex-landing"><div class="ex-head"><h2>Choose a connection</h2><small>Select a machine to browse files, or drop files onto its console to upload.</small></div>
       <div class="ex-machines">${options.map(({ g, score, label }) => button('machine', i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 19) + '<span>' + esc(g.name || kind(g)) + '<small>' + (g.type === 'node' ? 'Proxmox VE' : kind(g) + ' ' + esc(g.vmid) + ' · ' + esc(g.node)) + '</small></span><small>' + label + '</small>', 'ex-machine', `data-id="${esc(g.vmid)}" ${score === 2 ? 'disabled' : ''}`)).join('')}</div></section>`
@@ -561,7 +572,8 @@ function createTools(helpers) {
             !window.getSelection()?.toString()
           ) {
             e.preventDefault();
-            run(() => action(key === 'x' ? 'cut' : readOnly() ? 'transfer' : 'duplicate'));
+            const share = readOnly() || helpers.multipleExplorers?.();
+            run(() => action(key === 'x' ? 'cut' : share ? 'transfer' : 'duplicate'));
             return;
           }
           if (key === 'v' && (view.basket || clipboard.data)) {
@@ -629,10 +641,10 @@ function createTools(helpers) {
     window.removeEventListener('drop', dragFile);
     version++;
     clipboard.listeners.delete(transferChanged);
-    if (!suffix) clearTransfer();
+    if (!suffix && !helpers.multipleExplorers) clearTransfer();
     view = directoryState();
     discovering = false;
-    manage.destroy?.();
+    if (!helpers.management) manage.destroy?.();
     root?.replaceChildren();
     hosts = [];
     reopen = false;
@@ -1158,6 +1170,7 @@ function createTools(helpers) {
     crumbs.scrollLeft = crumbs.scrollWidth;
     displayList('');
     showQueue();
+    helpers.folderShown?.($('.ex-body'));
     focusFiles();
   }
   function folderHint() {
@@ -1182,7 +1195,8 @@ function createTools(helpers) {
               : ' each · Drag items into folders to move them');
   }
   function focusFiles() {
-    if (root?.isConnected && !root.hidden && !document.querySelector('dialog[open]'))
+    if (helpers.isActivePane && !helpers.isActivePane()) return;
+    if (root?.isConnected && !root.closest('[hidden]') && !document.querySelector('dialog[open]'))
       $('.filelist')?.focus({ preventScroll: true });
   }
   function closeClipboard() {
@@ -1464,6 +1478,42 @@ function createTools(helpers) {
         refreshSelection();
       }
     }
+  }
+  // A drag contains no file data or credentials. Only the pane that started
+  // it can read the captured entries, while that exact listing is still open.
+  function dragSource(key) {
+    if (lock || !$('.filelist') || !listing?.[key] || reopen) return;
+    const entries = listing;
+    const items = view.selected.has(+key) ? selection() : [entries[key]];
+    const folder = cwd;
+    const account = helpers.user?.();
+    return {
+      regular: items.every((entry) => entry.type === 'file'),
+      async copy() {
+        if (entries !== listing || folder !== cwd || account !== helpers.user?.() || !$('.filelist'))
+          throw Error('The source changed. Select the files again.');
+        let copied;
+        await run(async () => {
+          if (await copyAcross(items, folder)) copied = clipboard.data;
+        });
+        return copied;
+      },
+    };
+  }
+  function acceptsDrop(folder) {
+    return !!(!lock && !readOnly() && !doc && $('.filelist') && (!windowsRoot() || folder));
+  }
+  function dropFiles(source, folder) {
+    if (!acceptsDrop(folder)) return;
+    const gen = version;
+    return run(async () => {
+      if (!source.regular) throw Error('Copy individual files between explorers. Move folders within one explorer.');
+      if (folder && folder !== cwd) await list(folder);
+      if (!root || gen !== version || readOnly() || !$('.filelist')) return;
+      const basket = await source.copy();
+      if (gen !== version || !basket || basket !== clipboard.data) return;
+      await pasteAcross();
+    });
   }
   function transferIssue(files) {
     if (readOnly()) return 'This destination is read only.';
@@ -2435,6 +2485,10 @@ function createTools(helpers) {
     navFiles,
     pick,
     getTarget: () => current,
+    explorerTargets,
+    dragSource,
+    acceptsDrop,
+    dropFiles,
     isBusy: () => lock,
     hasQueue: () => !!queue.length,
     usesChannel: () => ssh() && !!current,

@@ -7,7 +7,7 @@ import { isRoot, isOwner, canUseHost, createAuthority } from './src/authority.mj
 import { createDiskGrowth } from './src/disk-growth.mjs';
 import { createOperations } from './src/operations.mjs';
 import { createRecovery } from './src/recovery.mjs';
-import { readAtlasRelease } from './src/release.mjs';
+import { readAtlasRelease, requestAtlasReleaseCheck } from './src/release.mjs';
 import { createHealth } from './src/health.mjs';
 import { createMediaLibrary } from './src/media.mjs';
 import { createProvision } from './src/provision.mjs';
@@ -28,6 +28,7 @@ import { request } from 'node:https';
 import { pathToFileURL } from 'node:url';
 
 const audit = createAudit();
+const atlasVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
 const assets = new Map([
   ['index.html', 'text/html; charset=utf-8'],
   ...[
@@ -42,6 +43,7 @@ const assets = new Map([
     'recovery.css',
     'file-permissions.css',
     'motion.css',
+    'explorers.css',
     'viewport.css',
     'updates.css',
     'machine.css',
@@ -64,6 +66,8 @@ const assets = new Map([
     'nav.js',
     'react.js',
     'react-ui.js',
+    'explorers.js',
+    'explorer-picker.js',
     'viewport.js',
     'updates-ui.js',
     'dock.js',
@@ -440,6 +444,7 @@ export function createAtlas(env = process.env) {
       if (!viewer) return { atlas: true, fileSessionEnabled: config.fileSessionEnabled };
       return {
         ...config,
+        atlasVersion,
         consoleBlockedIds: isOwner(viewer)
           ? config.consoleBlockedIds
           : [...config.consoleBlockedIds, ...authority.serviceIds],
@@ -561,6 +566,14 @@ export function createAtlas(env = process.env) {
 
     check(isActive(session), 401, 'Sign in to continue.');
     try {
+      if (route === 'POST /api/atlas-release/check') {
+        check(isOwner(session), 403, 'Atlas owner access is required.');
+        only(await jsonBody(req), []);
+        check(isActive(session), 401, 'Session expired.');
+        const result = await requestAtlasReleaseCheck(env.ATLAS_RELEASE_FILE);
+        check(isActive(session), 401, 'Session expired.');
+        return result;
+      }
       if (route === 'GET /api/atlas-release') {
         check(isOwner(session), 403, 'Atlas owner access is required.');
         check(!req.headers['transfer-encoding'] && Number(req.headers['content-length'] || 0) === 0);

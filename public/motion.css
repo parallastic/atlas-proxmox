@@ -1,4 +1,4 @@
-/* Only the incoming view moves. Keep the grid, splitter, terminal and VM
+/* Keep the grid, splitter, terminal and VM
    display at their final dimensions for the whole transition. */
 @media (prefers-reduced-motion: no-preference) {
   :root {
@@ -231,4 +231,40 @@
     }
     .layout.open .scrim { opacity: 1; visibility: visible; }
   }
+}
+
+/* Use compositor snapshots only during a route change. Keep pinned panes
+   interactive and avoid scaling the terminal, its cursor or the page text. */
+:root[data-atlas-switch] { view-transition-name: none; }
+:root[data-atlas-switch] [data-atlas-surface] { view-transition-name: atlas-screen; }
+:root[data-atlas-switch]::view-transition { pointer-events: none; }
+:root[data-atlas-switch]::view-transition-group(atlas-screen) {
+  animation-duration: 320ms;
+  animation-timing-function: cubic-bezier(.2, .7, .18, 1);
+  pointer-events: none;
+}
+:root[data-atlas-switch]::view-transition-image-pair(atlas-screen) {
+  isolation: isolate;
+}
+:root[data-atlas-switch]::view-transition-old(atlas-screen),
+:root[data-atlas-switch]::view-transition-new(atlas-screen) {
+  animation: atlas-page-out 320ms cubic-bezier(.25,.56,.24,1) both;
+  mix-blend-mode: plus-lighter;
+  pointer-events: none;
+}
+:root[data-atlas-switch]::view-transition-new(atlas-screen) {
+  animation-name: atlas-page-in;
+}
+@keyframes atlas-page-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes atlas-page-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-atlas-switch]::view-transition-group(atlas-screen),
+  :root[data-atlas-switch]::view-transition-new(atlas-screen),
+  :root[data-atlas-switch]::view-transition-old(atlas-screen) { animation-duration: 0s; }
 }

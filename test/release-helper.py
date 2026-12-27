@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import subprocess
+import shutil
 import tarfile
 import tempfile
 import unittest
@@ -61,13 +63,13 @@ class TestRelease(unittest.TestCase):
         patches.start()
         self.addCleanup(patches.stop)
 
-    def test_latest_tag_must_resolve_to_main(self):
+    def test_latest_tag_resolves_peeled_commit_and_retains_the_tag_object(self):
         refs = HEAD + TAG + '4.9.0\n' + OTHER + '\trefs/tags/v4.10.0\n' + TAG + '4.10.0^{}\n'
-        self.assertEqual(release.parse_refs(refs), (LATEST, SHA))
-        self.assertEqual(release.parse_refs(HEAD + TAG + LATEST), (LATEST, SHA))
+        self.assertEqual(release.parse_refs(refs), (LATEST, SHA, SHA, OTHER))
+        self.assertEqual(release.parse_refs(HEAD + TAG + LATEST), (LATEST, SHA, SHA, SHA))
         for invalid in ['9.0.0-rc.1', '9.0.0+build', '009.0.0', '9.1', '9.0.0-installer', '9.0.0^{}']:
             with self.subTest(invalid=invalid):
-                self.assertEqual(release.parse_refs(refs + OTHER + '\trefs/tags/v' + invalid), (LATEST, SHA))
+                self.assertEqual(release.parse_refs(refs + OTHER + '\trefs/tags/v' + invalid), (LATEST, SHA, SHA, OTHER))
                 with self.assertRaises(RuntimeError):
                     release.parse_refs(HEAD + TAG + invalid)
         for invalid in [HEAD, TAG + LATEST, HEAD + OTHER + '\trefs/tags/v' + LATEST,
@@ -86,6 +88,98 @@ class TestRelease(unittest.TestCase):
                 lookup.return_value = invalid
                 with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                     release.verify_candidate(SHA)
+
+    def test_monitor_cooldown_and_actionable_failure(self):
+        with patch.object(release.pwd, 'getpwnam') as account, \
+             patch.object(release, 'remote_refs', return_value=(LATEST, SHA, SHA, SHA)) as query:
+            account.return_value.pw_uid = os.geteuid()
+            with self.assertRaisesRegex(RuntimeError, 'signed annotated tag'):
+                release.monitor()
+            report = json.loads((self.root / 'status.json').read_text())
+            self.assertEqual(report['reason'], 'signature')
+            self.assertTrue(report['error'])
+            self.assertNotIn('commit', report)
+            release.monitor()
+            query.assert_called_once()
+
+    def test_old_releases_are_never_presented_as_signed(self):
+        with patch.object(release, 'remote_refs', return_value=('4.9.0', SHA, SHA, SHA)):
+            progress = {}
+            self.assertEqual(release.lookup(progress), ('4.9.0', SHA))
+            self.assertFalse(progress['signed'])
+            with self.assertRaisesRegex(RuntimeError, 'Legacy'):
+                release.verify_candidate(SHA)
+
+    @unittest.skipUnless(shutil.which('git') and shutil.which('ssh-keygen'), 'Requires Git and OpenSSH')
+    def test_real_ssh_signatures_and_documentation_drift(self):
+        # Local-only Git transport, transient signing keys, no Atlas service or root operations.
+        home = self.root
+        repo = home / 'fixture'
+        env = dict(PATH='/usr/bin:/bin', HOME=str(home), LC_ALL='C', GIT_ALLOW_PROTOCOL='file',
+                   GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null', GIT_DEFAULT_HASH='sha1')
+        def command(*args, cwd=home, timeout=10, unprivileged=False):
+            return subprocess.run(args, cwd=cwd, env=env, check=True, stdin=subprocess.DEVNULL,
+                                  capture_output=True, timeout=timeout).stdout
+
+        def git(*args):
+            return command('git', *args, cwd=repo).decode().strip()
+
+        command('git', 'init', '-b', 'main', str(repo))
+        git('config', 'user.name', 'Atlas Test')
+        git('config', 'user.email', 'atlas@example.invalid')
+        git('config', 'gpg.format', 'ssh')
+        git('config', 'uploadpack.allowFilter', 'true')
+        for key in ['fixture', 'other']:
+            command('ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', key + '.key')
+        (home / 'allowed_signers').write_text('atlas-release namespaces="git" ' +
+                                              (home / 'fixture.key.pub').read_text())
+        git('config', 'user.signingkey', str(home / 'fixture.key'))
+        with tarfile.open(fileobj=io.BytesIO(archive([('LICENSE',b'License')])), mode='r:') as stream:
+            for member in stream:
+                dest = repo / member.name
+                dest.parent.mkdir(exist_ok=True)
+                dest.write_bytes(stream.extractfile(member).read())
+        git('add', '.')
+        git('commit', '-m', 'stable')
+        commit = git('rev-parse', 'HEAD')
+        tag = 'v' + LATEST
+        git('tag', '-s', tag, '-m', 'signed')
+        signed = git('rev-parse', tag)
+        with patch.object(release, 'REPO', repo.as_uri()), patch.object(release, 'run', command), \
+             patch.object(release.os, 'geteuid', return_value=1000):
+            metadata = {}
+            self.assertEqual(release.lookup(metadata), (LATEST, commit))
+            self.assertTrue(metadata['signed'])
+            self.assertFalse(metadata['docsOnly'])
+            (repo / 'README.md').write_text('Docs only')
+            git('add', '.')
+            git('commit', '-m', 'docs')
+            self.assertEqual(release.lookup(metadata), (LATEST, commit))
+            self.assertTrue(metadata['docsOnly'])
+            self.assertIn('server.mjs', release.fetch_candidate(commit, self.stage, LATEST))
+            self.assertFalse((self.stage / 'README.md').exists())
+            with self.assertRaisesRegex(RuntimeError, 'release changed'):
+                release.fetch_candidate(git('rev-parse', 'HEAD'), self.stage, LATEST)
+            (repo / 'server.mjs').write_text('// unreleased code')
+            git('commit', '-am', 'code')
+            with self.assertRaisesRegex(RuntimeError, 'outside the documentation'):
+                release.lookup()
+            git('branch', '-m', 'draft')
+            git('branch', 'main', commit)
+            git('update-ref', 'refs/tags/v5.0.0', signed)
+            with self.assertRaisesRegex(RuntimeError, 'exact version'):
+                release.lookup()
+            git('tag', '-d', 'v5.0.0')
+            git('tag', '-f', '-a', tag, commit, '-m', 'unsigned')
+            with self.assertRaisesRegex(RuntimeError, 'SSH-signed'):
+                release.lookup()
+            git('config', 'user.signingkey', str(home / 'other.key'))
+            git('tag', '-f', '-s', tag, commit, '-m', 'wrong signer')
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.lookup()
+            git('tag', '-f', tag, commit)
+            with self.assertRaisesRegex(RuntimeError, 'signed annotated'):
+                release.lookup()
 
     def test_extract_runtime_only(self):
         extra = [(name, b'ignored') for name in (

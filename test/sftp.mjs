@@ -1346,6 +1346,29 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       auto.prune();
     }
   });
+  await t.test('explorers on one node isolate the same target from console files and each other', async () => {
+    const auto = createFiles(autoOptions);
+    const user = { ...root };
+    const call = (action, body) => send(auto, action, body, user);
+    try {
+      assert.equal(await auto.signIn(user, 'sample'), true);
+      const names = ['main', 'explorer-1', 'explorer-11', 'console-0'];
+      for (const pane of ['explorer-0', 'explorer-01', 'explorer-12', 'explorer-1 ', ['explorer-1']])
+        await assert.rejects(call('connect', { ...lxcTarget, pane }), { status: 400 });
+      for (const pane of names) await call('connect', { ...lxcTarget, pane });
+      await call('close', { pane: 'explorer-1' });
+      const read = pane => call('read', { ...lxcTarget, pane, path });
+      await assert.rejects(read('explorer-1'), { status: 409 });
+      for (const pane of ['main', 'explorer-11', 'console-0']) assert.ok((await read(pane)).data);
+      await call('connect', { ...hostTarget, pane: 'explorer-1' });
+      await assert.rejects(read('explorer-1'), { status: 409 });
+      await assert.rejects(send(auto, 'read', { ...lxcTarget, pane: 'explorer-11', path }, { ...user }), { status: 409 });
+      assert.ok((await read('explorer-11')).data);
+    } finally {
+      user.expired = true;
+      auto.prune();
+    }
+  });
   await t.test(
     'six console pairs share one login with main and legacy panes, with independent lifetimes',
     async () => {

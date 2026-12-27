@@ -275,6 +275,9 @@ export function createFiles({
     ['console', new Map()],
   ]);
   for (let i = 0; i < 6; i++) channels.set('console-' + i, new Map());
+  // The original explorer uses main. Extra panes are independent of the
+  // paired console channels and allocate a connection only when opened.
+  for (let i = 1; i < 12; i++) channels.set('explorer-' + i, new Map());
   const policy = createFileAccess({ env, targets, permitted, check, isActive, pve, channels, close });
   const attempts = new Map();
   const writes = new Set();

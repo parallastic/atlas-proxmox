@@ -1,0 +1,536 @@
+/* The workspace owns the viewport. The header and title consume their actual
+   height, leaving all remaining space to the pane grid. */
+.workspace:not([data-dock]):has(> #files:not([hidden]) > .xf-grid) {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  min-height: 0;
+}
+.workspace[data-dock]:has(> #files:not([hidden]) > .xf-grid) {
+  height: 100dvh;
+  grid-template-rows: var(--head) minmax(0, 1fr);
+}
+.workspace > #files:not([hidden]):has(> .xf-grid) {
+  flex: 1;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0;
+  padding-bottom: 10px;
+}
+#files > .xf-title {
+  flex: none;
+}
+@media (max-width: 980px) {
+  .workspace[data-dock]:has(> #files:not([hidden]) > .xf-grid) {
+    grid-template-rows: var(--head) var(--term) minmax(0, 1fr);
+  }
+}
+#files .xf-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  grid-auto-rows: minmax(340px, 1fr);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 3px;
+  margin: -3px;
+  scrollbar-width: thin;
+  overflow-anchor: none;
+}
+#files .xf-grid:not([data-count='1'], [data-count='2']) {
+  grid-auto-rows: max(356px, calc((100% - 12px) / 2));
+}
+#files .xf-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#files .xf-pane:last-child:nth-child(odd) {
+  grid-column: 1/-1;
+}
+#files .xf-pane > .title {
+  flex: none;
+}
+#files .xf-pane [data-part='fileBody'] {
+  min-height: 9rem;
+  overflow: auto;
+  flex: 1;
+}
+#files .xf-pane [data-part='fileBody'] > :is(.filelist, .fileedit) {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#files .xf-pane .filelist > :not(.ex-body) {
+  flex-shrink: 0;
+}
+#files .xf-pane .ex-body {
+  flex: 1;
+  min-height: 7rem;
+  grid-template-rows: minmax(0, 1fr);
+}
+#files .xf-pane .fileedit > .ed-body {
+  height: auto;
+  flex: 1 0 155px;
+  resize: none;
+}
+#files .xf-pane .fileedit > :not(.ed-body) {
+  flex-shrink: 0;
+}
+#files .xf-pane .fileedit {
+  overflow: auto;
+}
+#files .xf-pane .ex-nav {
+  padding-block: 9px;
+}
+#files .xf-pane .ex-foot {
+  flex-wrap: nowrap;
+}
+#files .xf-pane [data-part='exCount'] {
+  white-space: nowrap;
+}
+#files .xf-pane [data-part='fileDropHint'] {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@container explorer (max-width:760px) {
+  #files .xf-pane .filelist > .ex-body {
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 9rem;
+  }
+}
+#files .xf-grid:not([data-count='1'], [data-count='2']) .xf-pane > .title {
+  padding: 7px 10px;
+}
+#files .xf-grid:not([data-count='1'], [data-count='2']) .xf-pane :is(.ex-actions, .ex-foot) {
+  padding-block: 4px;
+}
+#files .xf-grid:not([data-count='1'], [data-count='2']) .xf-pane .ex-nav {
+  padding-block: 5px;
+}
+#files .xf-grid:not([data-count='1'], [data-count='2']) .xf-pane .ex-actions {
+  min-height: 32px;
+}
+#desk #files[data-dock-main] {
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  min-height: 0;
+}
+#desk #files[data-dock-main] .xf-grid {
+  min-height: 190px;
+}
+#desk #files[data-dock-main] .xf-pane > .title .xf-number {
+  display: grid;
+}
+
+#files > .xf-title {
+  gap: 10px;
+}
+.xf-title > div:first-child {
+  flex: 1;
+  min-width: 220px;
+}
+#files .xf-pane {
+  padding: 0;
+  min-width: 0;
+  width: 100%;
+  margin: 0;
+  overflow: auto;
+  scrollbar-width: thin;
+  border-radius: 13px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  transition:
+    border-color 0.18s,
+    box-shadow 0.18s;
+  container: explorer / inline-size;
+}
+#files .xf-pane.xf-active {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 16%, transparent);
+}
+#files .xf-pane > .title {
+  margin: 0;
+  padding: 11px;
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex-wrap: nowrap;
+  border-bottom: 1px solid var(--rule);
+  background: linear-gradient(110deg, color-mix(in srgb, var(--blue) 4%, var(--card)), var(--card));
+}
+.xf-number {
+  background: var(--soft);
+  color: var(--dim);
+  font-size: 12px;
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-weight: 600;
+  border-radius: 6px;
+  width: 25px;
+  height: 25px;
+}
+.xf-active .xf-number {
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 16%, transparent);
+}
+.xf-pane .ex-connection {
+  flex: 1;
+  min-width: 0;
+}
+.xf-pane .ex-connection .select {
+  flex: 1 1 165px;
+  min-width: 0;
+}
+#files .xf-pane .ex-connection select {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  font-weight: 550;
+}
+#files .xf-pane [data-part='methods'] button {
+  font-size: 12px;
+}
+#files .xf-pane [data-part='fileBody'] {
+  margin: 0;
+}
+#files .xf-pane [data-part='fileError']:not(:empty) {
+  padding: 10px 15px;
+}
+#files .xf-pane [data-part='fileBody'] > .card {
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+#files .xf-pane .filerow[draggable='true'],
+#files .xf-pane .filerow[draggable='true'] .fileline {
+  cursor: grab;
+}
+#files .xf-pane .filerow[draggable='true']:active .fileline {
+  cursor: grabbing;
+}
+#files .xf-pane.xf-target,
+#files .xf-pane .xf-target {
+  box-shadow: inset 0 0 0 2px var(--orange);
+  outline: 2px solid var(--orange);
+  outline-offset: -1px;
+  background: var(--tint);
+  border-color: var(--orange);
+}
+#files .xf-target .ex-main {
+  background: color-mix(in srgb, var(--tint) 60%, transparent);
+}
+#files .xf-pane.xf-sending .picked {
+  opacity: 0.7;
+}
+#files .xf-pane .ex-foot {
+  gap: 6px;
+  padding: 9px 12px;
+}
+#files .xf-pane .ex-actions {
+  min-height: 38px;
+  padding: 5px 12px;
+}
+@container explorer (max-width:890px) {
+  #files > .xf-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  #files > .xf-grid:not([data-count='1']) {
+    grid-auto-rows: max(378px, calc((100% - 12px) / 2));
+  }
+}
+@container explorer (max-width:590px) {
+  #files .xf-pane .ex-foot [data-part='fileDropHint'] {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #files .xf-pane {
+    transition: none;
+  }
+}
+
+#files .xf-pane > .title {
+  cursor: grab;
+}
+#files .xf-pane > .title:active {
+  cursor: grabbing;
+}
+#files .xf-pane .ex-main,
+#files .xf-pane .ex-places {
+  min-height: 0;
+  overflow: auto;
+  max-height: 100%;
+}
+
+#files .xf-pane .xf-number {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  transition:
+    background 0.2s,
+    color 0.2s;
+}
+#files .xf-pane .xf-number:hover {
+  background: var(--tint);
+  color: var(--orange);
+}
+#files .xf-pane.xf-lifting {
+  opacity: 0.75;
+}
+#files .xf-pane.xf-lifting .xf-number {
+  cursor: grabbing;
+}
+
+dialog.xf-picker {
+  width: min(565px, 95vw);
+}
+.xp-picker {
+  display: grid;
+  gap: 13px;
+  min-width: 0;
+}
+.xp-picker .finder {
+  margin: 8px 0 0;
+  width: 100%;
+  min-width: 0;
+}
+.xp-picker .finder input {
+  flex: 1;
+  min-width: 0;
+}
+.xp-tools,
+.xp-foot,
+.xp-row,
+.xp-icon,
+.xp-host {
+  display: flex;
+  align-items: center;
+}
+.xp-tools,
+.xp-foot {
+  gap: 10px;
+  justify-content: space-between;
+}
+.xp-tools small,
+.xp-foot span,
+.xp-state,
+.xp-host,
+.xp-name small {
+  font-size: 12px;
+  color: var(--dim);
+}
+.xp-picker .xp-tools .xp-toggle button {
+  padding: 0 10px;
+  min-height: 29px;
+}
+.xp-list {
+  min-height: 130px;
+  height: clamp(140px, 47dvh, 430px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.xp-row {
+  width: 100%;
+  text-align: left;
+  gap: 12px;
+  min-height: 57px;
+  justify-content: flex-start;
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+.xp-row:enabled:is(:hover, :focus-visible) {
+  background: var(--hover);
+}
+.xp-row:enabled:is(:hover, :focus-visible) > svg {
+  color: var(--orange);
+}
+.xp-row > svg {
+  color: var(--muted);
+  flex: none;
+}
+.xp-name {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+  margin-right: auto;
+}
+.xp-name strong,
+.xp-name small {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.xp-name strong {
+  font-size: 14px;
+  font-weight: 580;
+  color: var(--fg);
+}
+.xp-icon {
+  flex: none;
+  justify-content: center;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: var(--purple);
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.xp-node {
+  color: var(--orange);
+}
+.xp-qemu {
+  color: var(--blue);
+}
+.xp-host {
+  gap: 6px;
+  white-space: nowrap;
+}
+.xp-state {
+  font-size: 11px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--soft);
+  white-space: nowrap;
+}
+.xp-foot {
+  padding-top: 13px;
+  border-top: 1px solid var(--rule);
+}
+dialog.xf-picker .modalbody {
+  padding-bottom: 14px;
+}
+@media (max-width: 520px) {
+  .xp-tools small,
+  .xp-state,
+  .xp-row > svg {
+    display: none;
+  }
+  .xp-picker .xp-tools .xp-toggle button {
+    padding: 0 7px;
+  }
+  .xp-row {
+    padding-inline: 3px;
+    gap: 7px;
+  }
+  .xp-picker .xp-toggle {
+    max-width: 100%;
+    overflow: auto;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .xp-row {
+    transition: background-color 0.14s;
+  }
+  .xp-row > svg {
+    transition: color 0.14s;
+  }
+  .xf-pane .xf-number {
+    transition:
+      color 0.15s,
+      background-color 0.15s;
+  }
+}
+
+/* Keep the address and search on one line when a split pane has enough room. */
+@container explorer (min-width: 474px) and (max-width: 760px) {
+  #files .xf-pane .ex-nav {
+    flex-wrap: nowrap;
+    padding-inline: 7px;
+  }
+  #files .xf-pane .ex-nav [data-part='browse'] {
+    flex: 1 1 0;
+    margin: 0 3px;
+  }
+  #files .xf-pane .ex-nav .ib {
+    width: 28px;
+    flex-shrink: 0;
+  }
+  #files .xf-pane .ex-search {
+    order: 1;
+    width: min(30%, 174px);
+    min-width: 0;
+    margin: 0;
+  }
+  #files .xf-pane .ex-path {
+    min-width: 0;
+    gap: 5px;
+    padding: 0 6px;
+  }
+  #files .xf-pane .ex-nav:has(input[name='path']:not([hidden])) .ex-search {
+    display: none;
+  }
+}
+
+.xp-toggle {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  padding: 3px;
+  border-radius: 9px;
+}
+.xp-toggle button {
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 550;
+  border: 1px solid transparent;
+  border-radius: 6px;
+}
+.xp-toggle button[aria-pressed='true'] {
+  color: var(--fg);
+  background: var(--soft);
+  border-color: var(--line);
+}
+.xp-toggle button:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+#files .xf-pane [data-part='fileBody'] > .filelist {
+  overflow: auto;
+  scrollbar-width: thin;
+}
+#files .xf-pane > :not([data-part='fileBody']) {
+  flex-shrink: 0;
+}
+#files .xf-pane [data-part='methods'] {
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+#files .xf-pane [data-part='fileError']:not(:empty) {
+  margin: 0;
+  max-height: 7rem;
+  overflow: auto;
+}
+#files .xf-pane .ex-transfer {
+  max-height: 11rem;
+  overflow: auto;
+}
+#files .xf-pane .ex-nav > [data-part='browse'] {
+  min-width: 0;
+}
+#files .xf-pane .ex-main {
+  scroll-padding-top: 42px;
+}
+#files .xf-pane .ex-body {
+  overflow: hidden;
+}
+@container explorer (max-width:760px) {
+  #files .xf-pane .ex-places {
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: nowrap;
+  }
+}

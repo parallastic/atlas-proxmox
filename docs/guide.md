@@ -91,6 +91,10 @@ The graphical **Adaptive** profile uses browser connection information when avai
 
 Open **File explorer** from the sidebar and choose the host, a container or a VM. You can also choose **Files** from a machine’s details. If the machine is stopped, open its details and start it before browsing.
 
+Choose **Add explorer** to browse a second location, even on a single node. Search by machine, ID, node or IP and choose a host, container or VM. You can open the same machine twice. Each of the 12 available panes keeps its own connection, folder history and editor. Drag a pane’s number onto another pane to swap them, or focus the number and press **Alt+←** or **Alt+→**.
+
+Drag selected files into a writable pane or onto a folder there. Review the destination and confirm the copy. Atlas keeps the originals and skips overwriting existing files. You can also use **Ctrl+C** and **Ctrl+V** (**⌘C** and **⌘V** on Mac) with multiple explorers open. Folder moves stay within a single explorer. The clipboard transfer limits below apply to copies between panes.
+
 Linux listings show permissions in both forms (for example, `drwxr-xr-x` and `0755`), followed by `owner:group`. A number in place of a name is the UID or GID reported by that machine. Hover over the permissions to see both IDs. In a wide list, select **Permissions** or **Owner & group** to sort. Narrow panes and icon view put these details under the name. Windows drives and older readers that supply no Linux attributes omit these fields. Atlas access rules and read-only mounts can still restrict changes.
 
 An unprivileged container may show the owner of `/lost+found` as ID `65534`. The filesystem can reserve this folder for a host account that has no mapping inside the container. A folder access error leaves the current listing open.
