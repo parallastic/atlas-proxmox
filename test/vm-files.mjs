@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createVmFiles } from '../vm-files.mjs';
+import { createVmFiles } from '../src/vm-files.mjs';
 class Problem extends Error {
   constructor(status, message) {
     super(message);

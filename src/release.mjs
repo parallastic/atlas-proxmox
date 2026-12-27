@@ -5,7 +5,7 @@ import { open, realpath } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 
 // Keep the running version even if the checkout changes before the restart.
-const installed = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version;
+const installed = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const maxAge = 3 * 60 * 60 * 1000;
 const maxBytes = 4096;
 

@@ -1,6 +1,6 @@
 # Signing Atlas releases
 
-Atlas 4.7.0 is unsigned. Leave its tag in place. This guide covers future releases. The checker in the Atlas container compares tags and commit IDs. **It does not verify signatures.**
+Atlas 4.7.0 and 4.7.1 are unsigned. Leave their tags in place. This guide covers future releases. The checker in the Atlas container compares tags and commit IDs. **It does not verify signatures.**
 
 Use Bash on Arch Linux or Git Bash on Windows with current Git, OpenSSH and GitHub CLI. Run the commands in a trusted Atlas checkout. Only the release maintainer needs the private key or GitHub CLI.
 
@@ -42,7 +42,7 @@ Replace the example tag and paste the full reviewed commit ID. Match the version
 ```bash
 (
   set -eu
-  tag=v4.7.1
+  tag=v4.7.2
   sha=REPLACE_WITH_REVIEWED_COMMIT
   with_zip=no
   [[ $sha =~ ^[0-9a-f]{40}$ && $(git rev-parse refs/heads/main) == "$sha" ]]
@@ -75,7 +75,7 @@ Use the specific version you intend to install. Compare the printed commit ID wi
 ```bash
 (
   set -eu
-  tag=v4.7.1
+  tag=v4.7.2
   git fetch --no-tags origin "refs/tags/$tag:refs/tags/$tag"
   git verify-tag "$tag"
   [[ $(git for-each-ref --format='%(tag)' "refs/tags/$tag") == "$tag" ]]
@@ -86,7 +86,7 @@ Use the specific version you intend to install. Compare the printed commit ID wi
 For the optional ZIP, download the matching `Atlas-Proxmox-*.zip` and its `.sig` attachment. GitHub’s automatic source archives have different bytes. Run this check in the download directory before extracting.
 
 ```bash
-zip=Atlas-Proxmox-4.7.1.zip
+zip=Atlas-Proxmox-4.7.2.zip
 ssh-keygen -Y verify -f "$HOME/.ssh/atlas-zip-signers" -I parallastic \
   -n atlas-zip -s "$zip.sig" < "$zip"
 ```

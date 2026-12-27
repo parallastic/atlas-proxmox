@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { packageProbe, updateCommand, updateReport } from '../updates.mjs';
+import { packageProbe, updateCommand, updateReport } from '../src/updates.mjs';
 
 const check = (ok, status, message) => {
   if (!ok) throw Object.assign(new Error(message), { status });

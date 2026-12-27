@@ -9,11 +9,11 @@ import ssh2 from 'ssh2';
 import { SFTP } from 'ssh2/lib/protocol/SFTP.js';
 import { createServer } from 'node:https';
 import { execFileSync } from 'node:child_process';
-import { createAuthority } from '../authority.mjs';
+import { createAuthority } from '../src/authority.mjs';
 import { createAtlas } from '../server.mjs';
-import { createFiles } from '../sftp.mjs';
-import { volumeCommand } from '../operations.mjs';
-import { updateCommand } from '../updates.mjs';
+import { createFiles } from '../src/sftp.mjs';
+import { volumeCommand } from '../src/operations.mjs';
+import { updateCommand } from '../src/updates.mjs';
 
 class Problem extends Error {
   constructor(status, message) {

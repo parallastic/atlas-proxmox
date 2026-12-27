@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAudit } from '../audit.mjs';
+import { createAudit } from '../src/audit.mjs';
 
 function setup() {
   const entries = [];

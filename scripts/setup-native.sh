@@ -3,13 +3,13 @@
 set -euo pipefail
 umask 077
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
-cd -- "$(dirname -- "$0")"
+cd -- "$(dirname -- "$0")/.."
 status() { printf '  Atlas    %s\n' "$*"; }
 fail() { printf 'Atlas setup stopped. %s\n' "$*" >&2; exit 1; }
 case "$*" in
   ''|--prereqs|--update) mode=$* ;;
-  -h|--help) echo 'Usage: bash setup-native.sh [--prereqs | --update]'; exit 0 ;;
-  *) echo 'Use bash setup-native.sh --help for options.' >&2; exit 2 ;;
+  -h|--help) echo 'Usage: bash scripts/setup-native.sh [--prereqs | --update]'; exit 0 ;;
+  *) echo 'Use bash scripts/setup-native.sh --help for options.' >&2; exit 2 ;;
 esac
 
 base=/opt/atlas
@@ -145,7 +145,7 @@ done
 [[ ${cfg[PUBLIC_ORIGIN]} != "${cfg[PVE_URL]}" && ${cfg[PUBLIC_ORIGIN]} != "${cfg[NATIVE_URL]:-}" ]] ||
   fail 'Use a separate Atlas hostname.'
 [[ -z ${cfg[PVE_CA_FILE]:-} || ${cfg[PVE_CA_FILE]} == ./certs/pve-root-ca.pem ]] || fail 'Unexpected CA path.'
-regular server.mjs && regular package-lock.json && [[ -d public && ! -L public ]] || fail 'Incomplete Atlas release.'
+regular server.mjs && regular package-lock.json && [[ -d public && ! -L public && -d src && ! -L src ]] || fail 'Incomplete Atlas release.'
 prereqs
 
 if [[ -n ${cfg[PVE_CA_FILE]:-} ]]; then
@@ -155,7 +155,7 @@ if [[ -n ${cfg[PVE_CA_FILE]:-} ]]; then
     openssl x509 -in "$stage/ca" -checkend 0 -noout >/dev/null &&
     openssl x509 -in "$stage/ca" -noout -ext basicConstraints | grep -q 'CA:TRUE' || fail 'Provide one valid public Proxmox CA certificate.'
 fi
-install -d -m 0755 "$release" "$release/bin" "$release/public"
+install -d -m 0755 "$release" "$release/bin" "$release/public" "$release/src"
 download() { curl -q -fsS --proto '=https' --retry 3 --retry-all-errors --connect-timeout 12 --max-time 180 -o "$2" "https://nodejs.org/dist/$1"; }
 if [[ $(node -v 2>/dev/null || :) == v24.* ]] && npm --version >/dev/null 2>&1; then
   status 'Using the existing Node.js 24 installation.'
@@ -184,7 +184,7 @@ if [[ $mode != --update ]]; then
   ' "$bind" "$port" || fail 'The selected port is in use or the address is unavailable.'
 fi
 status 'Installing pinned Atlas dependencies…'
-for file in *.mjs package.json package-lock.json LICENSE LICENSE-Lucide.txt public/*.{js,css,html,svg}; do
+for file in server.mjs src/*.mjs package.json package-lock.json LICENSE LICENSE-Lucide.txt public/*.{js,css,html,svg}; do
   regular "$file" || fail "Invalid runtime file $file."
   install -m 0644 -- "$file" "$release/$file"
 done

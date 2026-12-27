@@ -8,7 +8,7 @@ import { createServer } from 'node:https';
 import { execFileSync } from 'node:child_process';
 import { setImmediate as turn } from 'node:timers/promises';
 import { WebSocket, WebSocketServer } from 'ws';
-import { createIdle } from '../idle.mjs';
+import { createIdle } from '../src/idle.mjs';
 import { createAtlas } from '../server.mjs';
 
 const minute = 60000;

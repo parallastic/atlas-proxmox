@@ -1,0 +1,181 @@
+[← Atlas](../README.md)
+
+# Connect to Proxmox
+
+[Proxy and sessions](#proxy-and-sessions) · [Feature settings](#feature-settings) · [Host access](#automatic-host-sign-in) · [Named accounts](#named-linux-accounts-and-sudo) · [Additional nodes](#additional-nodes-in-the-same-cluster)
+
+1. Copy `.env.example` to `.env`. Set `PUBLIC_ORIGIN` to the exact HTTPS address users will open, including any nonstandard port. Serve the application at the site root. Use plain HTTP only for a local loopback test.
+2. Set `PVE_URL` to a Proxmox HTTPS origin reachable by Atlas. The host name or IP must match its certificate. If Proxmox uses a private CA, place the **public** CA certificate in `certs/pve-root-ca.pem` and set `PVE_CA_FILE`. Leave this setting unset when Node already trusts the certificate. Keep private keys, passwords and API tokens out of these files.
+3. Set `NATIVE_URL` to the original Proxmox UI address if it differs from the API origin. This link appears in the browser. Keep your original management route available as a fallback.
+4. Start or update the server with `docker compose up --build -d` or `node --env-file=.env server.mjs`. Apply changes to the environment or SFTP target map by recreating the Compose service or restarting Node.
+5. Point a dedicated HTTPS reverse proxy route at `http://127.0.0.1:8787` on the same machine. A containerized proxy can instead share a private Docker network with Atlas and use `http://atlas:8787`. Apply your management access policy to the entire hostname.
+6. Open the new HTTPS address. Sign in with `username@realm`, your Proxmox password and an authenticator code if prompted. Check the inventory against your original UI before enabling write actions.
+
+This example uses a private CA, disables interactive consoles and marks two machines as protected. Replace the example hostnames and IDs with your own.
+
+```dotenv
+PUBLIC_ORIGIN=https://atlas.example.net
+PVE_URL=https://node.example.net:8006
+NATIVE_URL=https://pve.example.net
+PVE_CA_FILE=./certs/pve-root-ca.pem
+ENABLE_CONSOLE=0
+PROTECTED_IDS=100,101
+```
+
+## Proxy and sessions
+
+- Preserve the browser's `Origin` and `X-Atlas-Account` headers, cookies and query strings. Forward long-lived WebSocket upgrades for both `/api/terminal/ws` (xterm.js) and `/api/console/ws` (noVNC). Allow the authenticated `/terminal/` and `/novnc/` assets through the same proxy. Disable caching and avoid logging request bodies, cookies and query strings. Allow request bodies up to 12 MiB for file transfers and timeouts of at least 105 seconds for slow chunk transfers.
+- Atlas checks permissions using the signed-in account's Proxmox ticket. The server keeps session state in memory. Use one instance. Pending TOTP prompts last two minutes. Restarting Atlas signs everyone out. The native Proxmox UI has its own sign-in session. Use it for WebAuthn or OpenID Connect.
+- Interactive consoles can send keystrokes to a machine. Leave them off for monitoring-only deployments. Host the gateway only on a machine you trust with credentials and file data.
+
+## Idle sign-out
+
+**Preferences → Sign out when idle** defaults to **1 hour**. Choose 5, 10, 15, 30 or 45 minutes, 1 hour, 90 minutes, 2, 4, 8, 12 or 24 hours, or **Never**. This preference is saved for the signed-in account in that browser. Tabs sharing a session share its deadline. Mouse, keyboard, touch, scrolling and paste activity count. Metrics refreshes and incoming console output do not. Save work before leaving. Expiry ends access to the session and closes its console and file connections.
+
+Atlas renews the Proxmox ticket using the existing ticket while the session remains valid. **Never** turns off the idle deadline. All sessions end at most 24 hours after sign-in. Activity and ticket renewal cannot extend that deadline. A failed renewal, session revocation, restart or separate proxy sign-in policy can still require a new login. Closing the browser may leave a **Never** session and its host connection running on the server. Sign out explicitly. Anyone with access to an unlocked browser can use the session. Keep a finite timeout on shared devices.
+
+# Feature settings
+
+Use `1` to enable a switch or `0` to disable it. The signed-in account also needs the relevant permissions in Proxmox.
+
+| Setting | Default | Scope |
+| --- | --- | --- |
+| `ATLAS_SERVICE_IDS` | Empty unless the host wizard sets it | Comma-separated IDs of containers that run Atlas. Restricts their direct controls to owners. See [Privacy and access](access.md#privacy-and-access). |
+| `ATLAS_LOCAL_PROXY` | 0 | Trust the last forwarded address only for a trusted proxy on the same loopback interface. Keep disabled for remote proxies. |
+| `PERSIST_WORKSPACE` | 0 in Compose | Remember paths, pins and saved layouts in this browser. A direct Node process defaults to persistence when the setting is absent. |
+| `ATLAS_RELEASE_FILE` | `/var/cache/atlas-release/status.json` | For a manually managed process, set an absolute path to the local release report or use `off` to disable reading it. The timer runs separately. |
+| `ENABLE_NODE_SHELL` | 1 | Show native Host Shell for nodes. Requires `ENABLE_CONSOLE=1` and `Sys.Console` on the node. |
+| `ATLAS_SUDO_USERS` | Unset | Comma-separated local PAM names eligible for named access, such as `operator@pam`. |
+| `ATLAS_OWNERS` | Unset | Subset of those names eligible for owner features. Reserve for fully trusted administrators. |
+| `ATLAS_ACCESS_POLICY` | Unset | Absolute file path for switches. Compose sets `/var/lib/atlas/uploads/host-access.json`. For a manual install use a private, writable state directory. |
+| `ENABLE_CONSOLE` | 1 | Machine consoles require `VM.Console`. The workspace holds 12 panes. Each relay separately permits up to 12 open or reserved connections per username. |
+| `ENABLE_POWER` | 0 | Start, graceful shutdown and restart for containers and VMs. Allows `root@pam` to hard reset a running VM. |
+| `ENABLE_NODE_RESTART` | 0 | Restart a Proxmox node. Requires `ENABLE_POWER=1`, `root@pam` and typed confirmation. |
+| `ENABLE_MACHINE_SETTINGS` | 0 | Allow `root@pam` to review and edit supported machine settings. Includes descriptions independently of the notes switch. |
+| `ENABLE_SNAPSHOT` | 0 | Create snapshots where supported. Delete snapshots in Proxmox. |
+| `ENABLE_BACKUP` | 0 | Allow `root@pam` to run a backup to an active backup store. |
+| `ENABLE_ROLLBACK` | 0 | Enable snapshot restore for `root@pam`. Requires both `ENABLE_SNAPSHOT=1` and `ENABLE_POWER=1`. |
+| `ENABLE_STORAGE_GROW` | 0 | Allow `root@pam` to grow supported volumes and eligible machine disks. Machine disks also require `ENABLE_MACHINE_SETTINGS=1`. |
+| `ENABLE_NOTES` | 0 | Enable description editing in **Snapshots & notes**, up to 8,000 characters. |
+| `ENABLE_USER_ADMIN` | 0 | Enable owner user creation and PVE password management. PVE users can also change their own password. |
+| `ENABLE_NETWORK_ADMIN` | 0 | Stage bridges and edit NICs. Editing NICs also requires machine settings. |
+| `ENABLE_FIREWALL_ADMIN` | 0 | Manage rules and machine policy. |
+| `ENABLE_SERVICE_ADMIN` | 0 | Offer reviewed actions on selected node services. |
+| `ENABLE_EXTRA_SHELLS` | 0 | Allow additional independent LXC root sessions through host access. |
+| `ENABLE_PROFILE` | 0 | Edit first name, last name, email and comment for permitted users. Account creation and PVE passwords use a separate switch. |
+| `ENABLE_UPLOAD` | 0 | Send supported files to compatible Proxmox storage. |
+| `ENABLE_FILE_DISCS` | 0 | Create and mount a read-only data ISO on an eligible VM. Also requires `ENABLE_UPLOAD=1`. |
+| `UPLOAD_MAX_BYTES` | 4294967296 | Per-file storage and SFTP upload cap, 4 GiB by default. |
+| `ENABLE_AGENT_FILES` | 0 | Open an existing file by absolute path inside a VM using the running QEMU guest agent. Maximum 40 KiB, with an additional encoded request size limit. |
+| `ENABLE_VM_EXPLORER` | 0 | Allow **Browse VM** for `root@pam` on eligible VMs using fixed programs through QEMU agent execution. |
+| `SFTP_TARGETS_FILE` | Unset | Path to the private JSON map of verified SSH destinations and permitted containers. |
+| `FILE_SESSION_NODE` | Unset | Reuse a verified, eligible PAM login for one pinned API node and its mapped LXCs. Requires the matching host entry in `SFTP_TARGETS_FILE`. |
+| `PROTECTED_IDS` | Empty | Comma-separated IDs excluded from power controls, snapshot creation, rollback, backup, disk growth, direct SFTP, VM agent files and disc operations. A mapped container can still be read through **Via host**. |
+
+**Protection applies to individual machines.** With machine settings enabled, a protected VM allows edits to its name, tags and description. A protected LXC also allows increases to existing numeric settings for cores, memory and swap. An unlimited core count stays unlimited. Console access and notes remain available when enabled and authorized. A node restart still interrupts protected machines. These controls cannot limit an administrator with host file access or access to the original interface. Use Proxmox permissions and OS accounts to limit access.
+
+## Example for an administrator
+
+For a node named `pve`, set the following values in your live `.env` after creating the [target map](#file-access-target-map). Change `pve` to the exact Proxmox node name. These lines opt into root host access, machine editing and power operations. Omit any feature you do not need. Keep both power switches at `0` for installations without Atlas power controls.
+
+```dotenv
+SFTP_TARGETS_FILE=./certs/targets.json
+FILE_SESSION_NODE=pve
+ENABLE_MACHINE_SETTINGS=1
+ENABLE_POWER=1
+ENABLE_NODE_RESTART=1
+```
+
+Restart Atlas after configuration changes, then sign in again. Test by browsing a known folder and opening **Edit settings** without making changes. Node restart requires the exact text `RESTART pve` in this example. Opening a menu or inspecting settings does not request a restart.
+
+## Storage uploads
+
+Choose a compatible storage location under **Storage**, select or drop one file, review the filename and confirm. Supported destinations include ISO images (`.iso`), container templates (`.tar.gz`, `.tar.xz`, `.tar.zst`) and VM import files (`.ova`, `.raw`, `.qcow2`, `.vmdk`) where supported by Proxmox. The account needs storage visibility and `Datastore.AllocateTemplate`.
+
+The browser sends 4 MiB chunks to Atlas. One transfer can run at a time. Allow room for the full file plus a 256 MiB reserve on the Atlas staging volume and the destination storage. Atlas checks the available space reported for the destination. For `root@pam`, it also checks temporary space on the Proxmox host. For direct Node installations, set `TMPDIR` to a private writable disk directory if the system temporary directory is memory-backed or too small.
+
+Atlas checks for a matching filename before staging and again before sending. Avoid concurrent writes to the same destination from other clients. Cancelled, expired and failed transfers release local staging space. Idle transfers expire after two minutes. Uploads cannot resume after a restart. Check **Task history** for the final result after Proxmox accepts a file.
+
+## Optional VM data discs
+
+Enable both `ENABLE_UPLOAD=1` and `ENABLE_FILE_DISCS=1`. The running VM needs a compatible empty IDE, SATA or SCSI CD/DVD drive and an available storage location supporting ISO files. Use a Proxmox account with permission to read the VM configuration, change CD/DVD media, list storage and upload ISOs. Relevant privileges include `VM.Audit`, `VM.Config.CDROM`, `Datastore.Audit` and `Datastore.AllocateTemplate` on the corresponding resources.
+
+1. Drop the files on the VM console or choose **File explorer**, select a VM and choose **Data disc**. Use unique names ignoring case, with up to 64 characters each. Use Windows-compatible names without emoji or `autorun.inf`.
+2. Choose the empty drive and ISO storage, then **Upload & mount**. Check the VM, drive and storage in the confirmation. Atlas builds a non-bootable ISO 9660/Joliet image in the browser. The storage upload cap applies to the complete ISO including overhead. Atlas checks the VM configuration again before attaching the disc and leaves occupied drives alone.
+3. Open the **ATLAS_FILES** disc inside the VM and copy out the files. If mounting fails after upload, refresh the drive list. **Retry mount** can reuse the uploaded image while the queue remains unchanged.
+4. Finish using the disc before choosing **Eject**. Atlas only offers ejection for matching Atlas transfer media on this VM.
+
+**Ejecting a disc leaves its ISO in storage.** Anyone with access to that image can read the files. When you no longer need it, verify that the VM has released the disc and manually remove the exact `atlas-files-<vmid>-<id>.iso` from Proxmox storage. Check for a retained ISO after an interrupted transfer or failed mount too.
+
+## File access target map
+
+Set `SFTP_TARGETS_FILE=./certs/targets.json` to enable the destinations you choose. This example assumes `PVE_URL=https://node.example.net:8006`, a Proxmox node named `pve` and `PROTECTED_IDS=100,101`. Replace the addresses, IDs and both placeholder fingerprints. Atlas reads the JSON file on startup. Keep it private and readable by the service account. Remove any example entry you do not use.
+
+```json
+{
+  "105": {
+    "host": "files.example.net",
+    "port": 22,
+    "hostKey": "SHA256:REPLACE_WITH_VERIFIED_MACHINE_FINGERPRINT"
+  },
+  "node:pve": {
+    "host": "node.example.net",
+    "port": 22,
+    "hostKey": "SHA256:REPLACE_WITH_VERIFIED_NODE_FINGERPRINT",
+    "containers": [100, 105, 106],
+    "pythonReadOnly": [101]
+  }
+}
+```
+
+Use the public fingerprint for the SSH host key that the server presents. For example, on a trusted local console, run `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` for an Ed25519 host key. Copy just the `SHA256:` field with its 43 unpadded Base64 characters. Verify changed keys independently. Keep passwords and private keys out of the target map. People using the explorer never need to supply SSH keys.
+
+- **Container login** and **VM login** use a numeric machine ID, such as `105`. The running VM or container must accept password-based SFTP from Atlas. The Proxmox user needs `VM.Console`. Choose a machine account with only the necessary file permissions. For direct SFTP alone, omit the node entry and leave `FILE_SESSION_NODE` unset.
+- **Host files** and **Host SFTP** use `node:<exact Proxmox node name>`. Atlas requires an eligible PAM account with `Sys.Console` on that node. The host must accept password-based SSH from Atlas. Without automatic host sign-in, the explorer prompts for a host account.
+- **Via host** also requires `VM.Console` for the running LXC on that node and a root SSH connection or matching named helper access to the node. For root access to IDs in `containers`, Atlas uses `pct exec` to start `/usr/lib/openssh/sftp-server` inside the container. The container needs no SSH listener. Protected IDs use the server’s read-only mode by default. For a deliberate file-only exception, add a numeric `writableProtected` array to that node in `certs/targets.json`. Each ID must be present in both `PROTECTED_IDS` and that node’s `containers` list. The host bridge must also allow writes to those files. Other protection settings remain unchanged. A file editor with root access can still alter critical system files. If the host disallows root password login, use an eligible named login or direct SFTP with a limited account where appropriate.
+- **pythonReadOnly** is optional for protected LXCs with `/usr/bin/python3` but no SFTP binary. Only include IDs already in `PROTECTED_IDS`. Keep these IDs out of `containers` and direct SFTP entries. The reader excludes links, nested mounts and system paths such as `/proc`, `/dev` and `/sys`. Each container may appear under only one node.
+
+Atlas can open seven independent file browsing channels per session, one for the sidebar explorer and up to six for console pairs. After ten idle minutes a channel closes. A manual connection needs a new login. SFTP editing requires OpenSSH POSIX rename support. Replacing files can affect hard links or extended metadata.
+
+## Automatic host sign-in
+
+Set `FILE_SESSION_NODE=pve` to use the `node:pve` entry above. The entry’s `host` must match the hostname or IP in `PVE_URL` exactly. A DNS alias for the same IP is a different name. Atlas rejects an unmatched or missing entry at startup. Configure the address of the actual Proxmox API host. Only one node can use automatic sign-in.
+
+After Proxmox verifies `root@pam` and any required authenticator code, Atlas checks `Sys.Console` and uses the submitted password once to open a root SSH connection to the verified host. The SSH account must accept the same password. Proxmox web MFA does not automatically protect SSH. Keep working recovery access and verify key-based administration before restricting host logins. Prefer a named, limited account. If root password SSH is necessary for Atlas, restrict it at the host to the Atlas source address. Atlas keeps the connection in memory for that session. It does not save the password on the session, generate login accounts or reuse it on any VM, LXC or other node. An SSH failure leaves the rest of the dashboard available.
+
+**Host files** and **Via host** reuse that connection. After an idle file channel closes, a folder listing or file read can reopen it automatically. Atlas never retries a write automatically. If the host connection itself closes, save your work elsewhere and sign out of Atlas, then sign back in. Verify the SSH address, host fingerprint, account policy and container mapping if the problem persists.
+
+## Named Linux accounts and sudo
+
+The default is no named host integration. An ordinary Proxmox account can still use the features its Proxmox rights allow. To enable named host access, start with a local Linux account and a matching enabled Proxmox PAM account. Verify the host fingerprint, enable automatic host sign-in as above, and list the exact account in `ATLAS_SUDO_USERS`, for example `operator@pam`. Recreate the Compose service after changing its environment. The user needs `Sys.Console` on the node and `VM.Console` for container access.
+
+After successful Proxmox authentication Atlas uses that same Linux username on the pinned primary host. Ordinary host files and checks run under that user. If only Linux login is needed, choose **Linux login** below and omit the helper. For approved container operations Atlas calls a fixed helper with `sudo -n`. A denied operation fails without a password prompt or fallback to another identity.
+
+1. From a trusted checkout with Node.js or the updated Compose image, generate the installer in a private directory. Run `umask 077` then `bash setup-sudo.sh > "$HOME/atlas-sudo-install.py"`. Review the file and transfer it securely to `/root/atlas-sudo-install.py` on the intended Proxmox node.
+2. On that node, with sudo and visudo installed, run the preview as root. Replace the example user and IDs with the full desired list for this node.
+
+   ```bash
+   /usr/bin/python3 -ISB /root/atlas-sudo-install.py --users operator --write 101 --read-only 102 --service-ids 103
+   ```
+
+3. Review the exact access list. Use comma-separated names and IDs. Omit unused flags. Use `--python-read-only` for mapped Python readers. Repeat with `--apply` to replace all prior Atlas helper assignments on this node. All listed helper users share its container list. Writes grant root file access inside those containers. Match these limits to the private target map. The Atlas file policy can narrow them further.
+4. As `root@pam`, open **Preferences → Host access → Manage accounts**. Control named sign-ins, sudo and node shells. Set each account to **Off**, **Linux login**, **Sudo** or **Owner** within its configured limit. Changing access ends affected sessions. Check these settings after changing the environment lists, especially when adding users to an existing policy.
+
+**Owner access is equivalent to root on the host when you enable administrator files.** Only for trusted Proxmox administrators, include the account in both `ATLAS_SUDO_USERS` and `ATLAS_OWNERS`, then add its Linux name to `--owners` in the reviewed node installer command. Atlas checks cluster-wide administrator rights for owner features. **Administrator files** explicitly opens unrestricted root SFTP. Host files normally open as the named Linux user. Owner features include administrative reports, file policy and enabled machine operations described for `root@pam` in this guide. Only `root@pam` can change the Atlas host access policy or edit the root account.
+
+Atlas switches only control Atlas. Unix users can call their authorized helper directly outside Atlas. Turning off sudo in Atlas leaves those Unix grants and Proxmox ACLs in place. To revoke them, update the node rules and Proxmox permissions separately. Run the installer with `--remove --apply` to remove all Atlas helper grants on that node. Recheck assignments before reusing a container ID.
+
+## Additional nodes in the same cluster
+
+One Proxmox API endpoint provides the cluster inventory. For optional host access, first set up the primary node with `bash setup-files.sh`. Run `bash setup-node.sh` once per additional node from the same Compose directory. The helper uses Python 3, flock and Docker Compose. Follow its instructions to check the node name, public SSH fingerprint and allowed LXC IDs from a trusted shell. Each host must already permit the intended account to use password SSH from Atlas on port 22. Install any required helper rules separately on each node. Leave this integration off for hosts where that is inappropriate.
+
+Sign in as `root@pam` or an eligible named PAM user, choose **Cluster → Host access** for that node and enter its own host password for this session. The primary password is never forwarded to another node. After a migration, review the private target map and file permissions for both nodes. This setup covers one cluster per Atlas instance.
+
+## Optional VM agent access
+
+Enable the QEMU guest agent in Proxmox and run its service inside the VM. The two file options are independent and disabled by default.
+
+- Set `ENABLE_VM_EXPLORER=1` to enable **Browse VM**. Atlas runs fixed file programs through the agent with the service’s privileges. The agent must allow execution and status queries. Linux requires `/usr/bin/python3`. Windows requires a Windows OS type in Proxmox and `powershell.exe`. The Windows path is unverified on a live Windows VM. It targets local fixed drives such as `/C:/Users`. Test on a disposable VM before editing important data.
+- Set `ENABLE_AGENT_FILES=1` to enable **By path**. Supply an existing path such as `/etc/hosts` or `C:\Temp\notes.txt`. Proxmox must allow agent file reads and, for edits, writes. Atlas checks the revision before saving and verifies the result afterward. The agent writes in place.
+
+**Interrupted VM transfers.** When creating a file through **Browse VM**, Atlas stages its contents in the destination directory and checks them before publishing the file. If the VM becomes unreachable or the session expires, a temporary file named `.atlas-<id>.part` can remain. Reconnect and check the destination before retrying. Remove a leftover file only after confirming that it belongs to the interrupted transfer and no active transfer is using it.

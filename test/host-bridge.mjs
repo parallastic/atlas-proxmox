@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
-import { installer } from '../host-bridge.mjs';
+import { installer } from '../src/host-bridge.mjs';
 
 // All privileged calls are replaced with recording stubs inside an isolated
 // Python process. No account, sudo policy or Proxmox process is modified.

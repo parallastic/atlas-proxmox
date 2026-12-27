@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMachineSettings } from '../machine.mjs';
+import { createMachineSettings } from '../src/machine.mjs';
 
 const vm = { type: 'qemu', vmid: 201, node: 'lab' };
 const container = { type: 'lxc', vmid: 202, node: 'lab' };

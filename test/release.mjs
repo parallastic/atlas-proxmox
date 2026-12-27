@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { readAtlasRelease } from '../release.mjs';
+import { readAtlasRelease } from '../src/release.mjs';
 
 const installed = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version;
 const [major, minor, patch] = installed.split('.').map(Number);

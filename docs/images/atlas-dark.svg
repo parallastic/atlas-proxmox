@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 48" width="320" height="96">
+<title>Atlas</title>
+<g transform="translate(0 3)" fill="none">
+<path fill="#ff9550" d="M19.9 1.7 2.1 11.5 20 21.4l17.9-9.9z"/>
+<path fill="#ff762d" d="m2.1 16 17.9 10 17.9-10v6.8L20 32.7 2.1 22.8z"/>
+<path fill="#df5017" d="M2.1 27 20 36.9 37.9 27v3L20 40 2.1 30z"/>
+<path fill="#ffeada" d="m20 8 6.4 3.5L20 15l-6.4-3.5z"/>
+</g>
+<text x="48" y="39" fill="#f0f4fa" font-family="Arial, Helvetica, sans-serif" font-size="42" font-weight="700" letter-spacing="-1.5">Atlas</text>
+</svg>

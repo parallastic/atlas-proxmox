@@ -9,7 +9,8 @@ RUN npm ci --omit=optional --ignore-scripts --no-audit --no-fund \
     && chown node:node /var/lib/atlas/uploads \
     && chmod 0700 /var/lib/atlas/uploads
 ENV TMPDIR=/var/lib/atlas/uploads
-COPY --chown=node:node *.mjs LICENSE LICENSE-Lucide.txt ./
+COPY --chown=node:node server.mjs LICENSE LICENSE-Lucide.txt ./
+COPY --chown=node:node src/*.mjs ./src/
 COPY --chown=node:node public/ ./public/
 USER node
 EXPOSE 8787

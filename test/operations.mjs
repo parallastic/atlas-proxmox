@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createOperations, volumeCommand } from '../operations.mjs';
+import { createOperations, volumeCommand } from '../src/operations.mjs';
 
 const GiB = 2 ** 30;
 const node = 'beta',

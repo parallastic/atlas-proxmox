@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createInfrastructure } from '../infrastructure.mjs';
+import { createInfrastructure } from '../src/infrastructure.mjs';
 
 const host = { node: 'west', type: 'node' };
 const ct = { node: host.node, type: 'lxc', vmid: 120 };

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDiskGrowth } from '../disk-growth.mjs';
+import { createDiskGrowth } from '../src/disk-growth.mjs';
 const G = 2 ** 30;
 function make(type = 'lxc') {
   const node = type === 'lxc' ? 'east' : 'west',

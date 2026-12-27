@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "$0")"
-if [[ -t 0 && -f setup-ui.sh && ! -L setup-ui.sh ]]; then
-  source ./setup-ui.sh
+if [[ -t 0 && ! -L scripts && -f scripts/setup-ui.sh && ! -L scripts/setup-ui.sh ]]; then
+  source ./scripts/setup-ui.sh
   atlas_banner 'Connect another node'
 fi
 die() { printf '%s\n' "$*" >&2; exit 1; }

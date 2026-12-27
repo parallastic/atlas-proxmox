@@ -8,10 +8,10 @@ if (( $# )); then
   exit 2
 fi
 if command -v node >/dev/null; then
-  exec node host-bridge.mjs
+  exec node src/host-bridge.mjs
 fi
 if ! command -v docker >/dev/null; then
   echo 'Use Node.js 24 or the updated Atlas Docker Compose installation.' >&2
   exit 1
 fi
-exec docker compose run --rm --no-deps -T atlas node host-bridge.mjs
+exec docker compose run --rm --no-deps -T atlas node src/host-bridge.mjs

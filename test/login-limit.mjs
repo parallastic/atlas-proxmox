@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { loginSource, createLimit } from '../login-limit.mjs';
+import { loginSource, createLimit } from '../src/login-limit.mjs';
 import { createAtlas } from '../server.mjs';
 const req = (ip, peer = '127.0.0.1') => ({
   socket: { remoteAddress: peer },

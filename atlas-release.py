@@ -30,7 +30,7 @@ ENV = dict(PATH='/usr/sbin:/usr/bin:/sbin:/bin', HOME='/nonexistent', LC_ALL='C'
            GIT_ALLOW_PROTOCOL='ssh', GIT_NO_REPLACE_OBJECTS='1')
 SHA = re.compile('[0-9a-f]{40}')
 VER = re.compile(r'(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}')
-RUNTIME = re.compile(r'(?:[a-z0-9-]+\.mjs|package(?:-lock)?\.json|LICENSE|LICENSE-Lucide\.txt|public/[a-z0-9-]+\.(?:js|css|svg|html))')
+RUNTIME = re.compile(r'(?:server\.mjs|src/[a-z0-9-]+\.mjs|package(?:-lock)?\.json|LICENSE|LICENSE-Lucide\.txt|public/[a-z0-9-]+\.(?:js|css|svg|html))')
 
 
 def require(ok, message):
@@ -132,9 +132,10 @@ def extract(data, stage, latest):
                 f.write(archive.extractfile(item).read())
                 os.fchmod(f.fileno(), 0o644)
             names.add(item.name)
-    require({'package.json', 'package-lock.json', 'server.mjs', 'public/index.html',
+    require({'package.json', 'package-lock.json', 'server.mjs', 'src/release.mjs', 'public/index.html',
              'public/app.js', 'public/styles.css', 'LICENSE-Lucide.txt'} <= names, 'Incomplete release.')
-    (stage / 'public').chmod(0o755)
+    for directory in ('public', 'src'):
+        (stage / directory).chmod(0o755)
     for manifest in ('package.json', 'package-lock.json'):
         obj = json.loads((stage / manifest).read_bytes())
         require(obj['name'] == 'atlas' and obj['version'] == latest, 'Tag and package version differ.')
@@ -148,7 +149,7 @@ def fetch_candidate(sha, stage, latest):
         git('fetch', '-q', '--no-tags', '--depth=1', REPO, 'refs/heads/main', cwd=repo)
         require(git('rev-parse', '--verify', 'FETCH_HEAD^{commit}', cwd=repo).decode().strip() == sha,
                 'The fetched commit differs from the reviewed release.')
-        return extract(git('archive', '--format=tar', sha, '--', '*.mjs', 'public', 'package.json',
+        return extract(git('archive', '--format=tar', sha, '--', 'server.mjs', 'src', 'public', 'package.json',
                            'package-lock.json', 'LICENSE', 'LICENSE-Lucide.txt', cwd=repo), stage, latest)
 
 

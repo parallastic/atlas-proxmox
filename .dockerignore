@@ -1,5 +1,8 @@
 **
-!/*.mjs
+!server.mjs
+!src/
+src/**
+!src/*.mjs
 !package.json
 !package-lock.json
 !LICENSE

@@ -706,7 +706,7 @@ test('constrained Proxmox gateway', async (t) => {
     const releaseUi = await fetch(root + '/release.js');
     assert.equal(releaseUi.status, 200);
     assert.match(releaseUi.headers.get('content-type'), /javascript/);
-    for (const name of ['targets.json', 'ca.pem', 'server.mjs', 'release.mjs', 'status.json', 'node_modules/ssh2/package.json', '.env']) {
+    for (const name of ['targets.json', 'ca.pem', 'server.mjs', 'release.mjs', 'src/release.mjs', 'src/authority.mjs', 'status.json', 'node_modules/ssh2/package.json', '.env']) {
       assert.equal((await fetch(root + '/' + name, { headers: { cookie } })).status, 404);
     }
     const out = await fetch(root + '/api/logout', {

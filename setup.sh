@@ -10,8 +10,8 @@ ask() {
   IFS= read -r answer || fail 'Input ended before setup was complete.'
   answer=${answer%$'\r'}
 }
-[[ -f setup-proxmox.sh && ! -L setup-proxmox.sh ]] || fail 'Use a complete Atlas installation.'
-source ./setup-proxmox.sh
+[[ ! -L scripts && -f scripts/setup-proxmox.sh && ! -L scripts/setup-proxmox.sh ]] || fail 'Use a complete Atlas installation.'
+source ./scripts/setup-proxmox.sh
 placement=$(atlas_environment)
 operation=install
 runtime=docker
@@ -33,8 +33,8 @@ case "$*" in
     exit 0 ;;
   *) fail 'Use bash setup.sh --help for options.' ;;
 esac
-[[ -f setup-ui.sh && ! -L setup-ui.sh ]] || fail 'Use a complete Atlas installation.'
-source ./setup-ui.sh
+[[ -f scripts/setup-ui.sh && ! -L scripts/setup-ui.sh ]] || fail 'Use a complete Atlas installation.'
+source ./scripts/setup-ui.sh
 atlas_banner 'Proxmox VE  /  Installer'
 if [[ $operation == preview ]]; then
   case $placement in
@@ -50,19 +50,20 @@ if [[ $placement == proxmox && $prepare == no ]]; then
   exit 0
 fi
 if [[ $placement == lxc && $prepare == no ]]; then
+  [[ -f scripts/setup-native.sh && ! -L scripts/setup-native.sh ]] || fail 'Missing or unsafe native installer.'
   [[ $atlas_tty == yes ]] || fail 'Open a terminal for LXC setup, or use --prepare for local settings only.'
   if [[ $operation == install && $runtime == docker ]]; then atlas_lxc_menu; fi
   if [[ $operation == update ]]; then
     atlas_text 'Update this native Atlas installation and restart Atlas.'
     atlas_note 'Users will sign in again. Configuration and access policies stay in place.'
     atlas_confirm UPDATE
-    exec bash ./setup-native.sh --update
+    exec bash ./scripts/setup-native.sh --update
   fi
 elif [[ $operation == update || $runtime == native ]]; then
   fail 'Use a Proxmox host shell or a supported LXC for the native installer.'
 fi
 if [[ $runtime == native && ( -e .env || -L .env ) ]]; then
-  fail 'Existing .env preserved. To retry an incomplete native install, review .env and run bash setup-native.sh.'
+  fail 'Existing .env preserved. To retry an incomplete native install, review .env and run bash scripts/setup-native.sh.'
 fi
 [[ ! -e .env && ! -L .env ]] || fail '.env already exists. Keep it and use docker compose up --build -d to apply your settings.'
 [[ -f compose.yaml && -f .env.example && -f Dockerfile ]] || fail 'Run this from a complete Atlas installation.'
@@ -121,7 +122,7 @@ if [[ $runtime == native ]]; then
   atlas_text 'Setup may install missing system tools, Node.js 24 and npm packages.'
   atlas_note 'The service starts at boot. No Docker or SSH daemon is needed.'
   ask 'Check prerequisites and install missing tools if needed? [y/N]'
-  case ${answer,,} in y|yes) bash ./setup-native.sh --prereqs ;; *) exit 0 ;; esac
+  case ${answer,,} in y|yes) bash ./scripts/setup-native.sh --prereqs ;; *) exit 0 ;; esac
   for addr in $(hostname -I 2>/dev/null || :); do
     if private_ip "$addr" && [[ $addr != 127.0.0.1 ]]; then atlas_note "Private address for a remote proxy only: $addr"; break; fi
   done
@@ -236,7 +237,7 @@ ln -T "$stage/env" .env || fail 'Unable to create .env. Existing settings were l
 target=http://$bind:$listen
 atlas_ok 'Configuration saved in .env.'
 if [[ $runtime == native && $prepare == no ]]; then
-  bash ./setup-native.sh
+  bash ./scripts/setup-native.sh
   atlas_next
   exit 0
 fi

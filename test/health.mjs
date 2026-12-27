@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHealth } from '../health.mjs';
+import { createHealth } from '../src/health.mjs';
 import { showReport } from '../public/health.js';
 
 const machineList = '/cluster/resources?type=vm';

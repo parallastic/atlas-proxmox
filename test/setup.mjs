@@ -15,12 +15,16 @@ function project(t) {
   const file = (name) => join(dir, name);
   const read = (name) => readFileSync(file(name), 'utf8');
   const source = new URL('../', import.meta.url);
-  const scripts = readdirSync(source).filter((name) => /^setup.*\.sh$/.test(name));
+  mkdirSync(file('scripts'));
+  const scripts = [
+    ...readdirSync(source).filter((name) => /^setup.*\.sh$/.test(name)),
+    ...readdirSync(new URL('scripts/', source)).filter((name) => /^setup-.*\.sh$/.test(name)).map((name) => 'scripts/' + name),
+  ];
   for (const name of [...scripts, 'compose.yaml', 'Dockerfile', '.env.example', 'package.json']) {
     // A downloaded ZIP may lose all executable bits. Never copy a local .env.
     let text = readFileSync(new URL(name, source), 'utf8');
     // A developer running the tests on PVE or inside LXC has real markers outside PATH.
-    if (name === 'setup-proxmox.sh') {
+    if (name === 'scripts/setup-proxmox.sh') {
       text = text.replaceAll('/run/systemd/container', './container-marker').replaceAll('/etc/pve/local', './pve-marker');
     }
     writeFileSync(file(name), text, { mode: 0o600 });
@@ -79,6 +83,41 @@ function assertDetected({ run, file }, expected) {
 }
 
 const pveTools = ['pct', 'pvesh', 'pveversion'];
+
+test('LXC updates stage the nested installer and complete runtime without local settings', () => {
+  const root = new URL('../', import.meta.url);
+  // Intercept each container operation. Inspect the tar stream without extracting it.
+  const result = spawnSync('/bin/bash', ['-c', `
+    set -euo pipefail
+    source ./scripts/setup-proxmox.sh
+    operation=update
+    fail() { echo "$*" >&2; exit 1; }
+    atlas_title() { :; }
+    atlas_note() { :; }
+    atlas_ok() { :; }
+    atlas_text() { :; }
+    pct() {
+      [[ "$1 $2 $3 $4 $5" == 'exec 103 --keep-env 0 --' ]] || exit 1
+      case "$6" in
+        /bin/tar) tar -tf - ;;
+        /usr/bin/env) [[ "$*" == *'/scripts/setup-native.sh --update' ]] || exit 1 ;;
+        /bin/sh|/bin/mkdir|/bin/rm) : ;;
+        *) exit 1 ;;
+      esac
+    }
+    atlas_send_lxc 103
+  `], { cwd: root, env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const files = new Set(result.stdout.trim().split('\n'));
+  const modules = readdirSync(new URL('src/', root)).filter((name) => name.endsWith('.mjs'));
+  for (const name of ['setup.sh', 'scripts/setup-ui.sh', 'scripts/setup-proxmox.sh', 'scripts/setup-native.sh',
+    'server.mjs', 'package.json', 'package-lock.json', 'public/index.html', 'public/app.js',
+    ...modules.map((name) => 'src/' + name)]) assert.ok(files.has(name), name);
+  for (const name of ['.env', 'targets.json', 'ca.pem', 'setup-native.sh', ...modules])
+    assert.ok(!files.has(name), name);
+});
+
 for (const [virt, tools, expected] of [
   ['none', [], 'linux'],
   ['none', pveTools, 'proxmox'],

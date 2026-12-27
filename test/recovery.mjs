@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRecovery } from '../recovery.mjs';
+import { createRecovery } from '../src/recovery.mjs';
 import { canRecover } from '../public/recovery.js';
 
 const GiB = 1024 ** 3;

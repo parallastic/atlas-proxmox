@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createFolderReader } from '../space.mjs';
+import { createFolderReader } from '../src/space.mjs';
 
 class Problem extends Error {
   constructor(status, message) {

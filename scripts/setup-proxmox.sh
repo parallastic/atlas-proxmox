@@ -60,16 +60,17 @@ atlas_existing_lxc() {
 atlas_send_lxc() (
   local id=$1 work token terminal=linux script=setup.sh arg=--native f
   local -a cmd=(pct exec "$id" --keep-env 0 --)
-  local -a files=(setup.sh setup-ui.sh setup-proxmox.sh setup-native.sh .env.example
+  local -a files=(setup.sh scripts/setup-ui.sh scripts/setup-proxmox.sh scripts/setup-native.sh .env.example
     Dockerfile compose.yaml package.json package-lock.json LICENSE LICENSE-Lucide.txt
-    audit.mjs login-limit.mjs authority.mjs console.mjs disk-growth.mjs file-access.mjs health.mjs host-bridge.mjs
-    idle.mjs infrastructure.mjs lxc-read-only.mjs machine.mjs manage.mjs operations.mjs recovery.mjs release.mjs
-    server.mjs sftp.mjs space.mjs storage.mjs terminal.mjs transfers.mjs updates.mjs
-    vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
+    src/audit.mjs src/login-limit.mjs src/authority.mjs src/console.mjs src/disk-growth.mjs src/file-access.mjs src/health.mjs src/host-bridge.mjs
+    src/idle.mjs src/infrastructure.mjs src/lxc-read-only.mjs src/machine.mjs src/manage.mjs src/operations.mjs src/recovery.mjs src/release.mjs
+    server.mjs src/sftp.mjs src/space.mjs src/storage.mjs src/terminal.mjs src/transfers.mjs src/updates.mjs
+    src/vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
+  [[ ! -L scripts && ! -L src && ! -L public ]] || fail 'Unsafe release directory.'
   for f in "${files[@]}"; do
-    [[ -f $f && ! -L $f && ! -L public ]] || fail "Missing or unsafe release file $f."
+    [[ -f $f && ! -L $f ]] || fail "Missing or unsafe release file $f."
   done
-  if [[ $operation == update ]]; then script=setup-native.sh; arg=--update; fi
+  if [[ $operation == update ]]; then script=scripts/setup-native.sh; arg=--update; fi
   token=$(< /proc/sys/kernel/random/uuid)
   [[ $token =~ ^[a-f0-9-]{36}$ ]] || fail 'Could not allocate an installation directory.'
   work="/root/.atlas-install-$token"
@@ -122,7 +123,11 @@ atlas_host_setup() {
       ask 'Choose [1]'
       case ${answer,,} in
         ''|1) atlas_existing_lxc; break ;;
-        2) source ./setup-create.sh; atlas_create_lxc; break ;;
+        2)
+          [[ -f scripts/setup-create.sh && ! -L scripts/setup-create.sh ]] || fail 'Missing or unsafe creation helper.'
+          source ./scripts/setup-create.sh
+          atlas_create_lxc
+          break ;;
         3) atlas_info ;;
         u) operation=update; atlas_existing_lxc; break ;;
         q) exit 0 ;;

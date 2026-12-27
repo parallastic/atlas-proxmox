@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createStorage } from '../storage.mjs';
+import { createStorage } from '../src/storage.mjs';
 class Problem extends Error {
   constructor(status, message) {
     super(message);

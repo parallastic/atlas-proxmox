@@ -8,7 +8,7 @@ import { createServer } from 'node:https';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
-import { createTransfers } from '../transfers.mjs';
+import { createTransfers } from '../src/transfers.mjs';
 
 class Problem extends Error {
   constructor(status, message) {

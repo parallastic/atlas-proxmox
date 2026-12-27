@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { management } from '../manage.mjs';
+import { management } from '../src/manage.mjs';
 
 const vm = { type: 'qemu', node: 'lab', vmid: 201 };
 const file = { ...vm, path: '/srv/test & notes.txt' };

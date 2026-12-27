@@ -27,7 +27,7 @@ LATEST = '4.10.0'
 def archive(extra=(), version=LATEST):
     manifest = json.dumps(dict(name='atlas', version=version)).encode()
     files = [('package.json', manifest), ('package-lock.json', manifest),
-             ('server.mjs', b'// server'), ('public/index.html', b'<html>'),
+             ('server.mjs', b'// server'), ('src/release.mjs', b'// release'), ('public/index.html', b'<html>'),
              ('public/app.js', b'// app'), ('public/styles.css', b'body{}'),
              ('LICENSE-Lucide.txt', b'license')]
     buf = io.BytesIO()
@@ -89,18 +89,30 @@ class TestRelease(unittest.TestCase):
 
     def test_extract_runtime_only(self):
         extra = [(name, b'ignored') for name in (
-            '../outside', 'public/../outside.js', 'setup.sh', 'test/fake.mjs', 'targets.json',
+            '../outside', 'public/../outside.js', 'setup.sh', 'test/fake.mjs', 'src/a/b.mjs', 'src/../mock.mjs',
+            'src/test.sh', 'docs/images/overview.webp', 'stray.mjs', 'targets.json',
             '.env', 'ca.pem', '.github/file', 'node_modules/dependency.js')]
         extra.append(('public/logo.svg', b'<svg/>'))
         names = release.extract(archive(extra), self.stage, LATEST)
-        self.assertEqual(names, {'package.json', 'package-lock.json', 'server.mjs', 'public/index.html',
+        self.assertEqual(names, {'package.json', 'package-lock.json', 'server.mjs', 'src/release.mjs', 'public/index.html',
                                  'public/app.js', 'public/styles.css', 'LICENSE-Lucide.txt', 'public/logo.svg'})
         self.assertEqual((self.stage / 'public/logo.svg').read_bytes(), b'<svg/>')
         self.assertFalse((self.root / 'outside').exists())
         self.assertEqual({str(p.relative_to(self.stage)) for p in self.stage.rglob('*') if p.is_file()}, names)
 
+    def test_private_umask_keeps_server_modules_readable(self):
+        old = os.umask(0o077)
+        try:
+            release.extract(archive(), self.stage, LATEST)
+        finally:
+            os.umask(old)
+        for folder in ['src', 'public']:
+            self.assertEqual((self.stage / folder).stat().st_mode & 0o777, 0o755)
+        self.assertEqual((self.stage / 'src/release.mjs').stat().st_mode & 0o777, 0o644)
+
     def test_extract_refuses_links_duplicates_and_manifest_drift(self):
         items = [
+            archive([('src/other.mjs', (tarfile.SYMTYPE, '../../outside'))]),
             archive([('public/other.js', (tarfile.SYMTYPE, '../../outside'))]),
             archive([('public/other.js', (tarfile.LNKTYPE, 'public/app.js'))]),
             archive([('public/app.js', b'duplicate')]),

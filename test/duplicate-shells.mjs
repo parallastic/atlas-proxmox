@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
 import { WebSocket } from 'ws';
-import { createTerminal } from '../terminal.mjs';
+import { createTerminal } from '../src/terminal.mjs';
 
 const target = { type: 'lxc', node: 'lab', vmid: 123, independent: true };
 const app = 'https://atlas.example.invalid';

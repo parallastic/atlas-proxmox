@@ -12,8 +12,8 @@ import ssh2 from 'ssh2';
 import { SFTP } from 'ssh2/lib/protocol/SFTP.js';
 import { createServer } from 'node:https';
 import { createAtlas } from '../server.mjs';
-import { createFiles } from '../sftp.mjs';
-import { readerProgram } from '../lxc-read-only.mjs';
+import { createFiles } from '../src/sftp.mjs';
+import { readerProgram } from '../src/lxc-read-only.mjs';
 
 const { Server, Client, utils } = ssh2;
 class Problem extends Error {
