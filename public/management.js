@@ -1,3 +1,4 @@
+import { reveal, captureSize } from './motion.js';
 import { isOwner } from './access.js';
 
 export function createManagement({
@@ -253,9 +254,12 @@ export function createManagement({
     const secrets = [...form.querySelectorAll('input[type=password]')];
     const clear = () => secrets.forEach((input) => (input.value = ''));
     const back = () => {
+      const resize = captureSize(overlay);
       edit.hidden = false;
       review.hidden = true;
       error.textContent = '';
+      resize?.();
+      reveal(edit);
     };
     overlay.addEventListener('close', clear, { once: true });
     on(form, 'cancel', () => {
@@ -322,6 +326,7 @@ export function createManagement({
         }
       }
       error.textContent = '';
+      const resize = captureSize(overlay);
       edit.hidden = true;
       review.hidden = false;
       const note = reset
@@ -331,6 +336,8 @@ export function createManagement({
           ? 'Check the groups carefully. Their permissions apply immediately.'
           : 'No groups will be assigned. Review access after creation.';
       review.innerHTML = `${meta(rows)}<p>${esc(note)}</p><div class="power">${command('back', 'Back')}${command('confirm', reset ? title : pam ? 'Register user' : 'Create user', 'primary')}</div>`;
+      resize?.();
+      reveal(review);
       on(review, 'back', back);
       find('[data-mg=back]').focus();
       on(review, 'confirm', async () => {
@@ -477,14 +484,20 @@ export function createManagement({
         error.textContent = err.message;
         return;
       }
+      const resize = captureSize(overlay);
       set.hidden = true;
       review.hidden = false;
       review.innerHTML = `<p>${esc(plan.prompt)}</p>
         ${meta(plan.rows)}<div class="power">${command('back', 'Back')}${command('save', plan.action, 'primary')}</div>`;
+      resize?.();
+      reveal(review);
       on(review, 'back', () => {
+        const restore = captureSize(overlay);
         set.hidden = false;
         review.hidden = true;
         error.textContent = '';
+        restore?.();
+        reveal(set);
       });
       review.querySelector('[data-mg=back]').focus();
       on(review, 'save', async () => {

@@ -587,7 +587,7 @@
   color: var(--accent);
   min-width: 4.3ch;
 }
-@container pane (min-width: 630px) {
+@container pane (min-width: 680px) {
   .ac-usage b::after {
     content: '';
     display: inline-block;
@@ -716,7 +716,7 @@
 #desk.wall-mode .ac-tile.panel-current {
   box-shadow: 0 0 12px #51a9ff36;
 }
-@container pane (max-width: 545px) {
+@container pane (max-width: 679px) {
   .ac-bar {
     height: 43px;
   }

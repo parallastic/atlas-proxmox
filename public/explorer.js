@@ -299,7 +299,7 @@ export function makeExplorer({
           <button type="submit" hidden class="thin">Go</button>
           ${icon('cancelAddress', 'X', 'Cancel path editing', 'hidden')}
         </form>
-        <label class="ex-search">${i('Search', 16)}<input ${part('fileQuery')} aria-label="Search this folder" placeholder="Search this folder" type="search" autocomplete="off"></label>
+        <label class="ex-search">${i('Search', 16)}<input ${part('fileQuery')} aria-label="Search this folder" placeholder="Search folder" type="search" autocomplete="off"></label>
       </div>
       <div class="ex-actions">
         ${

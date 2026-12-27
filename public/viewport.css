@@ -1,0 +1,234 @@
+/* The application shell owns one viewport. Sign-in screens and print layouts
+   retain normal document scrolling. The header never shares a scroll region
+   with a report, an explorer or the terminal wall. */
+@media screen {
+  :root:has(#root > .layout) { scrollbar-gutter: auto; }
+  #root > .layout {
+    --atlas-header: 66px;
+    height: 100dvh;
+    min-height: 0;
+    grid-template-rows: minmax(0, 1fr);
+    overflow: clip;
+  }
+  .layout > aside { max-width: 100vw; }
+  .layout > aside nav { min-height: 0; }
+  .layout > .workspace {
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+  }
+  .workspace:not([data-dock]) {
+    display: flex;
+    flex-direction: column;
+  }
+  .workspace > header {
+    height: var(--atlas-header);
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .workspace > :is(#main, #files, .file-root):not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    align-self: stretch;
+    min-height: 0;
+    min-width: 0;
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding-bottom: clamp(10px, 1.8dvh, 22px);
+  }
+  .workspace[data-dock] {
+    --head: var(--atlas-header);
+    grid-template-rows: var(--head) minmax(0, 1fr);
+  }
+  .workspace[data-dock] :is(input, select, button, textarea) { scroll-margin-top: 6px; }
+
+  /* Keep ordinary dashboard sections at their natural size. The inner
+     dashboard scrolls as a unit, so its layout switch remains available. */
+  #main > * { flex: none; min-width: 0; }
+  #main > :is(.title, .oo-header) { flex-wrap: wrap; }
+  #main :is(.oo-choices, .oo-sub) { flex-wrap: wrap; }
+  #main > .oo-body {
+    flex: 1 1 auto;
+    min-height: min(12rem, 45dvh);
+    overflow: auto;
+    scrollbar-width: thin;
+    grid-auto-rows: max-content;
+  }
+  #main[data-page='updates'] > .hr {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  /* The old width cap also applies to nested .file-root panes. Every pane,
+     including an odd final row, must fill its entire grid track. */
+  #files .xf-pane { max-width: none; }
+  #files > .xf-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: minmax(300px, 1fr);
+    min-height: 155px;
+  }
+  #files > .xf-grid:not([data-count='1'], [data-count='2']) {
+    grid-auto-rows: max(296px, calc((100% - 12px) / 2));
+  }
+  #files > .xf-grid > .xf-pane:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  #files .xf-pane .ex-connection .select { min-width: 0; }
+  #files .xf-pane > :not([data-part='fileBody']) { flex-shrink: 0; }
+  #files .xf-pane [data-part='fileBody'] > .filelist { min-height: 226px; }
+
+  /* The standalone explorer is also used when a console companion expands
+     into the workspace. Leave the console's own splitter and editor intact. */
+  .workspace > :is(#files, .file-root) > :not(.xf-grid, [data-part='fileBody']) { flex: none; }
+  .workspace > :is(#files, .file-root) > [data-part='fileBody'] {
+    flex: 1 1 auto;
+    min-height: 180px;
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  .workspace > :is(#files, .file-root) > [data-part='fileBody'] > :is(.filelist, .fileedit) {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 285px;
+    overflow: auto;
+  }
+  .workspace > :is(#files, .file-root) > [data-part='fileBody'] > :is(.filelist, .fileedit) > * {
+    flex-shrink: 0;
+  }
+  .workspace > :is(#files, .file-root) > [data-part='fileBody'] .ex-body {
+    flex: 1 0 120px;
+    min-height: 0;
+  }
+  .workspace > :is(#files, .file-root) > [data-part='fileBody'] :is(.ex-main, .ex-places) {
+    min-height: 0;
+    max-height: none;
+  }
+  .workspace > :is(#files, .file-root) > [data-part='fileBody'] [data-part='editor'] {
+    flex: 1 0 155px;
+    min-height: 0;
+    height: auto;
+  }
+}
+
+/* Tables and activity feeds shrink first. Very short or narrow windows use
+   the main scroll region so wrapped controls can never bury the first row. */
+@media screen and (min-width: 981px) and (min-height: 620px) {
+  #main[data-page='guests'] > .oo-body {
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 19rem;
+  }
+  #main .om-root {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: auto;
+  }
+  #main .om-toolbar { flex: none; }
+  #main .om-content { min-height: 9rem; overflow: auto; scrollbar-width: thin; }
+  #main .om-cols, #main .fleet-table th, #main .hr-list > .hr-columns {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--soft);
+  }
+
+  #main > :is(.log, #services, #users, #operations, #report-startup, #report-errors),
+  #main[data-page='guests'] > .guests,
+  #main :is(.sv-board, .mg-accounts, .mg-list, .ix, .ix-main, .ix-addresses):not([hidden]),
+  #main > :is(#report-startup, #report-errors) > .hr-section {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-height: 0;
+    min-width: 0;
+  }
+  #main :is(.sv-board, .mg-accounts, .hr-plan, .log, .ix-main, .ix-addresses),
+  #main > #report-errors > .hr-section,
+  #main[data-page='guests'] > .guests {
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  #main :is(.sv-board, .ix, .mg-list, .hr-section) > :is(.panelhead, .controls, .sv-columns, .hr-note, [data-summary], [data-after]) {
+    flex: none;
+  }
+  #main :is(#taskRows, .sv-list, .mg-people),
+  #main[data-page='guests'] .guests > .scroll,
+  #main > :is(#report-startup, #report-errors) :is(.hr-list, .hr-events) {
+    flex: 0 1 auto;
+    min-height: min(9rem, 20dvh);
+    overflow: auto;
+    scrollbar-width: thin;
+  }
+  #main .ix :is([data-grid], [data-ip-list]) {
+    display: flex;
+    flex-direction: column;
+    min-height: 9rem;
+    overflow: auto;
+  }
+  #main .ix :is([data-grid], [data-ip-list]) > .ix-table { max-height: none; }
+  #main .hr-apply { flex: none; bottom: 0; }
+}
+
+/* With both backup panes visible, a long inventory and its inspector scroll
+   independently. Stacked inspectors keep the original single-column flow. */
+@media screen and (min-width: 981px) and (min-height: 620px) {
+  #main > #report-health {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  #report-health > :not(.hr-backup-layout) { flex: none; }
+  #report-health .hr-jobs[open] { max-height: 25dvh; overflow: auto; }
+  @container report (min-width: 711px) {
+    #report-health .hr-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    #report-health .hr-stat { padding: clamp(9px, 1.3cqw, 17px); }
+    #report-health .hr-backup-layout {
+      flex: 1 1 auto;
+      grid-template-rows: minmax(0, 1fr);
+      min-height: 16rem;
+    }
+    #report-health .hr-section, #report-health .hr-inspecting {
+      display: flex;
+      flex-direction: column;
+      overflow: auto;
+    }
+    #report-health :is(.hr-list, .hr-inspector) { overflow: auto; scrollbar-width: thin; }
+    #report-health .hr-list { min-height: 7rem; }
+    #report-health .hr-inspecting > .hr-list-summary { flex: none; }
+    #report-health .hr-inspector { min-height: 0; }
+    #report-health .hr-machine-list { min-height: 0; max-height: none; }
+  }
+}
+
+@media screen and (max-height: 800px) {
+  #report-health .panelhead { padding: 10px 12px; }
+  #report-health .hr-stat { gap: 4px; }
+  #report-health .hr-jobs summary { padding: 8px 12px; }
+}
+@media screen and (max-width: 980px) {
+  .workspace[data-dock] {
+    grid-template-rows: var(--head) var(--term) minmax(0, 1fr);
+  }
+}
+@media screen and (max-width: 900px) {
+  #root > .layout { --atlas-header: 56px; }
+}
+@media screen and (max-height: 520px) {
+  .layout > aside { overflow: auto; }
+  .layout > aside nav { flex: 1 0 116px; }
+  .workspace > :is(#main, #files, .file-root):not([hidden]) { padding-block: 9px; gap: 10px; }
+  .workspace[data-dock], .workspace[data-dock]:has(.ac-dual) { --term: clamp(165px, 40dvh, 200px); }
+  #files > .xf-title { margin-bottom: 0; }
+  #files > .xf-title .sub { display: none; }
+}
+@container explorer (max-width: 890px) {
+  #files > .xf-grid { grid-template-columns: minmax(0, 1fr); }
+  #files > .xf-grid:not([data-count='1']) { grid-auto-rows: max(350px, calc((100% - 12px) / 2)); }
+}

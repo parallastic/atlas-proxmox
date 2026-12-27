@@ -43,8 +43,7 @@
   dialog.drawer[open] {
     animation: atlas-dock 175ms var(--enter-ease);
   }
-  dialog[open]:not(.atlas-context, .atlas-menu)::backdrop,
-  .open .scrim {
+  dialog[open]:not(.atlas-context, .atlas-menu)::backdrop {
     animation: atlas-fade 145ms var(--quick-ease);
   }
   @keyframes atlas-sheet {
@@ -186,7 +185,7 @@
     }
   }
   @supports (transition-behavior: allow-discrete) {
-    dialog:not([open]):not(.atlas-context, .atlas-menu):not(:empty) {
+    dialog:not([open]):not(:empty) {
       transition:
         opacity 105ms,
         display 105ms allow-discrete,
@@ -202,5 +201,34 @@
         display 105ms allow-discrete,
         overlay 105ms allow-discrete;
     }
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .on-body, .os-content { overflow: clip; }
+  @media (min-width: 901px) {
+    /* A changing grid track would refit terminal PTYs on every frame. */
+    .layout:not(.console-page):not(:has(> .workspace[data-dock])) {
+      transition: grid-template-columns 195ms var(--enter-ease);
+    }
+    .layout > aside {
+      width: var(--bar);
+      transition: transform 195ms var(--enter-ease), visibility 195ms;
+    }
+    .layout.collapsed > aside { transform: translateX(-100%); }
+  }
+  @media (max-width: 900px) {
+    .layout aside { transition: transform 185ms var(--enter-ease), visibility 185ms; }
+    .layout .scrim {
+      display: block;
+      position: fixed;
+      inset: 0;
+      z-index: 5;
+      background: #0009;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 160ms, visibility 160ms;
+    }
+    .layout.open .scrim { opacity: 1; visibility: visible; }
   }
 }

@@ -62,3 +62,46 @@ export async function settlePage(el, work) {
   el.animate({ opacity: [0.38, 1], translate: ['0 4px', '0 0'] },
     { ...timing, duration: 205, id: 'atlas-results' });
 }
+
+// Let focus return immediately. A fading menu must not retain IDs or remain
+// interactive if its trigger opens a second menu during the exit.
+export function dismissDialog(dialog) {
+  if (dialog.open) dialog.close();
+  const opacity = dialog.getAnimations?.().find(a => a.transitionProperty === 'opacity');
+  if (!opacity) return dialog.remove();
+  dialog.inert = true;
+  dialog.removeAttribute('id');
+  dialog.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+  const remove = () => dialog.remove();
+  opacity.finished.then(remove, remove);
+}
+
+// Sample only around explicit pane changes. The content keeps its final size
+// so a terminal is never stretched or resized on each animation frame.
+export function capturePanes(grid) {
+  if (!enabled(grid) || !grid.isConnected) return;
+  const visible = () => [...grid.children].filter(el => !el.hidden && !el.matches('.dock-split'));
+  const before = new Map(visible().map(el => [el, el.getBoundingClientRect()]));
+  return () => {
+    if (!grid.isConnected || grid.hidden || !enabled(grid)) return;
+    const panes = visible();
+    for (const el of panes) el.getAnimations().find(a => a.id === 'atlas-pane')?.cancel();
+    const after = panes.map(el => el.getBoundingClientRect());
+    panes.forEach((el, index) => {
+      const rect = after[index], old = before.get(el);
+      if (!rect.width || !rect.height) return;
+      const options = { ...timing, duration: 215, id: 'atlas-pane' };
+      if (!old?.width || !old.height) {
+        el.animate({ opacity: [.22, 1], translate: ['0 6px', '0 0'] }, options);
+        return;
+      }
+      const x = old.left - rect.left, y = old.top - rect.top;
+      if (!x && !y && rect.width === old.width && rect.height === old.height) return;
+      const frames = { translate: [`${x}px ${y}px`, '0 0'] };
+      const right = Math.max(0, rect.width - old.width), bottom = Math.max(0, rect.height - old.height);
+      if (right || bottom) frames.clipPath = [`inset(0 ${right}px ${bottom}px 0 round 10px)`, 'inset(0 round 10px)'];
+      if (old.width > rect.width || old.height > rect.height) frames.opacity = [.65, 1];
+      el.animate(frames, options);
+    });
+  };
+}

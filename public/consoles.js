@@ -1,3 +1,4 @@
+import { capturePanes } from './motion.js';
 import { canReadErrors } from './access.js';
 import {
   getPrefs,
@@ -536,15 +537,19 @@ export function createWorkspace({
   }
   function showGrid() {
     if (desk) {
+      const settle = focus ? capturePanes(grid) : null;
       focus = null;
       layout();
+      settle?.();
     }
   }
   function close(vmid) {
     const t = tiles.get(String(vmid));
     if (!t || !canClosePanel(panelKey(t.id))) return false;
+    const settle = capturePanes(grid);
     remove(t);
     layout();
+    settle?.();
     return true;
   }
   function attach(vmid, panel) {
@@ -555,6 +560,7 @@ export function createWorkspace({
       full();
       return false;
     }
+    const settle = t.panel !== panel ? capturePanes(grid) : null;
     if (t.panel !== panel) {
       t.panel?.remove();
       t.panel = panel;
@@ -566,38 +572,22 @@ export function createWorkspace({
     }
     if (panel && focus) focus = t;
     layout();
+    settle?.();
     return true;
   }
   // CSS order keeps the existing transport, focus and file editor intact.
   // Animate transforms once at drop time, never during the pointer-move loop.
-  const moving = new WeakMap();
   function move(t, position, anchor = t.el) {
     const order = [...tiles.values()];
     const current = order.indexOf(t);
     if (current < 0 || current === position || position < 0 || position >= order.length) return;
-    const nodes = order.flatMap((tile) => (tile.panel ? [tile.el, tile.panel] : [tile.el]));
-    const animate = !!t.el.animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const before = animate && nodes.map((el) => el.getBoundingClientRect());
-    for (const el of nodes) moving.get(el)?.cancel();
+    const settle = capturePanes(grid);
     [order[current], order[position]] = [order[position], order[current]];
     tiles.clear();
     for (const item of order) tiles.set(item.id, item);
     layout();
     anchor.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
-    if (!animate) return;
-    const after = nodes.map((el) => el.getBoundingClientRect());
-    nodes.forEach((el, index) => {
-      const dx = before[index].left - after[index].left;
-      const dy = before[index].top - after[index].top;
-      if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
-      moving.set(
-        el,
-        el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], {
-          duration: 185,
-          easing: 'cubic-bezier(.2,.78,.24,1)',
-        }),
-      );
-    });
+    settle?.();
   }
   function moveByKey(e) {
     if (docked || !e.target.matches('.ac-grip') || e.altKey || e.metaKey || e.ctrlKey || drag || focus)
@@ -854,12 +844,14 @@ export function createWorkspace({
     });
     updateUsage(t, monitor?.data?.get(base));
     if (t.primary && main) main.primary = false;
+    const settle = restore ? null : capturePanes(grid);
     tiles.set(id, t);
     grid.append(el);
     layout();
     updateFullscreen();
     connect(t);
     if (!restore) el.scrollIntoView({ block: 'nearest' });
+    settle?.();
     return panelKey(id);
   }
 
@@ -1139,12 +1131,15 @@ export function createWorkspace({
         showGrid();
         consoleSelected(null);
         break;
-      case 'focus':
+      case 'focus': {
+        const settle = capturePanes(grid);
         focus = focus === t ? null : t;
         layout();
         focusConsole(t);
         consoleSelected(focus ? panelKey(focus.id) : null);
+        settle?.();
         break;
+      }
       case 'full':
         try {
           if (document.fullscreenElement) await document.exitFullscreen();

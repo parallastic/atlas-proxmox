@@ -1,3 +1,4 @@
+import { savePosition, restorePosition, cancelRestore } from './viewport.js';
 import { reveal, captureSize, pageMotion, settlePage } from './motion.js';
 import { trackActivity } from './activity.js';
 import { createReleaseNotice } from './release.js';
@@ -11,10 +12,10 @@ import { createPanels } from './panels.js';
 import { editMachine, machineBusy as editorBusy, machineDirty as editorDirty, canLeaveMachine as canLeaveEditor } from './machine.js';
 import { openProvision, provisionDirty, provisionBusy, canLeaveProvision } from './provision.js';
 import { createDock, pinKeyFor } from './dock.js';
-import { renderConsoleTree } from './console-tree.js';
+import { renderNavigation, updateNavigation, disposeNavigation } from './nav.js';
 import { installContext, dismissContext, showDockOptions } from './context.js';
 import { showServices } from './services.js';
-import { showReport, showAddresses, showSpace, clearUpdates } from './health.js';
+import { showReport, showAddresses, showSpace, clearUpdates, unmountUpdates } from './health.js';
 import { showStorage, clearStorage } from './storage.js';
 import { installDialogs, dismissDialogs, ask } from './dialogs.js';
 import { createWorkspace } from './consoles.js';
@@ -79,7 +80,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const atlasVersion = '4.8.2';
+const atlasVersion = '4.9.0';
 const brand = () => `<span class="brand"><img src="./logo.svg" alt="">Atlas${canReport()
   ? btn('atlasRelease', 'v' + atlasVersion, 'atlas-version', 'aria-label="Atlas ' + atlasVersion + ' · Check for updates" title="Atlas updates"')
   : `<small class="atlas-version">v${atlasVersion}</small>`}</span>`;
@@ -511,7 +512,7 @@ function writeMarker(replace = false) {
 function beginHistory() {
   navId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
   position = 0;
-  trail = [{ page, node: currentNode, filters, guest: null, tile: null, y: 0 }];
+  trail = [{ page, node: currentNode, filters, guest: null, tile: null }];
   writeMarker(true);
 }
 function arrows() {
@@ -537,7 +538,7 @@ function remember(next, { node = currentNode, guest = null, tile = null, expande
   )
     return;
   here.filters = { ...filters };
-  here.y = window.scrollY;
+  savePosition($('#main'), here);
   folderStep = 0;
   restoringFolder = false;
   trail.splice(++position);
@@ -548,7 +549,6 @@ function remember(next, { node = currentNode, guest = null, tile = null, expande
     guest,
     tile,
     filters: next === page && node === currentNode ? { ...filters } : defaults(),
-    y: next === page ? window.scrollY : 0,
   });
   writeMarker();
   syncArrows();
@@ -564,7 +564,7 @@ function restore(index) {
   const old = trail[position],
     entry = trail[index];
   old.filters = { ...filters };
-  old.y = window.scrollY;
+  savePosition($('#main'), old);
   position = index;
   const changed = entry.node !== currentNode && nodes().some((n) => n.node === entry.node);
   if (changed) changeNode(entry.node);
@@ -576,7 +576,7 @@ function restore(index) {
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
   shell();
   render(true);
-  scrollTo(0, entry.y);
+  restorePosition($('#main'), entry);
   if (page === 'consoles') {
     if (entry.tile && desk.list().some((t) => String(t.vmid) === String(entry.tile))) desk.jump(entry.tile);
     else desk.grid();
@@ -656,7 +656,7 @@ function go(next, { node = currentNode, tile = null, expanded = false, scope } =
   filters = trail[position]?.filters || defaults();
   shell();
   render();
-  scrollTo(0, 0);
+  restorePosition($('#main'));
   if (next === 'consoles' && !tile) desk.grid();
   refreshOnEntry(switched);
 }
@@ -676,20 +676,19 @@ function consoleSelected(id) {
   const tile = desk.list().find((t) => String(t.vmid) === String(id));
   remember('consoles', { tile: tile?.vmid ?? null });
 }
-function consoleChanged() {
-  const group = $('#openConsoles');
-  if (!user || !group) return;
+function consoleNavigation() {
   const tiles = desk.list();
-  const nav = $('aside nav'),
-    offset = nav.scrollTop;
-  $('#consoleCount').textContent = tiles.length || '';
-  $('#toggleConsoles').setAttribute('aria-expanded', String(consoleGroup));
-  $('#addConsole').disabled = desk.slots() >= 12 || !config.consoleEnabled;
-  group.hidden = !consoleGroup;
   dock.sync(tiles);
   panels.reconcile(tiles);
-  renderConsoleTree(group, tiles, { btn, ib, esc, i, typeIcon, page, dock: dock.current() });
-  nav.scrollTop = offset;
+  return {
+    tiles, dock: dock.current(), expanded: consoleGroup,
+    disabled: desk.slots() >= 12 || !config.consoleEnabled,
+  };
+}
+function consoleChanged() {
+  if (user && $('#openConsoles')) {
+    updateNavigation({ consoles: consoleNavigation(), mobileOpen: $('.layout').classList.contains('open') });
+  }
 }
 const pinKey = () => `pins.${user}`;
 const accounts = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('atlas-sessions') : null;
@@ -735,6 +734,9 @@ async function request(path, body, expected = user) {
   return data;
 }
 function login(error = '', two = false) {
+  cancelRestore();
+  unmountUpdates();
+  disposeNavigation();
   releases.stop();
   activity.stop();
   dismissContext();
@@ -867,75 +869,34 @@ function start(username, fresh = false) {
 }
 function shell() {
   if (!user) return;
-  const navScroll = $('aside nav')?.scrollTop || 0;
   const layout = $('.layout');
   layout.classList.toggle('collapsed', collapsed);
   layout.classList.toggle('console-page', page === 'consoles');
-  const oldFocus = document.activeElement;
-  const previous = oldFocus?.matches('aside button, header button') ? oldFocus.dataset : null;
-  const pins = resources.filter((g) => g.vmid && pinned.includes(g.vmid));
-  $('aside').innerHTML = `<div class="sidehead">${brand()}${ib('nav', 'X', 'Close menu', 'mobile')}</div>
-    <nav>${Object.entries({
-      Workspace: ['overview', 'guests', 'consoles', 'files', 'storage'],
-      Operations: ['startup', 'services', 'system', 'updates', 'health', 'errors', 'tasks'],
-      Administration: ['cluster', 'network', 'firewall', 'users'],
-    })
-      .map(([label, keys]) => {
-        const items = keys
-          .map((k) => [k, pages[k]])
-          .filter(([v]) => pageAllowed(v) && !hiddenPages.has(v))
-          .map(([v, [ico, title]]) =>
-            btn(
-              'page',
-              i(ico) + `<span>${title}</span>` + (v === 'guests' ? `<small>${guests().length}</small>` : ''),
-              page === v ? 'selected' : '',
-              `data-page="${v}" ${page === v ? 'aria-current="page"' : ''}`,
-            ),
-          )
-          .join('');
-        return items ? '<h3>' + label + '</h3>' + items : '';
-      })
-      .join('')}
-    <div class="sidegroup">
-      ${btn('toggleConsoles', i('ChevronDown', 14) + '<span>Open consoles</span><small id="consoleCount"></small>', 'sidegrouptitle', 'id="toggleConsoles" aria-controls="openConsoles"')}
-      ${btn('addConsole', '+', 'sideadd', 'id="addConsole" aria-label="Add console" title="Add console"')}
-    </div><div id="openConsoles"></div>
-    <h3>Nodes</h3>${
-      nodes()
-        .map((n) =>
-          btn(
-            'node',
-            i('Server') +
-              `<span>${esc(n.node)}</span><b class="light ${n.status === 'online' ? 'on' : ''}" title="${esc(n.status)}"></b>`,
-            currentNode === n.node ? 'current' : '',
-            `data-node="${esc(n.node)}"`,
-          ),
-        )
-        .join('') || '<p>No nodes visible</p>'
-    }
-    <h3>Pinned</h3>${pins.map((g) => btn('guest', typeIcon(g) + `<span>${esc(displayName(g))}</span><b class="light ${g.status === 'running' ? 'on' : ''}"></b>`, 'pinlink', `data-id="${g.vmid}"`)).join('') || `<p>Pin a container or VM here.</p>`}</nav>
-    <div class="sidefoot">${link('Proxmox VE', 'native')}${btn('settings', i('Settings') + 'Preferences')}
-    <div class="profile"><div class="avatar">${esc(user[0].toUpperCase())}</div><div><strong>${esc(user.split('@')[0])}</strong><small>${esc(user.split('@').slice(1).join('@'))}</small></div>${ib('logout', 'LogOut', 'Sign out')}</div></div>`;
-  $('header').innerHTML =
-    `${ib('nav', 'PanelLeft', collapsed ? 'Expand sidebar' : 'Collapse sidebar', 'desktop', `aria-expanded="${!collapsed}" aria-controls="atlasSidebar"`)}${ib('nav', 'Menu', 'Open menu', 'mobile', `aria-expanded="${layout.classList.contains('open')}" aria-controls="atlasSidebar"`)}${arrows()}<div class="divider"></div>
-    <span class="crumb">Datacenter</span>${i('ChevronRight', 14)}${(['files', 'consoles'].includes(page) && nodePicker()) || `<span class="crumb end">${esc(currentNode || 'Cluster')}</span>`}
-    ${btn('search', i('Search', 16) + '<span>Search by name or ID…</span><kbd>Ctrl K</kbd>', 'searchbar', 'aria-label="Search containers & VMs"')}
-    ${ib('refresh', 'RefreshCw', 'Refresh data', busy ? 'spinning' : '')}${ib('theme', light ? 'Moon' : 'Sun', 'Toggle theme')}`;
+  const focus = document.activeElement;
+  const activeNode = currentNode;
+  const visiblePages = Object.fromEntries(Object.entries(pages)
+    .filter(([key]) => pageAllowed(key) && !hiddenPages.has(key)));
+  const pins = resources.filter(g => g.vmid && pinned.includes(g.vmid))
+    .map(g => ({ vmid: g.vmid, type: g.type, status: g.status, name: displayName(g) }));
+  renderNavigation($('#atlasSidebar'), $('header'), {
+    page, pages: visiblePages, user, owner: canReport(), version: atlasVersion,
+    nativeUrl: config.nativeUrl, nodes: nodes(), activeNode, currentNode, pins,
+    guestCount: guests().length, consoles: consoleNavigation(),
+    light, busy, collapsed, mobileOpen: layout.classList.contains('open'),
+  });
   releases.paint();
-  consoleChanged();
   syncArrows();
-  $('aside nav').scrollTop = navScroll;
-  if (oldFocus?.id === 'overviewNode' && !oldFocus.isConnected)
-    $('header #overviewNode')?.focus({ preventScroll: true });
-  if (previous) {
-    const matching = Array.from(document.querySelectorAll('aside button, header button')).find(
-      (b) =>
-        Object.keys(previous).every((k) => b.dataset[k] === previous[k]) &&
-        b.className === oldFocus.className,
-    );
-    matching?.focus({ preventScroll: true });
+  // Keyed controls normally retain focus. A console can move into or out
+  // of a nested group, and the node selector can move between regions.
+  if (focus && !focus.isConnected) {
+    if (focus.id === 'overviewNode') $('header #overviewNode')?.focus({ preventScroll: true });
+    else if (focus.matches('button[data-action]')) {
+      const replacement = Array.from(document.querySelectorAll('aside button, header button')).find(b =>
+        b.className === focus.className && Object.keys(focus.dataset).every(k => b.dataset[k] === focus.dataset[k]));
+      replacement?.focus({ preventScroll: true });
+    }
   }
-  document.title = `${pages[page][1]} · Atlas`;
+  document.title = pages[page][1] + ' · Atlas';
 }
 const periodicPage = () => ['overview', 'guests', 'tasks'].includes(page);
 const refreshLabel = () =>
@@ -1023,7 +984,7 @@ async function liveTick() {
       if (JSON.stringify(tasks) !== JSON.stringify(next) || taskError) {
         tasks = next;
         taskError = '';
-        old.outerHTML = taskPage();
+        updateTasks();
       }
       taskTime = Date.now();
       const time = $('.sync time');
@@ -1068,8 +1029,7 @@ async function liveTick() {
     }
     const table = $('#main .guests tbody');
     if (table) updateFleet(table);
-    const count = $('aside [data-page=guests] small');
-    if (count) count.textContent = guests().length;
+    updateNavigation({ guestCount: guests().length });
     const time = $('.sync time');
     if (time) {
       time.textContent = (n.live ? 'Live' : 'Proxmox') + ' · ' + new Date(refreshed).toLocaleTimeString();
@@ -1104,11 +1064,22 @@ function reduceSamples(data) {
 }
 const series = async (n, p) =>
   reduceSamples(await request('/api/history?' + new URLSearchParams({ ...target(n), period: p })));
+// A refresh may replace the rows beneath the pointer. Keep navigation history
+// independent of this redraw, and never carry offsets to a different node.
+function redrawCurrentPage() {
+  const main = $('#main');
+  const samePage = main.dataset.view === JSON.stringify([page, currentNode]);
+  const snapshot = {};
+  if (samePage) savePosition(main, snapshot);
+  render();
+  if (samePage) restorePosition(main, snapshot);
+}
+
 async function refresh(manual = false) {
   if (!user) return;
   const token = ++seq;
   busy = true;
-  $('header [data-action=refresh]')?.classList.add('spinning');
+  updateNavigation({ busy: true });
   try {
     const data = await request('/api/resources');
     if (token !== seq) return;
@@ -1143,7 +1114,7 @@ async function refresh(manual = false) {
     refreshed = Date.now();
     busy = false;
     shell();
-    render();
+    redrawCurrentPage();
     if ((page === 'overview' && !withChart) || (page === 'tasks' && !withTasks)) return refresh(manual);
     if (manual && showFleetIps()) fetchFleetIps(true);
     if (manual) toast('Data refreshed');
@@ -1151,7 +1122,7 @@ async function refresh(manual = false) {
     if (!user || token !== seq) return;
     busy = false;
     shell();
-    if (refreshed) render();
+    if (refreshed) redrawCurrentPage();
     else $('#main').innerHTML = '';
     $('#main').insertAdjacentHTML(
       'afterbegin',
@@ -1223,6 +1194,7 @@ function createActions() {
 }
 function render(keepReport = false) {
   if (!user) return;
+  $('#main').dataset.page = page;
   $('#main').hidden = page === 'consoles' || page === 'files';
   dock.sync();
   if (page !== 'consoles') {
@@ -1247,6 +1219,8 @@ function render(keepReport = false) {
   pageMotion($('.workspace'), page, currentNode);
   // Release a previous report (including its in-flight service queue) when hidden.
   if (page === 'consoles' || page === 'files') {
+    cancelRestore();
+    unmountUpdates();
     $('#main').replaceChildren();
     delete $('#main').dataset.view;
     return;
@@ -1262,6 +1236,8 @@ function render(keepReport = false) {
       (page === 'users' && $('#users')))
   )
     return;
+  cancelRestore();
+  unmountUpdates();
   const main = $('#main'),
     view = JSON.stringify([page, currentNode]);
   const changedView=main.dataset.view !== view;
@@ -2473,7 +2449,7 @@ for (const el of [overlay, confirmBox])
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     $('.layout')?.classList.remove('open');
-    $('header .mobile')?.setAttribute('aria-expanded', 'false');
+    updateNavigation({ mobileOpen: false });
   }
   if (
     !overlay.open &&
@@ -2489,18 +2465,21 @@ document.addEventListener('keydown', (e) => {
     search();
   }
 });
+function updateTasks(animate = false) {
+  const matches = taskMatches();
+  $('#taskCount').textContent = matches.length;
+  const rows = $('#taskRows');
+  rows.innerHTML = taskRows(matches);
+  if (animate) reveal(rows);
+}
 document.addEventListener('input', (e) => {
   if (e.target.id === 'taskSearch') {
     filters.search = e.target.value;
-    const matches = taskMatches();
-    $('#taskCount').textContent = matches.length;
-    $('#taskRows').innerHTML = taskRows(matches);
-    reveal($('#taskRows'));
+    updateTasks();
   }
   if (e.target.id === 'filter') {
     filters.search = e.target.value;
     $('.fleet-table tbody').innerHTML = rows();
-    reveal($('.fleet-table tbody'));
     $('.guests .total').textContent = listed().length;
   }
 });
@@ -2527,7 +2506,11 @@ document.addEventListener('change', (e) => {
     save('refresh', rate);
     applyRefreshRate(rate);
   }
-  if (['state', 'kind', 'taskFilter'].includes(id)) {
+  if (id === 'taskFilter') {
+    filters.state = value;
+    return updateTasks(true);
+  }
+  if (['state', 'kind'].includes(id)) {
     filters[id === 'kind' ? 'kind' : 'state'] = value;
     render();
   }
@@ -2540,7 +2523,7 @@ document.addEventListener('click', async (e) => {
     a = d.action;
   if (!['nav', 'toggleConsoles', 'closeConsole', 'dockOptions', 'toggleConsoleTree'].includes(a)) {
     $('.layout')?.classList.remove('open');
-    $('header .mobile')?.setAttribute('aria-expanded', 'false');
+    updateNavigation({ mobileOpen: false });
   }
   switch (a) {
     case 'atlasRelease':
@@ -2621,7 +2604,7 @@ document.addEventListener('click', async (e) => {
     case 'nav':
       if (matchMedia('(max-width: 900px)').matches) {
         const open = $('.layout').classList.toggle('open');
-        $('header .mobile').setAttribute('aria-expanded', String(open));
+        updateNavigation({ mobileOpen: open });
       } else {
         collapsed = !collapsed;
         save('collapsed', collapsed);

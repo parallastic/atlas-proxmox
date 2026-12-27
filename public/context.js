@@ -1,3 +1,4 @@
+import { dismissDialog } from './motion.js';
 import { icon } from './icons.js';
 
 let current, installed;
@@ -407,8 +408,7 @@ function showMenu({ rows, heading }, x, y) {
     current = null;
     window.removeEventListener('resize', close);
     window.removeEventListener('blur', close);
-    if (menu.open) menu.close();
-    menu.remove();
+    dismissDialog(menu);
   };
   const buttons = rows.map(({ symbol, label, active, run, tone, side }) => {
     const item = document.createElement('button');

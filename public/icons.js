@@ -150,6 +150,7 @@ const paths = {
   Scissors:
     '<circle cx="5.5" cy="5.5" r="3"/><circle cx="5.5" cy="18.5" r="3"/><path d="m8 7.5 13 12M8 16.5l13-12"/>',
 };
+export const iconPaths = name => Object.hasOwn(paths, name) ? paths[name] : '';
 export function icon(name, size = 18) {
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths(name)}</svg>`;
 }

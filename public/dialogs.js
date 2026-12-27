@@ -1,3 +1,4 @@
+import { dismissDialog } from './motion.js';
 import { icon } from './icons.js';
 
 let menu, question, installed;
@@ -59,8 +60,7 @@ export async function ask(message, options = {}) {
     const finish = (result) => {
       if (question !== finish) return;
       question = null;
-      if (dialog.open) dialog.close();
-      dialog.remove();
+      dismissDialog(dialog);
       resolve(result);
     };
     question = finish;
@@ -258,8 +258,7 @@ function openMenu(select, initial = '', key = '') {
     hooks.abort();
     select.removeAttribute('aria-expanded');
     select.removeAttribute('aria-controls');
-    if (dialog.open) dialog.close();
-    dialog.remove();
+    dismissDialog(dialog);
     if (select.isConnected) select.focus({ preventScroll: true });
   }
   function commit(row) {

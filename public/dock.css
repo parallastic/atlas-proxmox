@@ -1,6 +1,6 @@
 /* Pinned terminals and file panels share the original grid and connections. */
 .workspace[data-dock] {
-  --head: 66px;
+  --head: var(--atlas-header);
   --track: clamp(335px, var(--dock-share, 39%), min(920px, 100% - 485px));
   --gap: 14px;
   --pad: clamp(15px, 1.35vw, 26px);
@@ -256,7 +256,6 @@
 }
 @media (max-width: 980px) {
   .workspace[data-dock] {
-    --head: 50px;
     --term: clamp(165px, 36dvh, 360px);
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: var(--head) var(--term) minmax(min-content, 1fr);

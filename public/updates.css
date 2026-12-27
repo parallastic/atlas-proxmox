@@ -1,0 +1,95 @@
+/* The report shares the available dashboard height. Keep the controls in
+   view while each list owns its own scroll position and keyboard focus. */
+@media screen {
+  #report-updates.hr {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .hr-updates :is(.hr-machines, .hr-versions):focus-visible {
+    outline: 2px solid var(--orange);
+    outline-offset: -2px;
+  }
+  .hr-updates .hr-update-main h2,
+  .hr-updates .hr-commands summary span {
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .hr-updates .hr-versions {
+    scroll-padding-block-start: 44px;
+  }
+  .hr-updates .hr-target-controls .filter input {
+    min-width: 0;
+    width: 100%;
+  }
+  @container report (width > 760px) {
+    .hr-updates {
+      display: flex;
+      flex-direction: column;
+      min-height: 26rem;
+    }
+    .hr-updates > :not(.hr-update-grid),
+    .hr-update-main > :not(.hr-scroll),
+    .hr-target-controls {
+      flex: none;
+    }
+    .hr-updates .hr-update-grid {
+      flex: 1 1 0;
+      min-height: 0;
+      grid-template-rows: minmax(0, 1fr);
+    }
+    .hr-updates .hr-targets,
+    .hr-updates .hr-update-main {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .hr-updates .hr-machines {
+      flex: 1 1 0;
+      overflow-y: auto;
+      min-height: 0;
+      max-height: none;
+      scrollbar-width: thin;
+    }
+    /* Wrapped filters, long warnings or expanded commands can take more
+       space than a short window provides. Only this pane then scrolls. */
+    .hr-updates .hr-update-main {
+      overflow: auto;
+      scrollbar-width: thin;
+      scrollbar-gutter: stable;
+    }
+    .hr-updates .hr-scroll {
+      flex: 1 0 9rem;
+      min-height: 0;
+    }
+    .hr-updates .hr-versions {
+      height: 100%;
+      max-height: none;
+      overflow-y: auto;
+    }
+    .hr-updates .hr-commands[open] {
+      max-height: min(42dvh, 22rem);
+      overflow: auto;
+    }
+  }
+  @container report (max-width: 760px) {
+    .hr-updates {
+      align-self: start;
+      overflow: visible;
+    }
+    .hr-updates .hr-machines {
+      max-height: clamp(8rem, 21dvh, 13rem);
+    }
+    .hr-updates .hr-versions {
+      max-height: clamp(15rem, 50dvh, 40rem);
+    }
+  }
+}
+@media screen and (max-height: 820px) {
+  .hr .hr-updates .panelhead { padding-block: 10px; }
+  .hr-updates .hr-coverage,
+  .hr-updates .hr-check-status,
+  .hr-updates .hr-meta,
+  .hr-updates .hr-pkg-tabs { padding-bottom: 8px; }
+  .hr-updates .hr-commands { padding-block: 9px; }
+  .hr-updates .hr-info .hr-why { max-height: 7rem; margin-bottom: 8px; }
+}

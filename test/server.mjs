@@ -27,6 +27,44 @@ async function listen(server, t) {
   return '127.0.0.1:' + server.address().port;
 }
 
+function localImports(body, url) {
+  const imports = body.matchAll(/(?:import|from)\s*['"](\.{1,2}\/[^'"\n]+\.js)['"]/g);
+  return Array.from(imports, ([, path]) => new URL(path, url));
+}
+
+test('the sign-in page serves its styles and complete local module graph before authentication', async (t) => {
+  const server = createAtlas({ PVE_URL: 'https://pve.example.test', PUBLIC_ORIGIN: origin });
+  const root = 'http://' + (await listen(server, t));
+  const page = await fetch(root);
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get('content-type'), /^text\/html\b/);
+  const html = await page.text();
+  const assets = html.matchAll(/<(?:link|script)\b[^>]*?\b(?:href|src)=['"]([^'"]+)['"]/g);
+  const pending = Array.from(assets, ([, path]) => new URL(path, root));
+  const visited = new Set();
+  const types = { js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml' };
+  while (pending.length) {
+    const url = pending.pop();
+    assert.equal(url.origin, root, 'UI resources must be local');
+    if (visited.has(url.pathname)) continue;
+    visited.add(url.pathname);
+    const response = await fetch(url);
+    assert.equal(response.status, 200, url.pathname);
+    const extension = url.pathname.split('.').at(-1);
+    assert.equal(response.headers.get('content-type')?.split(';')[0], types[extension], url.pathname);
+    const body = await response.text();
+    assert.ok(body.trim(), 'empty ' + url.pathname);
+    if (extension === 'js') pending.push(...localImports(body, url));
+  }
+  // Guard against dropping an entry point as well as missing server allowlist entries.
+  const required = [
+    'app.js', 'nav.js', 'react.js', 'react-ui.js',
+    'viewport.js', 'viewport.css', 'updates-ui.js', 'updates.css',
+  ];
+  for (const file of required)
+    assert.ok(visited.has('/' + file), 'not reachable from index.html: ' + file);
+});
+
 test('constrained Proxmox gateway', async (t) => {
   const tmp = mkdtempSync(join(tmpdir(), 'atlas-test-'));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -699,8 +737,7 @@ test('constrained Proxmox gateway', async (t) => {
       assert.equal(r.status, 200, current.pathname);
       assert.match(r.headers.get('content-type'), /javascript/);
       const body = await r.text();
-      for (const m of body.matchAll(/(?:import|from)\s*['"](\.{1,2}\/[^'"\n]+\.js)['"]/g))
-        pending.push(new URL(m[1], current));
+      pending.push(...localImports(body, current));
     }
     assert.ok(seen.size >= 40, 'full RFB import graph');
     const releaseUi = await fetch(root + '/release.js');

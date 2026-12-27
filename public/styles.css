@@ -1,4 +1,5 @@
 :root {
+  scrollbar-gutter: stable;
   color-scheme: dark;
   --bg: #0d0e11;
   --side: #111216;
@@ -19,6 +20,7 @@
   --pad: clamp(20px, 1.25vw, 36px);
   --gap: 18px;
   --bar: 222px;
+  --atlas-header: 66px;
   font-family:
     Inter,
     -apple-system,
@@ -237,7 +239,7 @@ header,
 }
 .sidehead,
 header {
-  height: 66px;
+  height: var(--atlas-header);
   flex: none;
   padding: 0 24px;
   gap: 12px;
@@ -1156,7 +1158,7 @@ dd {
 }
 @media (min-width: 901px) {
   .layout.collapsed {
-    grid-template-columns: 0 minmax(0, 1fr);
+    grid-template-columns: 0px minmax(0, 1fr);
   }
   .layout.collapsed aside {
     visibility: hidden;
@@ -1299,8 +1301,8 @@ dd {
   .signin {
     padding: 0 8%;
   }
+  :root { --atlas-header: 56px; }
   header {
-    height: 56px;
     gap: 9px;
   }
   .authbody {
@@ -1617,18 +1619,11 @@ dd {
   width: 100%;
   max-width: none;
 }
-.console-page {
-  --atlas-header: 48px;
-}
 .console-page .workspace {
   display: flex;
   flex-direction: column;
   height: 100dvh;
   min-height: 0;
-}
-.console-page header,
-.console-page .sidehead {
-  height: var(--atlas-header);
 }
 .console-page #desk {
   flex: 1;
