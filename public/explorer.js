@@ -2,10 +2,9 @@
 // account names out of storage. Never restore a connection, selection, clipboard
 // or current directory from these optional shortcuts.
 function folderScope(c) {
-  if (!c || (!c.demo && !c.account) || !c.node || !c.type || !c.backend || (c.type !== 'node' && !c.vmid))
-    return null;
+  if (!c || !c.account || !c.node || !c.type || !c.backend || (c.type !== 'node' && !c.vmid)) return null;
   return JSON.stringify([
-    !!c.demo,
+    false,
     c.account ?? null,
     c.node,
     c.type,
@@ -187,7 +186,6 @@ export function makeExplorer({
   empty,
   join,
   parent,
-  demo,
   readOnly = () => false,
   canDelete = () => false,
   machineRoot = () => '',
@@ -292,7 +290,7 @@ export function makeExplorer({
         }
         <span class="ex-spacer"></span>
         <span class="ex-layout">${icon('listview', 'List', 'Details view')}${icon('gridview', 'Grid2x2', 'Icon view')}</span>
-        ${demo ? '' : button('disconnect', 'Disconnect', 'textbtn')}
+        ${button('disconnect', 'Disconnect', 'textbtn')}
       </div>
       <div class="ex-body">
         <div class="ex-places" role="navigation" aria-label="Folder shortcuts">${places(cwd, v)}</div>
@@ -301,7 +299,7 @@ export function makeExplorer({
           <div ${part('exHeader')}></div><div ${part('entries')}></div>
         </div>
       </div>
-      <div class="ex-foot"><span ${part('exCount')}></span><span ${part('fileDropHint')}>Drop files to upload · 8 MiB each · Drag items into folders to move them</span></div>
+      <div class="ex-foot"><span ${part('exCount')}></span><span ${part('fileDropHint')}>Drop files to upload · Drag items into folders to move them</span></div>
     </section>`;
   }
   function selection(v, entries) {

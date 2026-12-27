@@ -1,7 +1,8 @@
 // This fixed probe inspects local package lists only. Build both APT caches
 // in memory and disable bytecode files, including when running as host root.
 export const packageProbe = String.raw`
-import json, os, re, stat, subprocess
+import json, os, re, stat, subprocess, time
+from email.utils import parsedate_to_datetime
 try:
     import apt, apt_pkg
 except ImportError:
@@ -14,14 +15,39 @@ if apt: apt_pkg.config.set("Dir::Cache::pkgcache", "")
 if apt: apt_pkg.config.set("Dir::Cache::srcpkgcache", "")
 
 def metadata_time():
+    # Writing unrelated files in the lists directory must not refresh it.
+    latest = 0
     try:
         with os.scandir("/var/lib/apt/lists") as entries:
             for item in entries:
-                if re.search(r"_Packages(?:\.[a-z0-9]+)?$", item.name) and item.is_file(follow_symlinks=False) and item.stat().st_size:
-                    return int(os.stat("/var/lib/apt/lists").st_mtime)
+                if item.name.endswith(("_InRelease","_Release")) and item.is_file(follow_symlinks=False):
+                    # Expiry on one source matters even if another was updated today.
+                    try:
+                        fd = os.open(item.path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+                        with os.fdopen(fd,"rb") as f:
+                            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                                continue
+                            expiry = re.search(rb"^Valid-Until:[ \t]*(.+)$",f.read(16384),re.M)
+                        if expiry and parsedate_to_datetime(expiry[1].decode("ascii")).timestamp() < time.time():
+                            if ["","expired"] not in issues:
+                                issues.append(["","expired"])
+                    except (OSError,ValueError,TypeError,OverflowError):
+                        if ["","release"] not in issues:
+                            issues.append(["","release"])
+                if re.search(r"_Packages(?:\.[a-z0-9]+)?$", item.name) and item.is_file(follow_symlinks=False):
+                    info = item.stat(follow_symlinks=False)
+                    if info.st_size:
+                        latest = max(latest,int(info.st_mtime))
     except OSError:
         pass
-    return None
+    return latest or None
+
+def safe_label(value):
+    return value if value and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_+. -]{0,62}",value) else ""
+
+sources = {}
+source_rows = []
+holds = []
 
 def package_rows():
     fields = ["Package","Architecture","Version","db:Status-Status","db:Status-Want"]
@@ -44,6 +70,8 @@ def package_rows():
         count += 1
         key = name + ":" + arch
         inventory.append([key,version])
+        if want == "hold":
+            holds.append(key)
         if cache is None:
             continue
         try:
@@ -53,18 +81,33 @@ def package_rows():
                 issues.append([key,"version"])
                 partial = True
                 continue
-            if not new or apt_pkg.version_compare(new.version, version) <= 0:
+            if not new:
+                issues.append([key,"candidate"])
+                continue
+            if apt_pkg.version_compare(new.version, version) <= 0:
                 continue
             if new.architecture != arch or not new.downloadable:
                 issues.append([key,"candidate"])
                 partial = True
                 continue
-            if not any(o.trusted for o in new.origins):
+            origins = new.origins
+            ids = []
+            for o in origins:
+                if o.archive == "now":
+                    continue
+                # Deliberately omit repository URLs, hostnames and source file paths.
+                repo = (safe_label(o.origin),safe_label(o.archive),bool(o.trusted))
+                if repo not in sources and len(sources) < 128:
+                    sources[repo] = len(sources)
+                if repo in sources and sources[repo] not in ids:
+                    ids.append(sources[repo])
+            if not any(o.trusted for o in origins):
                 issues.append([key,"origin"])
                 partial = True
             security = any(o.trusted and o.origin in ("Debian", "Ubuntu") and
                 (o.label == "Debian-Security" or (o.archive or "").endswith("-security"))
-                for o in new.origins)
+                for o in origins)
+            source_rows.append([key,ids[:8]])
             rows.append(dict(name=key,installed=version,candidate=new.version,security=security,held=want=="hold"))
         except (KeyError, SystemError, ValueError):
             issues.append([key,"lookup"])
@@ -88,14 +131,18 @@ def upgrades():
     history = []
     for line in reversed(lines[1:] if start else lines):
         values = line.split()
-        if len(values) == 6 and values[2] == "upgrade":
+        if len(values) == 6 and (values[2] == "upgrade" or (values[2] == "install" and values[4] == "<none>")):
             history.append({"date":values[0]+" "+values[1],"name":values[3],"from":values[4],"to":values[5]})
     return history,True,bool(start)
 
 metadata = metadata_time()
 rows, partial, inventory = package_rows()
 history, available, truncated = upgrades()
-print(json.dumps(dict(metadata=metadata,inventory=inventory,issues=issues[:100],issueCount=len(issues),installedCount=len(inventory),packages=rows[:200],packageCount=len(rows),
+shown = rows[:2000]
+names = {p["name"] for p in shown}
+print(json.dumps(dict(metadata=metadata,metadataBasis="index",inventory=inventory,holds=holds,
+    sources=list(sources),sourceRows=[r for r in source_rows if r[0] in names],
+    issues=issues[:100],issueCount=len(issues),installedCount=len(inventory),packages=shown,packageCount=len(rows),
     partial=partial,history=history[:50],historyCount=len(history),
     historyAvailable=available,historyTruncated=truncated or len(history)>50),separators=(",",":")))
 `;
@@ -106,7 +153,11 @@ export function updateCommand(target) {
     throw Error('Invalid update target.');
   const prefix = id == null ? '' : '/usr/sbin/pct exec ' + id + ' -- ';
   return (
-    '/usr/bin/timeout -k 1s 10s /usr/bin/nice -n 15 ' + prefix + "/usr/bin/python3 -I -B -c '" + packageProbe + "'"
+    '/usr/bin/timeout -k 1s 10s /usr/bin/nice -n 15 ' +
+    prefix +
+    "/usr/bin/python3 -I -B -c '" +
+    packageProbe +
+    "'"
   );
 }
 
@@ -119,7 +170,8 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
   const invalid = 'Unexpected package report. Check the package tools on this machine.';
   check(
     Array.isArray(data.packages) &&
-      validCount(data.packageCount, data.packages.length, 200) &&
+      (validCount(data.packageCount, data.packages.length, 2000) ||
+        validCount(data.packageCount, data.packages.length, 200)) &&
       Array.isArray(data.history) &&
       validCount(data.historyCount, data.history.length, 50) &&
       bool(data.partial) &&
@@ -134,6 +186,7 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
       : null;
   const metadataState = !metadata ? 'missing' : checked - metadata > 48 * 3600 ? 'stale' : 'fresh';
   const inventory = [];
+  const installedVersions = new Map();
   if (data.inventory !== undefined) {
     check(
       Array.isArray(data.inventory) &&
@@ -142,12 +195,21 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
       invalid,
     );
     for (const pair of data.inventory) {
-      if (Array.isArray(pair) && pkg(pair[0]) && pair[0].includes(':') && version(pair[1]))
+      if (
+        Array.isArray(pair) &&
+        pkg(pair[0]) &&
+        pair[0].includes(':') &&
+        version(pair[1]) &&
+        !installedVersions.has(pair[0])
+      ) {
         inventory.push([pair[0], pair[1]]);
+        installedVersions.set(pair[0], pair[1]);
+      }
     }
   }
   const packages = [];
   const seen = new Set();
+  const mismatches = [];
   let incomplete = data.partial || inventory.length !== (data.inventory?.length || 0);
   for (const row of data.packages) {
     if (
@@ -163,6 +225,10 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
       incomplete = true;
       continue;
     }
+    if (data.inventory && installedVersions.get(row.name) !== row.installed) {
+      mismatches.push(row.name + ' · The reported installed version does not match dpkg. Check again.');
+      continue;
+    }
     seen.add(row.name);
     const { name, installed, candidate, security, held } = row;
     packages.push({ name, installed, candidate, security, held });
@@ -171,7 +237,7 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
   for (const row of data.history) {
     if (
       !pkg(row?.name) ||
-      !version(row.from) ||
+      (row.from !== '<none>' && !version(row.from)) ||
       !version(row.to) ||
       typeof row.date !== 'string' ||
       !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(row.date)
@@ -181,6 +247,8 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
     history.push({ name, date, from, to });
   }
   const reasons = {
+    expired: 'A cached repository release has expired. Refresh the package lists and check for source errors.',
+    release: 'Could not check a repository release. Verify source availability and the machine clock.',
     bindings: 'python3-apt is missing. Installed versions come from dpkg only.',
     cache: 'APT could not read its package cache.',
     version: 'The installed version or architecture differs between dpkg and APT.',
@@ -189,12 +257,40 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
     lookup: 'APT could not match this installed package.',
   };
   const issues = [];
+  const safeLabel = (s) => (typeof s === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_+. -]{0,62}$/.test(s) ? s : '');
+  const sources = Array.isArray(data.sources)
+    ? data.sources
+        .slice(0, 128)
+        .map((s) =>
+          Array.isArray(s) && bool(s[2])
+            ? { origin: safeLabel(s[0]), archive: safeLabel(s[1]), trusted: s[2] }
+            : null,
+        )
+    : [];
+  const provenance = new Map();
+  if (Array.isArray(data.sourceRows))
+    for (const pair of data.sourceRows) {
+      if (!Array.isArray(pair) || !seen.has(pair[0]) || !Array.isArray(pair[1])) continue;
+      const ids = pair[1].slice(0, 8).filter((n) => Number.isSafeInteger(n) && sources[n]);
+      provenance.set(pair[0], ids);
+    }
+  const holds = new Set(Array.isArray(data.holds) ? data.holds.filter((n) => installedVersions.has(n)) : []);
+  for (const p of packages) if (p.held) holds.add(p.name);
   for (const item of Array.isArray(data.issues) ? data.issues.slice(0, 100) : []) {
     if (Array.isArray(item) && (!item[0] || pkg(item[0])) && Object.hasOwn(reasons, item[1]))
       issues.push((item[0] ? item[0] + ' · ' : '') + reasons[item[1]]);
   }
   if (Number.isSafeInteger(data.issueCount) && data.issueCount > issues.length)
     issues.push(data.issueCount - issues.length + ' more packages could not be verified.');
+  issues.push(...mismatches.slice(0, 100));
+  if (data.metadataBasis === 'index')
+    for (const p of packages) {
+      if (!provenance.get(p.name)?.some((id) => sources[id].trusted)) {
+        incomplete = true;
+        if (issues.length < 100 && !issues.some((issue) => issue.startsWith(p.name + ' · ')))
+          issues.push(p.name + ' · No trusted update source was reported.');
+      }
+    }
   if (data.installedCount === 0) issues.push('dpkg did not return any installed packages.');
   if (inventory.length < data.installedCount)
     issues.push('Some installed package names or versions were unreadable.');
@@ -205,6 +301,10 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
   return {
     checked,
     inventory,
+    holds: [...holds],
+    sources,
+    provenance: Object.fromEntries(provenance),
+    metadataBasis: data.metadataBasis === 'index' ? 'index' : 'legacy',
     installedCount: data.installedCount ?? 0,
     metadata,
     metadataState,
@@ -212,7 +312,7 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
     issues,
     partial: !verified || data.packageCount > packages.length,
     packages,
-    packageCount: data.packageCount,
+    packageCount: data.packageCount - (data.packages.length - packages.length),
     history,
     historyCount: data.historyCount,
     historyAvailable: data.historyAvailable,

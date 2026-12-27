@@ -39,7 +39,7 @@ def low(seconds):
 
 op = args[0]
 if op == "check":
-    print(json.dumps(dict(ok=True,owner=owner,write=policy["write"],readOnly=policy["readOnly"],pythonReadOnly=policy["pythonReadOnly"])))
+    print(json.dumps(dict(ok=True,owner=owner,shells=owner,write=policy["write"],readOnly=policy["readOnly"],pythonReadOnly=policy["pythonReadOnly"])))
     sys.exit(0)
 if op == "lvs":
     run(limited(5)+["/usr/sbin/lvs","--reportformat","json","--units","b","--nosuffix","-o",
@@ -61,6 +61,9 @@ if op == "volume":
     run(["/usr/bin/python3","-I","-B","-c",${JSON.stringify(volumeProgram)},payload])
 
 cid = args[1] if len(args)==2 else None
+if op == "shell" and owner and cid in [str(v) for v in policy["write"]]:
+    environment["TERM"]="xterm-256color"
+    run(["/usr/sbin/pct","enter",cid])
 pct = ["/usr/sbin/pct","exec",cid,"--"]
 attach = ["/usr/bin/lxc-attach","-n",cid,"--clear-env","--"]
 if op in ("files","files-ro"):
@@ -124,6 +127,7 @@ def render(opts,local):
         if cid in write: ops.append("files")
         commands.extend([op,str(cid)] for op in ops)
     admin = [["host-files"],["host-scan"],["host-scan-watch"],["volume"]]
+    admin.extend(["shell",str(cid)] for cid in write)
     data = dict(users=uids,owners=owners,write=write,readOnly=ro,pythonReadOnly=reader,
                 commands=commands,adminCommands=admin)
     code = source.replace("__HOST_POLICY__",json.dumps(data))
@@ -220,7 +224,7 @@ def main():
         for key in ["users","owners","write","readOnly","pythonReadOnly"]:
             print(key,json.dumps(data[key]))
         print("These Unix accounts can use the listed commands directly outside Atlas. Writable access grants container root.")
-        if data["owners"]: print("WARNING: Owners receive full host root access via SFTP.")
+        if data["owners"]: print("WARNING: Owners receive full host root access via SFTP and root shells for writable containers.")
     if opts.apply: install(opts,code,policy)
     else: print("Preview only. Add --apply to replace this node's Atlas rules.")
 

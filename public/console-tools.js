@@ -80,7 +80,6 @@ function focusConsole(t) {
     return;
   if (t.client) t.client.focus({ preventScroll: true });
   else if (t.term) t.term.focus();
-  else t.output.querySelector('.ac-sample')?.focus({ preventScroll: true });
 }
 function modal(t, title, body) {
   const dialog = t.dialog;
@@ -182,7 +181,10 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   box.className = 'ac-tty';
   t.output.replaceChildren(box);
   term.open(box);
-  term.textarea?.setAttribute('aria-label', 'Terminal for ' + (t.g.name || vmid));
+  term.textarea?.setAttribute(
+    'aria-label',
+    'Terminal for ' + (t.g.name || vmid) + (t.shell ? ' #' + t.shell : ''),
+  );
   const fitNow = () => {
     if (valid() && box.clientWidth >= 60 && box.clientHeight >= 48) fit.fit();
   };
@@ -196,7 +198,10 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   };
   t.observer = new ResizeObserver(t.resize);
   t.observer.observe(box);
-  const ticket = await request('/api/terminal', type === 'node' ? { type, node } : { type, node, vmid });
+  const ticket = await request(
+    '/api/terminal',
+    type === 'node' ? { type, node } : { type, node, vmid, ...(t.shell ? { independent: true } : {}) },
+  );
   if (!valid()) return;
   const url = new URL('/api/terminal/ws', location.origin);
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -283,8 +288,12 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
       if (active()) ws.send(JSON.stringify({ ack }));
     });
   };
-  ws.onerror = () => fail('Terminal unavailable. Reconnect or switch to the graphical console.');
-  ws.onclose = () => fail('Terminal disconnected. Reconnect or switch to the graphical console.');
+  const retryHint =
+    type === 'lxc' && !t.shell
+      ? 'Reconnect or switch to the graphical console.'
+      : 'Reconnect to open a new shell.';
+  ws.onerror = () => fail('Terminal unavailable. ' + retryHint);
+  ws.onclose = () => fail('Terminal disconnected. ' + retryHint);
 }
 function releaseTerminal(t) {
   t.releaseDisplay?.();
@@ -313,7 +322,7 @@ function getPrefs() {
     video: Object.hasOwn(profiles, p?.video) ? p.video : 'auto',
   };
 }
-function configure({ prefs, toast, esc, demo, tiles, reconnect }) {
+function configure({ prefs, toast, esc, tiles, reconnect }) {
   let clipboardRequest = 0;
   function apply() {
     try {
@@ -343,7 +352,8 @@ function configure({ prefs, toast, esc, demo, tiles, reconnect }) {
       <p>Adaptive uses your connection speed when available. Original size lets you scroll a larger desktop.</p>
       <p>Ctrl+C copies inside the remote desktop. Use Ctrl+V to paste from this device, or Shift+Insert to paste the remote clipboard where supported. If sharing fails, choose Paste and type a short line directly.</p>`
       }
-      <div class="ac-commands">${t.g.type === 'lxc' ? `<button class="thin" data-switch>Use ${native ? 'graphical console' : 'text terminal'}</button>` : ''}
+      ${t.shell && t.g.type === 'lxc' ? '<p>Independent root shell via the host. Reconnecting opens a new session.</p>' : ''}
+      <div class="ac-commands">${t.g.type === 'lxc' && !t.shell ? `<button class="thin" data-switch>Use ${native ? 'graphical console' : 'text terminal'}</button>` : ''}
         <button class="thin" data-reconnect>Reconnect</button>${native ? '' : '<button class="thin" data-cad>Ctrl+Alt+Del</button>'}</div>`,
     );
     const el = (s) => dialog.querySelector(s);
@@ -376,8 +386,7 @@ function configure({ prefs, toast, esc, demo, tiles, reconnect }) {
         );
         el('[data-go]').onclick = () => {
           dialog.close();
-          if (demo) toast('Simulated key sequence.');
-          else t.client?.sendCtrlAltDel();
+          t.client?.sendCtrlAltDel();
           focusConsole(t);
         };
       };
@@ -638,7 +647,7 @@ function configure({ prefs, toast, esc, demo, tiles, reconnect }) {
         return;
       }
       d.close();
-      if (demo) return toast('Simulated paste. No text sent.');
+
       focusConsole(t);
       if (t.term) t.term.paste(text);
       else if (!client || !displayFocused(t, client)) return toast('Return to the console and try again.');
@@ -677,7 +686,7 @@ function configure({ prefs, toast, esc, demo, tiles, reconnect }) {
   async function readClipboard(t) {
     const id = ++clipboardRequest;
     if (editingField() || document.querySelector('dialog[open]')) return;
-    if (!t.term || demo) return pasteDialog(t);
+    if (!t.term) return pasteDialog(t);
     const { version, term, output } = t;
     focusConsole(t);
     if (!output.contains(document.activeElement)) return;

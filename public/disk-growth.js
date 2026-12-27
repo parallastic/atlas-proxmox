@@ -1,14 +1,16 @@
 import { isOwner } from './access.js';
 const G = 2 ** 30;
 export async function showDiskGrowth(g, h) {
-  const { overlay, modal, bytes, esc, demo, facts } = h;
+  const { overlay, modal, bytes, esc, facts } = h;
   const cfg = h.config(),
     account = h.user(),
     target = h.target(g);
   if (
     g.template ||
     cfg.protectedIds?.includes(+g.vmid) ||
-    (!demo && (!isOwner(h) || !cfg.growEnabled || !cfg.machineSettingsEnabled))
+    !isOwner(h) ||
+    !cfg.growEnabled ||
+    !cfg.machineSettingsEnabled
   )
     return;
   const vm = g.type === 'qemu';
@@ -21,19 +23,7 @@ export async function showDiskGrowth(g, h) {
   const el = overlay.querySelector('.op-volume');
   const valid = () => overlay.open && overlay.contains(el) && h.user() === account;
   try {
-    const { disks, token } = demo
-      ? {
-          disks: [
-            {
-              disk: vm ? 'scsi0' : 'rootfs',
-              storage: 'lab-pool',
-              size: g.maxdisk || 24 * G,
-              free: 40 * G,
-              limit: 32,
-            },
-          ],
-        }
-      : await send({ action: 'review' });
+    const { disks, token } = await send({ action: 'review' });
     if (!valid()) return;
     if (!disks.length) {
       el.textContent =
@@ -60,7 +50,7 @@ export async function showDiskGrowth(g, h) {
       <div class="op-danger"><strong>Permanent increase to ${esc(d.disk)} on ${esc(d.storage)}</strong><p>Check your backup first. Atlas cannot shrink this disk. This changes the machine’s allocation and leaves at least 8 GiB of reported storage free at review time.</p>
       <p>${vm ? 'After resizing, expand the partition and filesystem inside the VM to use the extra space.' : 'After resizing, check available space inside the container. Some filesystems need a separate expansion.'}</p>
       <p class="op-plan"></p><label>Type <code></code> to confirm<input autocomplete="off" spellcheck="false" name="phrase" required></label></div>
-      <button class="primary" disabled type="submit">${demo ? 'Simulate growth' : 'Increase disk size'}</button></form>`,
+      <button class="primary" disabled type="submit">${'Increase disk size'}</button></form>`,
       );
       const form = panel.querySelector('form'),
         { amount, phrase } = form.elements,
@@ -90,10 +80,7 @@ export async function showDiskGrowth(g, h) {
             confirmation: phrase.value,
           };
           panel.textContent = 'Checking the disk and requesting growth…';
-          if (demo) {
-            panel.textContent = 'Simulation complete. No disk was modified.';
-            return;
-          }
+
           const job = await send(payload);
           if (!valid()) return;
           panel.textContent = 'Proxmox is resizing the disk. Closing this window leaves the task running.';

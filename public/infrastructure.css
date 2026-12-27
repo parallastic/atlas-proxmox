@@ -1,0 +1,479 @@
+/* Shared workspace rhythm and keyboard focus */
+:root {
+  --ix-accent: color-mix(in srgb, var(--orange) 36%, var(--line));
+  --ix-ring: color-mix(in srgb, var(--blue) 48%, transparent);
+}
+:root:not([data-theme='light']) {
+  --bg: #0c0e12;
+  --side: #111318;
+  --card: #16191f;
+  --rule: #262a32;
+  --line: #30343e;
+  --dim: #adb3bf;
+}
+body {
+  font-variant-numeric: tabular-nums;
+}
+aside nav {
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  padding: 10px 10px 20px 12px;
+}
+aside nav h3 {
+  font-size: 10.5px;
+  font-weight: 650;
+  margin: 18px 10px 7px;
+  letter-spacing: 0.11em;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+aside nav h3::after {
+  content: '';
+  height: 1px;
+  background: var(--rule);
+  flex: 1;
+}
+aside nav button[data-page],
+aside nav button[data-node],
+aside .pinlink {
+  min-height: 35px;
+  padding-block: 7px;
+  font-size: 0.865rem;
+}
+aside nav button.selected {
+  box-shadow:
+    inset 2px 0 0 var(--orange),
+    inset 0 0 0 1px color-mix(in srgb, var(--orange) 14%, transparent);
+}
+.sidehead {
+  background: linear-gradient(108deg, var(--tint), transparent 78%);
+}
+.sidehead .atlas-version {
+  font-variant-numeric: tabular-nums;
+}
+:where(.panelhead, .modalhead, .sidehead) h2 {
+  letter-spacing: -0.02em;
+}
+:where(.panelhead, .modalhead) {
+  background: linear-gradient(110deg, color-mix(in srgb, var(--fg) 1.5%, transparent), transparent 84%);
+}
+.card,
+dialog,
+button,
+input,
+select {
+  background-clip: padding-box;
+}
+:where(button, a, input, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+:where(.filter, .select):focus-within {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--blue) 12%, transparent);
+}
+:where(.filter, .select) :where(input, select):focus-visible {
+  outline: none;
+}
+:is(.ix, .taskfilter, .op-links, .guesttools) button.thin:hover {
+  background: var(--hover);
+  border-color: color-mix(in srgb, var(--fg) 24%, transparent);
+}
+.taskfilter {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.taskfilter h2 {
+  margin-right: auto;
+}
+#taskCount,
+.ix-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 21px;
+  border-radius: 5px;
+  font-size: 0.76rem;
+  padding: 3px 6px;
+  font-weight: 550;
+  color: var(--dim);
+  background: var(--soft);
+}
+:where(.op-cards, .storage) .card {
+  background-image: linear-gradient(123deg, color-mix(in srgb, var(--blue) 3%, transparent), transparent 65%);
+}
+:where(.guesttools, .op-links) {
+  flex-wrap: wrap;
+}
+.ix {
+  --ix-pad: clamp(12px, 1.45vw, 21px);
+  display: grid;
+  gap: 14px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ix-nav,
+.ix-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ix-nav .select,
+.ix-nav .filter {
+  max-width: 100%;
+  min-width: 0;
+}
+.ix-nav .select:first-child select {
+  min-width: min(255px, 60vw);
+  max-width: min(440px, 65vw);
+  text-overflow: ellipsis;
+}
+.ix-nav small,
+.ix-dialog small,
+.ix small,
+.ix-count {
+  color: var(--dim);
+  font-size: 0.79rem;
+  font-weight: 450;
+  line-height: 1.42;
+}
+.ix-nav [data-time] {
+  margin-right: 6px;
+}
+.ix-nav .filter input {
+  min-width: 0;
+}
+.ix-tools {
+  gap: 6px;
+  justify-content: flex-end;
+}
+.ix-spacer {
+  flex: 1;
+}
+.ix-nav button,
+.ix-tools button {
+  min-height: 31px;
+}
+.ix-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--card);
+}
+.ix-stat {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: var(--ix-pad);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ix-stat:first-child {
+  background: linear-gradient(125deg, var(--tint), transparent);
+}
+.ix-stat:first-child::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 18%;
+  height: 64%;
+  width: 2px;
+  background: var(--orange);
+}
+.ix-stat + .ix-stat {
+  border-inline-start: 1px solid var(--rule);
+}
+.ix-stat strong {
+  font-size: clamp(1.02rem, 1.35vw, 1.38rem);
+  letter-spacing: -0.035em;
+  font-weight: 610;
+}
+.ix-stat small:first-child {
+  font-weight: 540;
+  color: var(--fg);
+}
+.ix-info {
+  justify-content: space-between;
+  margin: 12px 0 0;
+  gap: 10px;
+}
+.ix-info > small {
+  flex: 1 1 230px;
+}
+.ix-main {
+  overflow: hidden;
+}
+.ix-main > .ix-nav {
+  padding: 14px var(--ix-pad);
+  border-bottom: 1px solid var(--rule);
+}
+.ix-main h2 {
+  font-size: 1rem;
+  letter-spacing: -0.02em;
+}
+.ix-table {
+  overflow: auto;
+  max-height: clamp(330px, 64vh, 1100px);
+  scrollbar-color: var(--muted) var(--soft);
+  scrollbar-width: auto;
+  scrollbar-gutter: stable;
+}
+.ix-table table {
+  width: 100%;
+  border-spacing: 0;
+  min-width: 660px;
+  table-layout: auto;
+  border-collapse: separate;
+}
+.ix-table tr {
+  cursor: default;
+}
+.ix-table th,
+.ix-table td {
+  padding: 12px 10px;
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 75px;
+  height: auto;
+  font-size: 0.83rem;
+}
+.ix-table th {
+  position: sticky;
+  top: 0;
+  background: var(--soft);
+  z-index: 1;
+  color: var(--dim);
+  font-size: 0.76rem;
+  font-weight: 510;
+}
+.ix-table :is(td, th):last-child {
+  text-align: right;
+  padding-right: var(--ix-pad);
+  min-width: 135px;
+}
+.ix-table :is(td, th):first-child {
+  padding-left: var(--ix-pad);
+  min-width: 50px;
+}
+.ix-table td b {
+  font-weight: 550;
+}
+.ix-table td small {
+  display: block;
+  margin-top: 3px;
+  max-width: 48ch;
+}
+.ix-table .ix-tools {
+  flex-wrap: nowrap;
+}
+.ix-table .ix-tools button {
+  font-size: 0.76rem;
+  padding: 5px 9px;
+  min-height: 28px;
+  white-space: nowrap;
+}
+.ix-table tbody tr:hover {
+  background: var(--hover);
+}
+.ix-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+}
+.ix-state:before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ix .good {
+  color: var(--green);
+}
+.ix .bad,
+.ix-dialog [role='alert'] {
+  color: var(--red);
+}
+.ix-diff {
+  margin-top: 10px;
+  padding: var(--ix-pad);
+  overflow: hidden;
+}
+.ix-diff summary {
+  cursor: pointer;
+  font-size: 0.87rem;
+  font-weight: 550;
+}
+.ix-diff[open] summary {
+  margin-bottom: 14px;
+}
+.ix-note {
+  color: var(--dim);
+  padding: 30px;
+  text-align: center;
+  font-size: 0.9rem;
+}
+.ix-skeleton {
+  height: 220px;
+  background: repeating-linear-gradient(180deg, var(--soft) 0 1px, transparent 1px 55px);
+}
+.ix-modal {
+  width: min(640px, 94vw);
+  max-width: 94vw;
+}
+.ix-dialog {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 0.9rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ix-dialog form {
+  display: grid;
+  gap: 13px;
+}
+.ix-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.ix-fields label:last-child:nth-child(odd),
+.ix-check {
+  grid-column: 1/-1;
+}
+.ix-dialog label {
+  display: grid;
+  gap: 6px;
+  color: var(--dim);
+  font-size: 0.84rem;
+}
+.ix-dialog label.ix-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.ix-dialog :is(input:not([type='checkbox']), select, .select) {
+  max-width: 100%;
+  width: 100%;
+  min-width: 0;
+}
+.ix-dialog input:not([type='checkbox']) {
+  height: 38px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 8px 10px;
+}
+.ix-dialog button {
+  justify-self: end;
+}
+.ix-dialog p {
+  margin: 0;
+}
+.ix-dialog [role='alert']:empty {
+  display: none;
+}
+.ix-dialog .ix-target {
+  font-size: 0.9rem;
+  color: var(--orange);
+  font-weight: 600;
+}
+.ix-dialog .ix-warning {
+  padding: 12px 14px;
+  background: var(--tint);
+  border-radius: 9px;
+  border: 1px solid var(--ix-accent);
+  color: var(--fg);
+}
+.ix-dialog ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.ix-dialog pre,
+.ix-diff pre {
+  overflow: auto;
+  background: var(--bg);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  font:
+    12.5px/1.6 ui-monospace,
+    monospace;
+  max-height: 50vh;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  margin: 0;
+}
+@media (max-width: 1050px) {
+  .ix-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ix-stat:nth-child(3) {
+    border-left: 0;
+  }
+  .ix-stat:nth-child(n + 3) {
+    border-top: 1px solid var(--rule);
+  }
+}
+@media (max-width: 640px) {
+  .ix-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ix-nav .filter,
+  .taskfilter .filter {
+    flex: 1 1 100%;
+    order: 5;
+  }
+  .ix-nav .filter input {
+    width: 100%;
+  }
+  .ix-nav .select:first-child,
+  .ix-nav .select:first-child select {
+    flex: 1 1 100%;
+    max-width: 100%;
+    width: 100%;
+  }
+  .ix-spacer {
+    display: none;
+  }
+  .ix-info > .ix-tools {
+    justify-content: flex-start;
+  }
+  .ix-table {
+    max-height: 64vh;
+  }
+  .ix-stat small {
+    font-size: 0.73rem;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :where(.ix, .ix-dialog, .op-cards, .taskfilter) {
+    animation: ix-enter 0.16s ease-out;
+  }
+  :where(.ix-table tr, .ix-tools button, aside nav button, .taskrow) {
+    transition:
+      background-color 0.13s,
+      color 0.13s,
+      border-color 0.13s;
+  }
+  @keyframes ix-enter {
+    from {
+      opacity: 0.45;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+}

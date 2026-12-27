@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { packageProbe, updateCommand, updateReport } from '../updates.mjs';
@@ -99,7 +99,9 @@ test('APT candidates, exact architectures, trusted origins, held state and recen
     history = join(tmp, 'dpkg.log');
   mkdirSync(lists);
   const invoke = (rows) => {
-    const program = packageProbe.replaceAll('/var/lib/apt/lists', lists).replaceAll('/var/log/dpkg.log', history);
+    const program = packageProbe
+      .replaceAll('/var/lib/apt/lists', lists)
+      .replaceAll('/var/log/dpkg.log', history);
     const child = spawnSync('python3', ['-I', '-B', '-c', fixture + program], {
       input: JSON.stringify(rows),
       encoding: 'utf8',
@@ -115,9 +117,10 @@ test('APT candidates, exact architectures, trusted origins, held state and recen
   writeFileSync(join(lists, 'repo_Packages.xz'), 'fixture');
   writeFileSync(
     history,
-    Array.from({ length: 55 }, (_, i) => '2026-01-01 12:03:04 upgrade demo:amd64 1.' + i + ' 1.' + (i + 1)).join(
-      '\n',
-    ) + '\n2026-01-01 12:03:04 install private arg secret\n',
+    Array.from(
+      { length: 55 },
+      (_, i) => '2026-01-01 12:03:04 upgrade demo:amd64 1.' + i + ' 1.' + (i + 1),
+    ).join('\n') + '\n2026-01-01 12:03:04 install private arg secret\n',
   );
   const output = invoke([
     ['demo', 'amd64', pkg.installed, pkg.candidate, 'held', 'security'],
@@ -139,9 +142,53 @@ test('APT candidates, exact architectures, trusted origins, held state and recen
   assert.equal(output.historyCount, 55);
   assert.equal(output.historyTruncated, true);
   assert.doesNotMatch(JSON.stringify(output), /private|secret/);
+  assert.deepEqual(output.holds, ['demo:amd64']);
+  assert.equal(output.sources[output.provenance['demo:amd64'][0]].trusted, true);
+  assert.equal(output.sources[output.provenance['docs:all'][0]].trusted, false);
   const current = invoke([['same', 'amd64', '1.0', '1.0']]);
   assert.equal(current.verified, true);
   assert.equal(current.packageCount, 0);
+  writeFileSync(history, '2026-02-01 10:20:35 install x:amd64 <none> 4.5\n');
+  writeFileSync(join(lists, 'secret_InRelease'), 'Valid-Until: Sun, 01 Jan 2023 00:00:00 UTC\n');
+  const expired = invoke([['same', 'amd64', '1.0', '1.0', 'held']]);
+  assert.equal(expired.verified, false);
+  assert.match(expired.issues[0], /expired/);
+  assert.deepEqual(expired.holds, ['same:amd64']);
+  assert.equal(expired.history[0].from, '<none>');
+  assert.doesNotMatch(JSON.stringify(expired), /secret/);
+  utimesSync(join(lists, 'repo_Packages.xz'), 1, 1);
+  writeFileSync(join(lists, 'new-unrelated-file'), '');
+  assert.equal(invoke([['same', 'amd64', '1.0', '1.0']]).metadataState, 'stale');
+});
+
+test('candidate versions must agree with the dpkg inventory and source labels exclude URLs', () => {
+  const input = {
+    packages: [pkg],
+    packageCount: 1,
+    installedCount: 1,
+    inventory: [[pkg.name, pkg.installed]],
+    metadataBasis: 'index',
+    sources: [['https://private.example/x', 'stable', true]],
+    sourceRows: [[pkg.name, [0]]],
+  };
+  const clean = report(input);
+  assert.equal(clean.sources[0].archive, 'stable');
+  assert.doesNotMatch(JSON.stringify(clean), /private/);
+  const mismatch = report({ ...input, inventory: [[pkg.name, '8.0']] });
+  assert.equal(mismatch.verified, false);
+  assert.equal(mismatch.packageCount, 0);
+  assert.deepEqual(mismatch.packages, []);
+  assert.match(mismatch.issues[0], /demo:amd64.*dpkg/);
+  assert.equal(report({ ...input, sourceRows: [] }).verified, false);
+});
+test('old host helpers and expanded candidate reports have explicit completeness flags', () => {
+  const packages = Array.from({ length: 350 }, (_, i) => ({ ...pkg, name: 'p' + i + ':amd64' }));
+  const old = report({ packages: packages.slice(0, 200), packageCount: 350 });
+  assert.equal(old.partial, true);
+  assert.equal(old.metadataBasis, 'legacy');
+  const full = report({ packages, packageCount: 350 });
+  assert.equal(full.packages.length, 350);
+  assert.equal(full.partial, false);
 });
 
 test('installed package lists retain entries past 3000 and show precise reasons for unverifiable checks', () => {

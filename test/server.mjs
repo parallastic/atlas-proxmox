@@ -317,7 +317,7 @@ test('constrained Proxmox gateway', async (t) => {
       async function endpoint(name) {
         const key = ssh2.utils.generateKeyPairSync('ed25519');
         const fingerprint = createHash('sha256')
-          .update(ssh2.utils.parseKey(key.public).getPublicSSH())
+          .update(Buffer.from(key.public.trim().split(/\s+/)[1], 'base64'))
           .digest('base64')
           .replace(/=+$/, '');
         const server = new ssh2.Server({ hostKeys: [key.private] }, (client) => {

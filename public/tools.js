@@ -6,7 +6,7 @@ import { createManagement } from './management.js';
 import { ask } from './dialogs.js';
 
 function createTools(helpers) {
-  const { i, esc, bytes, toast, request, config, demo, guests, target, empty } = helpers;
+  const { i, esc, bytes, toast, request, config, guests, target, empty } = helpers;
   const manage = createManagement(helpers);
   const clipboard = helpers.fileClipboard || {};
   clipboard.listeners ??= new Set();
@@ -30,41 +30,45 @@ function createTools(helpers) {
   const elevated = () => backend === 'elevated';
   const allowElevation = (g) =>
     g?.type === 'node' &&
-    !demo &&
     isOwner(helpers) &&
     canUseSudo(helpers) &&
     helpers.user?.() !== 'root@pam' &&
     hostSession(g) &&
     hosts.some((host) => host.node === g.node && host.elevatedAvailable === true);
   const usingSession = () => (viaHost() || current?.type === 'node') && hostSession(current);
-  const demoReadOnly = (g) =>
-    demo &&
-    g?.type === 'lxc' &&
-    clipboard.demoFilePermissions?.rows.find((r) => r.node === g.node && r.vmid === +g.vmid)?.writable === false;
+
   const bridgeLabel = (g) => {
     const host = bridge(g);
     if (host?.readOnly?.includes(+g.vmid)) return 'Via host · Read only';
     return host?.writableProtected?.includes(+g.vmid) ? 'Via host · Read/write' : 'Via host';
   };
   const loginLabel = (g) => {
-    if (demo) return demoReadOnly(g) ? 'Browse · Read only' : 'Browse';
     if (g.type === 'node') return hostSession(g) ? 'Host files' : 'Host SFTP';
     return g.type === 'lxc' ? 'Container login' : 'VM login';
   };
-  const readOnly = () =>
-    reopen ||
-    (viaHost() && !!bridge(current)?.readOnly?.includes(+current.vmid)) ||
-    (backend === 'sftp' && demoReadOnly(current));
+  const readOnly = () => reopen || (viaHost() && !!bridge(current)?.readOnly?.includes(+current.vmid));
   const ssh = () => backend === 'sftp' || viaHost() || elevated();
   const browsing = () => ssh() || backend === 'vm';
   const MiB = 1024 ** 2;
   const vmLimit = MiB;
   const pythonReader = () => viaHost() && bridge(current)?.pythonReadOnly?.includes(+current.vmid);
-  const maxFile = () => (pythonReader() ? 32768 : backend === 'vm' ? vmLimit : agent() ? 40960 : 8 * MiB);
-  const sizeLabel = () => (pythonReader() ? '32 KiB' : backend === 'vm' ? '1 MiB' : agent() ? '40 KiB' : '8 MiB');
+  const largeFiles = () => ssh() && !pythonReader();
+  const needsStream = (file) => largeFiles() && (file?.size == null || file.size > MiB);
+  const uploadLimit = () => config().uploadMaxBytes || 4 * 1024 ** 3;
+  const maxFile = () =>
+    largeFiles() ? uploadLimit() : pythonReader() ? 32768 : backend === 'vm' ? vmLimit : agent() ? 40960 : 8 * MiB;
+  const sizeLabel = () =>
+    largeFiles()
+      ? bytes(uploadLimit())
+      : pythonReader()
+        ? '32 KiB'
+        : backend === 'vm'
+          ? '1 MiB'
+          : agent()
+            ? '40 KiB'
+            : '8 MiB';
   const vmBrowser = (g) =>
     g.type === 'qemu' &&
-    !demo &&
     config().vmExplorerEnabled &&
     isOwner(helpers) &&
     !config().protectedIds?.includes(g.vmid);
@@ -83,14 +87,7 @@ function createTools(helpers) {
     if (ids && inventoryStamp === key) return;
     if (lastRequest?.key === key) return lastRequest.task;
     const task = (async () => {
-      const result = demo
-        ? {
-            ids: guests().map((g) => g.vmid),
-            hosts: [{ node: helpers.currentNode?.() || 'demo-host', containers: [], readOnly: [] }],
-          }
-        : config().sftpEnabled
-          ? await request('/api/sftp/targets', {})
-          : { ids: [] };
+      const result = config().sftpEnabled ? await request('/api/sftp/targets', {}) : { ids: [] };
       if (gen !== version || key !== stamp()) return;
       hosts = result.hosts || [];
       if (lastRequest?.snapshot) updateHosts(lastRequest.snapshot);
@@ -105,7 +102,7 @@ function createTools(helpers) {
       if (lastRequest?.task === task) lastRequest = null;
     }
   }
-  const samples = demo ? (clipboard.samples ??= new Map()) : new Map();
+
   const discCopies = new WeakSet();
   let root,
     ids,
@@ -148,7 +145,7 @@ function createTools(helpers) {
     for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
     return out;
   };
-  const encodeText = (s) => encode(new TextEncoder().encode(s));
+
   const decodeText = (b) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b);
 
   let view = directoryState(),
@@ -164,8 +161,7 @@ function createTools(helpers) {
     browsing() &&
     !windowsRoot() &&
     !readOnly() &&
-    (demo ||
-      !config().protectedIds?.includes(+current.vmid) ||
+    (!config().protectedIds?.includes(+current.vmid) ||
       (viaHost() && bridge(current)?.writableProtected?.includes(+current.vmid))) &&
     !/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\uFFFD]/.test(cwd + f.name);
   const explorer = makeExplorer({
@@ -177,7 +173,6 @@ function createTools(helpers) {
     empty,
     join,
     parent,
-    demo,
     readOnly,
     canDelete,
     machineRoot: () => (current.type === 'node' ? current.node : kind(current) + ' ' + current.vmid),
@@ -241,8 +236,8 @@ function createTools(helpers) {
       .map((g) => {
         if (g.type === 'node') return { g, score: -1, label: loginLabel(g) };
         if (g.status !== 'running') return { g, score: 4, label: 'Stopped' };
-        if (demoReadOnly(g) || bridge(g)?.readOnly?.includes(+g.vmid)) return { g, score: 1, label: 'Read only' };
-        const locked = !demo && config().protectedIds?.includes(g.vmid);
+        if (bridge(g)?.readOnly?.includes(+g.vmid)) return { g, score: 1, label: 'Read only' };
+        const locked = config().protectedIds?.includes(g.vmid);
         const direct = !locked && ids.includes(g.vmid);
         if (hostSession(g) || (!direct && bridge(g))) return { g, score: 0, label: 'Via host' };
         const vm =
@@ -267,87 +262,17 @@ function createTools(helpers) {
       <div class="ex-machines">${options.map(({ g, score, label }) => button('machine', i(g.type === 'node' ? 'Server' : g.type === 'qemu' ? 'Monitor' : 'Box', 19) + '<span>' + esc(g.name || kind(g)) + '<small>' + (g.type === 'node' ? 'Proxmox VE' : kind(g) + ' ' + esc(g.vmid) + ' · ' + esc(g.node)) + '</small></span><small>' + label + '</small>', 'ex-machine', `data-id="${esc(g.vmid)}" ${score === 2 ? 'disabled' : ''}`)).join('')}</div></section>`
       : empty('No running machines are visible.');
     if (body._landing !== markup) {
-      const missing = !demo && (!hosts.length || options.some(({ score }) => score === 2));
+      const missing = !hosts.length || options.some(({ score }) => score === 2);
       body.innerHTML = markup + (missing ? connectionHelp() : '');
       body._landing = markup;
     }
   }
 
-  function simulated(action, params) {
-    const id = current.vmid;
-    if (!samples.has(id))
-      samples.set(
-        id,
-        new Map([
-          ['/', null],
-          ['/home', null],
-          ['/home/demo', null],
-          ['/home/demo/config', null],
-          [
-            '/home/demo/README.txt',
-            encodeText(
-              'Atlas file preview\n\nTry editing this note and saving it. Changes last until you reload this page.\n',
-            ),
-          ],
-          ['/home/demo/config/app.json', encodeText('{\n  "theme": "dark",\n  "port": 8080\n}\n')],
-        ]),
-      );
-    const map = samples.get(id),
-      { path, destination } = params;
-    if (action === 'list') {
-      if (map.get(path) !== null) throw Error('Directory not found in the demo.');
-      const entries = [];
-      for (const [key, data] of map)
-        if (key !== '/' && parent(key) === path) {
-          entries.push({
-            name: base(key),
-            type: data === null ? 'dir' : 'file',
-            size: data === null ? 0 : decode(data).length,
-            mtime: Date.now() / 1000,
-          });
-        }
-      return { cwd: path, entries };
-    }
-    if (action === 'read') {
-      if (map.get(path) == null) throw Error('File not found.');
-      return { data: map.get(path), revision: map.get(path) };
-    }
-    if (action === 'write') {
-      if (map.get(path) === null || (map.get(path) ?? null) !== params.revision)
-        throw Error('Choose an unused name or reload the file.');
-      map.set(path, params.data);
-      return { revision: params.data };
-    }
-    if (action === 'delete') {
-      if (params.confirm !== true || map.get(path) == null) throw Error('Select a regular file.');
-      map.delete(path);
-      return { ok: true };
-    }
-    if (action === 'mkdir') {
-      if (map.has(path)) throw Error('Choose an unused name.');
-      map.set(path, null);
-    }
-    if (action === 'move' || action === 'copy') {
-      if (
-        !map.has(path) ||
-        map.has(destination) ||
-        destination.startsWith(path + '/') ||
-        map.get(parent(destination)) !== null
-      )
-        throw Error('Choose an unused name in an existing folder.');
-      for (const [key, data] of [...map])
-        if (key === path || key.startsWith(path + '/')) {
-          map.set(destination + key.slice(path.length), data);
-          if (action === 'move') map.delete(key);
-        }
-    }
-    return {};
-  }
-
   async function remote(a, extra = {}) {
     if (reopen && a !== 'connect') throw Error('Reconnect to the host to continue.');
-    if (readOnly() && !['connect', 'list', 'read'].includes(a)) throw Error('This container is read only.');
-    if (demo) return simulated(a, extra);
+    if (readOnly() && !['connect', 'list', 'read', 'preview', 'download'].includes(a))
+      throw Error('This container is read only.');
+
     if (backend === 'vm') return request('/api/vmfiles/' + a, { ...target(current), ...extra });
     if (agent()) return request('/api/manage/' + a, { ...target(current), ...extra });
     const vmid = viaHost() ? 'lxc:' + current.vmid : current.vmid;
@@ -357,7 +282,7 @@ function createTools(helpers) {
     if (elevated() && !allowElevation(current))
       throw Error('Use an approved owner account and connect to this host first.');
     const send = () => request('/api/sftp/' + a, { vmid, ...extra, ...(elevated() ? { elevated: true } : {}) });
-    if (!usingSession() || (a !== 'list' && a !== 'read')) return send();
+    if (!usingSession() || !['list', 'read', 'preview', 'download'].includes(a)) return send();
     try {
       return await send();
     } catch (err) {
@@ -429,7 +354,7 @@ function createTools(helpers) {
     window.addEventListener('drop', dragFile);
     clipboard.listeners.add(transferChanged);
     version++;
-    root.innerHTML = `<div class="title ex-title"><div><h1>File explorer</h1><div class="sub">${demo ? 'Sample files · Changes stay in this tab' : 'Browse and transfer files on your host, containers and VMs.'}</div></div>
+    root.innerHTML = `<div class="title ex-title"><div><h1>File explorer</h1><div class="sub">${'Browse and transfer files on your host, containers and VMs.'}</div></div>
     <div class="ex-connection"><div class="select"><select ${part('fileGuest')} aria-label="Select a host, container or VM"></select>${i('ChevronDown', 16)}</div><div ${part('methods')}></div></div></div>
     <div ${part('fileError')} role="alert"></div><div ${part('fileReopen')} hidden></div><div ${part('fileTransfer')}></div><div ${part('fileQueue')}></div><div ${part('fileBody')}></div>`;
     root.onpaste = (e) => {
@@ -667,7 +592,7 @@ function createTools(helpers) {
     if (gen !== version) return;
     if (!disconnect && !(await prepareSwitch())) return;
     if (gen !== version) return;
-    if (ssh() && (cwd || elevated()) && !demo) await request('/api/sftp/close', {});
+    if (ssh() && (cwd || elevated())) await request('/api/sftp/close', {});
     if (gen !== version) return;
     if (disconnect) clearTransfer();
     resetReopen();
@@ -712,7 +637,6 @@ function createTools(helpers) {
     queue = [];
     pendingISO = lastISO = media = null;
     lock = false;
-    if (!suffix) samples.clear();
   }
   async function approved(message) {
     const gen = version;
@@ -770,7 +694,7 @@ function createTools(helpers) {
       if (!same || !backend) {
         if (!same && !(await prepareSwitch())) return;
         if (gen !== version) return;
-        if (!demo && ssh() && (cwd || elevated())) await request('/api/sftp/close', {});
+        if (ssh() && (cwd || elevated())) await request('/api/sftp/close', {});
         if (gen !== version) return;
         resetReopen();
         queue = [];
@@ -801,8 +725,7 @@ function createTools(helpers) {
         const vmBrowse = vmBrowser(g);
         const sftp = host || ids.includes(g.vmid),
           canDisc = filesForDisc();
-        const qga =
-          g.type === 'qemu' && (demo || (config().agentFilesEnabled && !config().protectedIds?.includes(g.vmid)));
+        const qga = g.type === 'qemu' && config().agentFilesEnabled && !config().protectedIds?.includes(g.vmid);
         const directButton = sftp ? button('sftp', loginLabel(g)) : '';
         const viaButton = via ? button('bridge', bridgeLabel(g)) : '';
         const preferBridge = via && (!sftp || hostSession(g));
@@ -827,7 +750,7 @@ function createTools(helpers) {
         }
         const preferVm = vmBrowse && (!sftp || selected.every((f) => f.size <= vmLimit));
         const preferDisc =
-          canDisc && ((!sftp && !vmBrowse) || selected.some((f) => f.size > (sftp ? 8 * MiB : vmLimit)));
+          canDisc && ((!sftp && !vmBrowse) || selected.some((f) => f.size > (sftp ? uploadLimit() : vmLimit)));
         try {
           await choose(preferDisc ? 'disc' : preferBridge ? 'bridge' : preferVm ? 'vm' : sftp ? 'sftp' : 'agent');
         } catch (error) {
@@ -873,7 +796,7 @@ function createTools(helpers) {
     if (changeScope && queue.length && !(await approved('Clear the upload queue before switching host access?')))
       return;
     if (gen !== version || (await dirty()) || gen !== version) return;
-    if (ssh() && (cwd || elevated()) && !demo) await request('/api/sftp/close', {});
+    if (ssh() && (cwd || elevated())) await request('/api/sftp/close', {});
     if (gen !== version) return;
     resetReopen();
     if (changeScope) {
@@ -904,7 +827,7 @@ function createTools(helpers) {
       }
       return;
     }
-    if (demo && !agent()) return list('/home/demo');
+
     if (usingSession()) {
       $('[data-part=fileBody]').innerHTML = empty('Opening files on ' + esc(guestName()) + '…');
       showQueue();
@@ -924,7 +847,7 @@ function createTools(helpers) {
     }
     if (agent()) {
       $('[data-part=fileBody]').innerHTML =
-        `<section class="card filelogin fileagent"><h2>VM file by path</h2><p>Open an existing file with the running QEMU agent, up to 40 KiB. ${demo ? 'Try /home/demo/README.txt.' : 'To add files, use a connected file browser or Data disc.'}</p>
+        `<section class="card filelogin fileagent"><h2>VM file by path</h2><p>Open an existing file with the running QEMU agent, up to 40 KiB. ${'To add files, use a connected file browser or Data disc.'}</p>
         <form ${part('browse')}><input name="path" aria-label="Full path inside the VM" placeholder="Full path inside the VM" required><button class="primary">Open file</button></form>
         <div class="fileagent-upload">${button('upload', i('ArrowUpFromLine', 16) + 'Choose file')}<input type="file" hidden ${part('fileIn')} aria-label="Choose a replacement file"><small>Or drop a file to replace an existing VM file</small></div></section>`;
     } else {
@@ -976,8 +899,7 @@ function createTools(helpers) {
   }
   function applyFileAccess(snapshot, vmid) {
     if (!root || !Array.isArray(snapshot?.rows) || !isOwner(helpers)) return;
-    if (demo) clipboard.demoFilePermissions = snapshot;
-    else {
+    {
       if (lastRequest) lastRequest.snapshot = snapshot;
       updateHosts(snapshot);
     }
@@ -988,9 +910,9 @@ function createTools(helpers) {
       !snapshot.rows.some((r) => r.node === current.node && r.vmid === +vmid)
     )
       return;
-    const badge = $(demo ? '[data-part=methods] [data-f=sftp]' : '[data-part=methods] [data-f=bridge]');
-    if (badge) badge.textContent = demo ? loginLabel(current) : bridgeLabel(current);
-    if (!viaHost() && !(demo && backend === 'sftp')) return;
+    const badge = $('[data-part=methods] [data-f=bridge]');
+    if (badge) badge.textContent = bridgeLabel(current);
+    if (!viaHost()) return;
     if (lock) {
       pendingAccess = current;
       if (sending && readOnly()) sending.stopped = true;
@@ -1032,8 +954,8 @@ function createTools(helpers) {
     showTransfer();
   }
   function updateAccess(preserveError = false) {
-    if (!cwd || (!viaHost() && !(demo && backend === 'sftp'))) return;
-    if (demo) return renderAccess();
+    if (!cwd || !viaHost()) return;
+
     if (!usingSession()) return promptReconnect();
     renderAccess();
     return run(() => reopenHost(), preserveError);
@@ -1067,7 +989,7 @@ function createTools(helpers) {
     return media?.empty.length && media.stores.length;
   }
   const filesForDisc = () =>
-    !demo && current?.type === 'qemu' && config().discsEnabled && !config().protectedIds?.includes(current.vmid);
+    current?.type === 'qemu' && config().discsEnabled && !config().protectedIds?.includes(current.vmid);
   const mediaCall = (action, fields = {}) => request('/api/manage/' + action, { ...target(current), ...fields });
   const keepNotice =
     'The ISO stays on Proxmox storage after ejection. Anyone with access to the ISO can read it. Delete it manually in Proxmox when finished.';
@@ -1206,7 +1128,6 @@ function createTools(helpers) {
     listing = info.entries;
     await view.visit(cwd, index, {
       account: config().persistWorkspace === false ? null : helpers.user?.(),
-      demo,
       node: current.node,
       type: current.type,
       vmid: current.vmid,
@@ -1233,7 +1154,9 @@ function createTools(helpers) {
       : windowsRoot()
         ? 'Choose a drive, then open a folder · 1 MiB per file · Edit existing files up to 32 KiB'
         : readOnly()
-          ? 'Read only · Download files up to ' + sizeLabel() + ' each'
+          ? largeFiles()
+            ? 'Read only · Open large logs in sections or download the full file'
+            : 'Read only · Download files up to ' + sizeLabel() + ' each'
           : (elevated() ? 'Administrator · root via sudo · ' : current.type === 'node' ? 'Proxmox host · ' : '') +
             'Drop files to upload · ' +
             sizeLabel() +
@@ -1346,7 +1269,10 @@ function createTools(helpers) {
   function regular(files) {
     if (files.some((f) => f.type !== 'file'))
       throw Error('Select individual files. Folders can be moved with Cut.');
-    if (files.some((f) => f.size > maxFile())) throw Error('Choose files up to ' + sizeLabel() + ' each.');
+    if (largeFiles() && files.some((f) => f.size > 8 * MiB))
+      throw Error('For files over 8 MiB, download one file at a time and upload it to the destination.');
+    if (!largeFiles() && files.some((f) => f.size > maxFile()))
+      throw Error('Choose files up to ' + sizeLabel() + ' each.');
   }
   async function deleteFiles(files) {
     if (!$('[data-part=entries]') || !files.every(canDelete))
@@ -1415,6 +1341,8 @@ function createTools(helpers) {
   async function takeSelection() {
     const files = selection(),
       gen = version;
+    if (files.length === 1 && files[0].type === 'file' && needsStream(files[0]))
+      return streamDownload(join(cwd, files[0].name));
     regular(files);
     if (files.reduce((n, f) => n + f.size, 0) > 134217728) throw Error('Select up to 128 MiB for one download.');
     const job = (sending = { stopped: false }),
@@ -1737,7 +1665,7 @@ function createTools(helpers) {
     <p>${esc(path)} · ${esc(guestName())}</p>
     <form ${part('relocate')} data-mode="${mode}" data-path="${esc(path)}"><label>Full destination path, including the name
     <input name="destination" value="${esc(path)}" autocomplete="off" required></label>
-    <small>Existing files and folders will be kept.${copy ? ' Copies are limited to ' + sizeLabel() + '.' : ''}</small>
+    <small>Existing files and folders will be kept.${copy ? ' Copies are limited to ' + (largeFiles() ? '8 MiB' : sizeLabel()) + '.' : ''}</small>
     <div>${button('back', 'Cancel')} <button class="primary">${copy ? 'Copy' : 'Move'}</button></div></form></section>`;
     const input = $('[data-part=relocate] input');
     input.focus();
@@ -1867,21 +1795,32 @@ function createTools(helpers) {
     const total = queue.length;
     const job = (sending = { stopped: false });
     $('[data-part=fileQueue]').innerHTML =
-      `<section class="card filequeue"><div class="filebar"><strong role="status"></strong>${total > 1 ? button('stop', 'Stop after file', 'thin') : ''}</div>
+      `<section class="card filequeue"><div class="filebar"><strong role="status"></strong>${largeFiles() ? button('stop', 'Cancel', 'thin') : total > 1 ? button('stop', 'Stop after file', 'thin') : ''}</div>
       <progress aria-label="Files transferred" max="${total}" value="0"></progress></section>`;
     try {
       while (queue.length && !job.stopped) {
         const file = queue[0],
           path = agent() ? dest : join(dest, file.name);
         $('[data-part=fileQueue] strong').textContent = `${total - queue.length + 1} of ${total} · ${file.name}`;
-        const data = encode(new Uint8Array(await file.arrayBuffer()));
-        if (gen !== version) return;
-        await remote('write', { path, data, revision });
+        if (largeFiles() && file.size > MiB) {
+          const done = await uploadLarge(path, file, job, (sent) => {
+            if (job.stopped) return;
+            $('[data-part=fileQueue] strong').textContent =
+              `${file.name} · ${bytes(sent)} of ${bytes(file.size)} · ${Math.floor((100 * sent) / file.size)}%`;
+            $('[data-part=fileQueue] progress').value = total - queue.length + sent / file.size;
+          });
+          if (!done) break;
+        } else {
+          const data = encode(new Uint8Array(await file.arrayBuffer()));
+          if (gen !== version || job.stopped) break;
+          await remote('write', { path, data, revision });
+        }
         if (gen !== version) return;
         pendingISO = null;
         queue.shift();
         $('[data-part=fileQueue] progress').value = total - queue.length;
       }
+      if (gen !== version) return;
       toast(
         queue.length
           ? `${total - queue.length} uploaded · ${queue.length} queued`
@@ -1906,10 +1845,80 @@ function createTools(helpers) {
     el.click();
     setTimeout(() => URL.revokeObjectURL(el.href), 10000);
   }
-  async function openFile(path) {
-    const gen = version,
-      info = await remote('read', { path });
-    if (gen === version) editor(path, info);
+  async function streamDownload(path) {
+    const gen = version;
+    const { token } = await remote('download', { path });
+    if (gen !== version) return;
+    const el = document.createElement('a');
+    el.href = '/api/file-download/' + token;
+    el.download = base(path);
+    el.click();
+    toast('Track progress or cancel in your browser’s downloads. Keep this file connection open.');
+  }
+  async function uploadLarge(path, file, job, progress) {
+    const gen = version;
+    const { token, chunkSize } = await remote('begin', { path, size: file.size });
+    let sent = 0,
+      committed = false;
+    try {
+      while (sent < file.size) {
+        if (gen !== version || job.stopped) return false;
+        const part = file.slice(sent, sent + chunkSize, 'application/octet-stream');
+        const { received } = await request('/api/file-chunk/' + token + '/' + sent, part);
+        if (received !== sent + part.size) throw Error('Unexpected upload position. Please retry.');
+        if (gen !== version) return false;
+        sent = received;
+        progress(sent);
+      }
+      if (job.stopped) return false;
+      const result = await remote('finish', { path, token });
+      if (!result.ok) throw Error('Check the destination before retrying.');
+      committed = true;
+      return true;
+    } finally {
+      if (!committed && gen === version) await remote('cancel', { path, token }).catch(() => {});
+    }
+  }
+  async function openFile(path, offset) {
+    const gen = version;
+    const file = listing?.find((item) => item.name === base(path));
+    let info;
+    if (offset !== undefined || needsStream(file)) info = await remote('preview', { path, offset });
+    else {
+      try {
+        info = await remote('read', { path });
+      } catch (error) {
+        // The size in a directory listing can become stale as a log grows.
+        if (!largeFiles() || gen !== version || !error.message.includes('8 MiB')) throw error;
+        info = await remote('preview', { path });
+      }
+    }
+    if (gen === version) editor(path, info, offset === 'tail');
+  }
+  function pageControls({ offset, size, pageSize }) {
+    const at = Math.floor(offset / pageSize) + 1;
+    const total = Math.max(1, Math.ceil(size / pageSize));
+    const end = Math.min(size, offset + pageSize);
+    return `<div class="ed-pages">
+      ${button('pageStart', 'Start', 'thin', offset ? '' : 'disabled')}
+      ${icon('pagePrev', 'ArrowLeft', 'Previous section', offset ? '' : 'disabled')}
+      <label>Page <input type="number" min="1" max="${total}" value="${end === size ? total : at}" aria-label="Go to page"> of ${total.toLocaleString()}</label>
+      ${button('pageJump', 'Go', 'thin')}
+      ${icon('pageNext', 'ArrowRight', 'Next section', end === size ? 'disabled' : '')}
+      ${button('pageTail', 'Tail', 'thin', 'title="Read the latest bytes and scroll to the end"')}
+      ${icon('pageRefresh', 'RefreshCw', 'Refresh this section')}
+      <small>${size ? (offset + 1).toLocaleString() + '–' + end.toLocaleString() : 0} of ${size.toLocaleString()} bytes</small>
+    </div>`;
+  }
+  function hexPreview(b, offset = 0) {
+    const lines = [];
+    for (let n = 0; n < Math.min(512, b.length); n += 16) {
+      const bytes = Array.from(b.slice(n, n + 16));
+      const hex = bytes.map((v) => v.toString(16).padStart(2, '0')).join(' ');
+      const printable = bytes.map((v) => (v >= 32 && v <= 126 ? String.fromCharCode(v) : '.')).join('');
+      lines.push((offset + n).toString(16).padStart(8, '0') + '  ' + hex.padEnd(47) + '  ' + printable);
+    }
+    return lines.join('\n');
   }
   // The textarea normalizes newlines. Keep the original byte conventions on
   // the document so a save and a download of the same draft are identical.
@@ -1922,36 +1931,60 @@ function createTools(helpers) {
   }
 
   const saveButton = () => button('save', 'Save', 'primary', `${part('save')} title="Save (Ctrl+S or ⌘S)"`);
-  function editor(path, { data, revision }) {
-    const b = decode(data);
+  function editor(path, { data, revision, offset, size, pageSize }, tail = false) {
+    let b = decode(data);
+    const page = pageSize ? { offset, size, pageSize, tail } : null;
+    const original = b.subarray(0, pageSize);
+    if (page) {
+      let start = 0,
+        end = Math.min(pageSize, b.length);
+      if (offset) while (start < 3 && (b[start] & 192) === 128) start++;
+      while (end < b.length && (b[end] & 192) === 128) end++;
+      b = b.subarray(start, end);
+    }
     let source = null;
     try {
       if (!b.includes(0) && b.length <= 1048576) source = decodeText(b);
     } catch {}
     const largeVM = backend === 'vm' && revision !== null && b.byteLength > 32768;
-    const locked = !!readOnly() || largeVM || source === null;
+    const restricted = !!page || largeVM || source === null;
+    const locked = !!readOnly() || restricted;
     const bom = source?.startsWith('\uFEFF') ? '\uFEFF' : '';
     const eol = source?.match(/\r\n?|\n/)?.[0] ?? '\n';
     const mixed = source?.includes('\r') && /[\r\n]/.test(source.replaceAll(eol, '')) ? source : '';
     const format = mixed ? 'Mixed' : eol === '\r\n' ? 'CRLF' : eol === '\r' ? 'CR' : 'LF';
-    const file = (doc = { path, revision, data, size: b.length, eol, bom, mixed, dirty: false, locked });
+    const file = (doc = {
+      path,
+      revision,
+      data,
+      size: size ?? b.length,
+      eol,
+      bom,
+      mixed,
+      dirty: false,
+      locked,
+      restricted,
+      page,
+    });
     const via = ssh() ? (viaHost() ? 'Via host' : 'SFTP') : 'QEMU agent';
     const ctrl = (code, symbol, label) =>
       `<button type="button" class="ib" data-ed="${code}" aria-label="${label}" title="${label}">${i(symbol, 16)}</button>`;
     $('[data-part=fileBody]').innerHTML = `<section class="card fileedit">
         <div class="filebar ed-top">${button('back', i('ArrowLeft', 15) + 'Back')}
           <strong title="${esc(path)}">${esc(path)}</strong>
-          ${source === null ? '' : ctrl('find', 'Search', 'Find in file (Ctrl+F or ⌘F)')}
+          ${source === null ? '' : ctrl('find', 'Search', page ? 'Find in this section (Ctrl+F or ⌘F)' : 'Find in file (Ctrl+F or ⌘F)')}
           ${button('download', i('ArrowDownToLine', 16) + '<span>Download</span>', 'thin', 'aria-label="Download file" title="Download file"')}
           ${locked ? '' : saveButton()}
         </div>
         <div class="ed-info"><span role="status" class="ed-state">Read only</span>
           <span>${esc(guestName())} · ${via}</span>
+          ${page ? '<span>Large file · Search applies to this section. Download saves the entire file.</span>' : ''}
           ${largeVM ? '<span>Existing VM files can be edited up to 32 KiB.</span>' : ''}
         </div>
+        ${page ? pageControls(page) : ''}
         ${
           source === null
-            ? empty('Use Download for binary files or text over 1 MiB.')
+            ? `<div class="ed-binary"><span>Binary or non-UTF-8 · First ${Math.min(original.length, 512)} bytes of this section</span><pre>${esc(hexPreview(original, offset))}</pre></div>`
             : `
           <div class="ed-find" role="search" hidden>
             <input type="search" spellcheck="false" autocomplete="off" aria-label="Find in file" placeholder="Find in file">
@@ -1967,7 +2000,7 @@ function createTools(helpers) {
         }
         <div class="ed-foot"><span class="ed-cursor"></span>
           <span>${source === null ? '' : 'UTF-8' + (bom ? ' BOM' : '') + ' · ' + format}</span>
-          <span class="ed-size">${bytes(b.length)}</span>
+          <span class="ed-size">${bytes(size ?? b.length)}</span>
         </div></section>`;
     if (source !== null) {
       const area = $('[data-part=editor]');
@@ -1976,7 +2009,20 @@ function createTools(helpers) {
       area.setSelectionRange(0, 0);
       file.original = area.value;
       setupEditor(file, area);
+      if (page) {
+        const query = $('.ed-find input');
+        query.placeholder = 'Find in section';
+        query.setAttribute('aria-label', 'Find in section');
+        if (tail) area.scrollTop = area.scrollHeight;
+      }
     }
+    if (page)
+      $('.ed-pages input').onkeydown = (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          run(() => action('pageJump'));
+        }
+      };
     showQueue();
   }
 
@@ -2012,7 +2058,8 @@ function createTools(helpers) {
         if (starts[mid] <= offset) line = mid;
         else upper = mid;
       }
-      position.textContent = 'Ln ' + (line + 1) + ', Col ' + (offset - starts[line] + 1);
+      position.textContent =
+        (file.page ? 'Section line ' : 'Ln ') + (line + 1) + ', Col ' + (offset - starts[line] + 1);
       return line;
     }
     function locate(step) {
@@ -2067,7 +2114,7 @@ function createTools(helpers) {
     area.onscroll = numbers;
     area.onselect = area.onkeyup = area.onclick = area.onselectionchange = cursor;
     file.updateAccess = () => {
-      file.locked = readOnly();
+      file.locked = file.restricted || readOnly();
       area.readOnly = file.locked || !!file.saving;
       if (file.locked) {
         save?.remove();
@@ -2136,6 +2183,12 @@ function createTools(helpers) {
         'take',
         'get',
         'download',
+        'pageStart',
+        'pagePrev',
+        'pageNext',
+        'pageRefresh',
+        'pageTail',
+        'pageJump',
         'older',
         'newer',
         'folder',
@@ -2260,9 +2313,38 @@ function createTools(helpers) {
         return showQueue();
       case 'send':
         return send();
+      case 'pageStart':
+      case 'pagePrev':
+      case 'pageNext':
+      case 'pageTail':
+      case 'pageRefresh':
+      case 'pageJump': {
+        const { offset, pageSize, size, tail } = doc.page;
+        const number = $('.ed-pages input').valueAsNumber;
+        if (
+          a === 'pageJump' &&
+          (!Number.isSafeInteger(number) || number < 1 || number > Math.max(1, Math.ceil(size / pageSize)))
+        )
+          throw Error('Enter a valid page number.');
+        return openFile(
+          doc.path,
+          a === 'pageTail' || (a === 'pageRefresh' && tail)
+            ? 'tail'
+            : a === 'pageStart'
+              ? 0
+              : a === 'pagePrev'
+                ? Math.max(0, offset - pageSize)
+                : a === 'pageNext'
+                  ? offset + pageSize
+                  : a === 'pageJump'
+                    ? (number - 1) * pageSize
+                    : offset,
+        );
+      }
       case 'get': {
         const path = join(cwd, listing[d.key].name),
           gen = version;
+        if (needsStream(listing[d.key])) return streamDownload(path);
         const data = await remote('read', { path });
         if (gen === version) download(path, decode(data.data));
         return;
@@ -2316,6 +2398,7 @@ function createTools(helpers) {
         break;
       }
       case 'download': {
+        if (doc.page) return streamDownload(doc.path);
         const data =
           doc.dirty && $('[data-part=editor]')
             ? editorBytes(doc, $('[data-part=editor]').value)
@@ -2337,7 +2420,7 @@ function createTools(helpers) {
     getTarget: () => current,
     isBusy: () => lock,
     hasQueue: () => !!queue.length,
-    usesChannel: () => !demo && ssh() && !!current,
+    usesChannel: () => ssh() && !!current,
     clearTransfer,
     destroy,
     unsaved: () => !!doc?.dirty || !!sending,

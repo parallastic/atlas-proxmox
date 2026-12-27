@@ -324,3 +324,98 @@
   justify-content: flex-end;
   margin-bottom: 10px;
 }
+.mg-account-note,
+.mg-account p,
+.mg-account small {
+  display: block;
+  font-size: 0.82rem;
+  color: var(--dim);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  margin: 7px 0;
+}
+.mg-accounts .mg-account-note {
+  margin: 0 20px 12px;
+}
+.mg-realm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 20px;
+  background: var(--soft);
+  border-top: 1px solid var(--rule);
+  color: var(--dim);
+  font-size: 0.78rem;
+}
+.mg-realm strong {
+  font-size: 0.85rem;
+  font-weight: 550;
+  color: var(--fg);
+}
+.mg-people .mg-person .mg-row {
+  padding-block: 10px;
+}
+.mg-profile-extras {
+  flex-wrap: wrap;
+}
+.mg-account .select {
+  margin-top: 6px;
+}
+.mg-account select,
+.mg-account .select {
+  width: 100%;
+}
+.mg-account .mg-warning {
+  color: var(--orange);
+}
+.mg-account .mg-check {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.mg-check input[type='checkbox'] {
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  accent-color: var(--orange);
+  flex: none;
+}
+.mg-details {
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
+  font-size: 0.88rem;
+}
+.mg-details:first-of-type {
+  margin-top: 18px;
+}
+.mg-details summary {
+  cursor: pointer;
+}
+.mg-details summary span {
+  color: var(--dim);
+  font-size: 0.8rem;
+  float: right;
+}
+.mg-group-choices {
+  max-height: 175px;
+  overflow: auto;
+  scrollbar-width: auto;
+  padding: 0 6px 6px;
+}
+@container people (max-width: 850px) {
+  .mg-person > .thin > span {
+    display: none;
+  }
+}
+@container people (max-width: 535px) {
+  .mg-person > .thin {
+    margin-left: 4px;
+    padding: 6px;
+  }
+  .mg-realm {
+    padding-inline: 12px;
+  }
+}

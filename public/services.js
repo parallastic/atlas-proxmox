@@ -1,4 +1,4 @@
-import { canUseSudo } from './access.js';
+import { canUseSudo, isOwner } from './access.js';
 // One small request budget across fast page switches. Each mounted page only
 // retains its own snapshot and releases it when its section is replaced.
 let active = 0;
@@ -15,34 +15,6 @@ async function withSlot(work) {
   }
 }
 
-function sample(g) {
-  const running = g.status === 'running';
-  const apps = {
-    'pi-hole': 'pihole-FTL',
-    postgres: 'postgresql',
-    grafana: 'grafana-server',
-    paperless: 'paperless-webserver',
-  };
-  const settings = g.machineSettings;
-  const order = settings ? settings.startupOrder : ({ 103: 1, 113: 2, 110: 2, 100: 3, 104: 3 }[g.vmid] ?? null);
-  return {
-    onboot: g.machineSettings?.onboot ?? running,
-    order,
-    up: settings ? settings.startupDelay : order === 1 ? 15 : null,
-    down: settings ? settings.shutdownTimeout : order === 2 ? 90 : null,
-    status: running ? 'ok' : 'stopped',
-    services: running
-      ? [
-          [apps[g.name] || g.name, g.name + ' server'],
-          ['ssh', 'OpenSSH server'],
-          ['cron', 'Scheduled tasks'],
-          ['systemd-journald', 'System journal'],
-          ['dbus', 'System message bus'],
-        ].map(([name, description]) => ({ name: name + '.service', description, state: 'running' }))
-      : [],
-  };
-}
-
 const isNumber = (value) => Number.isFinite(value) && value >= 0;
 const duration = (value) => (isNumber(value) ? value + ' s' : 'Default');
 const group = (data) => (data?.onboot === true ? 0 : data?.onboot === false ? 1 : 2);
@@ -50,9 +22,13 @@ const order = (data) => (data?.onboot && isNumber(data.order) ? data.order : Inf
 
 export async function showServices(el, helpers, focusId = null) {
   if (!el) return;
-  const { i, esc, guests, currentNode, user, demo, request, canMachine, openMachine } = helpers;
+  const { i, esc, guests, currentNode, user, request, canMachine, openMachine } = helpers;
   const account = user(),
     node = currentNode();
+  const manage = isOwner(helpers) && helpers.go;
+  const nodeActions = manage
+    ? `<button type="button" class="thin" data-sv="system">${i('Server', 15)}Node services</button><button type="button" class="thin" data-sv="startup">${i('Clock', 15)}Startup</button>`
+    : '';
   if (!canUseSudo(helpers)) {
     el.innerHTML =
       '<div class="empty">Container services require host access with permission to run container queries.</div>';
@@ -71,7 +47,7 @@ export async function showServices(el, helpers, focusId = null) {
   const key = JSON.stringify([
     account,
     node,
-    demo,
+    false,
     list.map((g) => {
       const s = g.machine.machineSettings;
       return [g.id, g.name, g.running, s?.onboot, s?.startupOrder, s?.startupDelay, s?.shutdownTimeout];
@@ -80,21 +56,29 @@ export async function showServices(el, helpers, focusId = null) {
   const existing = el.querySelector('.sv-board');
   if (existing?.snapshotKey === key) return existing.revisit(focusId);
   if (!list.length) {
-    el.innerHTML = '<div class="card empty">No containers on this node.</div>';
+    el.innerHTML = `<div class="card empty">No containers on this node.<div class="controls">${nodeActions}</div></div>`;
+    el.querySelectorAll('[data-sv]').forEach((b) => (b.onclick = () => helpers.go(b.dataset.sv, { node })));
     return;
   }
   el.innerHTML = `<section class="card sv-board" aria-label="Container services">
-    <div class="panelhead"><div><h2>Container services</h2><small class="sv-progress" role="status"></small></div>
+    <div class="panelhead"><div><h2>Container services <span class="sv-host">${esc(node)}</span></h2><small class="sv-progress" role="status"></small></div>
       <div class="controls">
         <label class="filter">${i('Search', 16)}<input type="search" autocomplete="off" aria-label="Search names, IDs and services" placeholder="Container or service"></label>
         <label class="select"><select aria-label="Filter containers">
           <option value="all">All containers</option><option value="running">Running</option><option value="stopped">Stopped</option>
           <option value="boot">Start at boot</option><option value="manual">Manual start</option><option value="unavailable">Unavailable</option>
         </select>${i('ChevronDown', 15)}</label>
+        <label class="select"><select aria-label="Sort containers" data-sv-sort>
+         <option value="boot">Startup order</option><option value="count">Most services</option><option value="name">Name</option><option value="id">Container ID</option>
+        </select>${i('ChevronDown', 15)}</label>
         <button class="thin" type="button" data-sv="refresh">${i('RefreshCw', 15)}Refresh</button>
       </div>
     </div>
-    <div class="sv-note">${i('Info', 15)}<span>Lower start orders go first. Containers without an order follow. Shutdown runs in reverse.</span></div>
+    <div class="sv-shortcuts"><div class="controls">${nodeActions}</div>
+      <div class="controls"><button type="button" class="textbtn" data-sv="issues"></button>
+      <button type="button" class="thin" data-sv="copy">${i('Copy', 15)}Copy filtered</button></div>
+    </div>
+    <div class="sv-note">${i('Info', 15)}<span>Running systemd services only. Expand a container for unit names or open its error log to investigate failures.</span></div>
     <div class="sv-line sv-columns"><span>Start order</span><span>Container</span><span>Start delay</span><span>Stop timeout</span><span>System services</span>
     <button type="button" class="textbtn" data-sv="all">Expand all</button></div>
     <div class="sv-list"></div>
@@ -104,6 +88,7 @@ export async function showServices(el, helpers, focusId = null) {
   const find = (s) => board.querySelector(s);
   const search = find('input'),
     filter = find('select'),
+    sort = find('[data-sv-sort]'),
     body = find('.sv-list'),
     refresh = find('[data-sv=refresh]'),
     toggle = find('[data-sv=all]');
@@ -145,27 +130,40 @@ export async function showServices(el, helpers, focusId = null) {
       : status === 'stopped'
         ? 'Start this container to see its running services.'
         : status === 'unsupported'
-          ? 'This container does not support service listing.'
+          ? 'No systemd listing returned. Check host access and whether systemd is running inside the container.'
           : status !== 'ok'
             ? 'Service details are unavailable. Refresh to try again.'
             : !row.matches.length
               ? 'No running system services reported.'
               : '';
-    if (message) return `<div class="sv-message">${message}</div>`;
-    return `<ul>${row.matches
-      .map(
-        (s) => `<li>
+    const actions = `<div class="sv-unit-actions">
+       ${canMachine(row.id, 'errors') ? '<button type="button" class="thin" data-sv="errors">' + i('TriangleAlert', 15) + 'Container errors</button>' : ''}
+       ${row.running && canMachine(row.id, 'checkUpdates') ? '<button type="button" class="thin" data-sv="checkUpdates">' + i('ArrowDownToLine', 15) + 'Package updates</button>' : ''}
+       ${row.running && helpers.connectNode && status === 'unavailable' ? '<button type="button" class="thin" data-sv="connect">Host connection</button>' : ''}
+     </div>`;
+    if (message) return actions + `<div class="sv-message">${message}</div>`;
+    return (
+      actions +
+      `<ul>${row.matches
+        .map(
+          (s) => `<li>
       <span class="status ${['running', 'active'].includes(s.state) ? 'ok' : ''}"><b></b>${esc(s.state || 'running')}</span>
-      <code>${esc(s.name)}</code><small>${esc(s.description || '')}</small>
+      <button type="button" class="sv-unit" data-sv="unit" title="Copy unit name"><code>${esc(s.name)}</code>${i('Copy', 13)}</button><small>${esc(s.description || '')}</small>
       </li>`,
-      )
-      .join('')}</ul>`;
+        )
+        .join('')}</ul>`
+    );
   }
   function render() {
     if (!valid()) return;
     const q = search.value.trim().toLowerCase();
     const total = list.reduce((n, g) => n + (g.data?.services?.length || 0), 0);
     const auto = list.filter((g) => g.data?.onboot === true).length;
+    const unavailable = list.filter((g) => ['unsupported', 'unavailable'].includes(g.data?.status)).length;
+    const issues = find('[data-sv=issues]');
+    issues.hidden = !unavailable;
+    issues.textContent = unavailable + ' unavailable';
+    issues.setAttribute('aria-pressed', String(filter.value === 'unavailable'));
     const previous = body.contains(document.activeElement) && document.activeElement;
     visible = [];
     for (const row of list) {
@@ -177,6 +175,10 @@ export async function showServices(el, helpers, focusId = null) {
       row.open = expanded.has(row.id) || (!own && !folded.has(row.id));
       visible.push(row);
     }
+    if (sort.value === 'name') visible.sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+    if (sort.value === 'count') visible.sort((a, b) => b.matches.length - a.matches.length || a.id - b.id);
+    if (sort.value === 'id') visible.sort((a, b) => a.id - b.id);
+    find('[data-sv=copy]').disabled = busy || !visible.some((row) => row.matches.length);
     const allOpen = visible.length && visible.every((g) => g.open);
     toggle.textContent = allOpen ? 'Collapse all' : 'Expand all';
     toggle.disabled = !visible.length;
@@ -222,6 +224,7 @@ export async function showServices(el, helpers, focusId = null) {
             ${button(id, 'details', 'Info', 'Open details')}
             ${button(id, 'console', 'SquareTerminal', 'Open console')}
             ${button(id, 'files', 'FolderOpen', 'Open files')}
+            ${button(id, 'errors', 'TriangleAlert', 'View container errors')}
             ${button(id, 'edit', 'Settings', 'Edit settings')}
           </div>
         </div>
@@ -260,9 +263,7 @@ export async function showServices(el, helpers, focusId = null) {
       while (queue.length && valid()) {
         const row = queue.shift();
         try {
-          const result = demo
-            ? sample(row.machine)
-            : await withSlot(() => (valid() ? request('/api/services', { node, vmid: row.id }) : null));
+          const result = await withSlot(() => (valid() ? request('/api/services', { node, vmid: row.id }) : null));
           if (!valid()) return;
           row.data = { ...result, services: Array.isArray(result?.services) ? result.services : [] };
         } catch {
@@ -271,7 +272,7 @@ export async function showServices(el, helpers, focusId = null) {
         }
         checked++;
         // Keep the list stable while checking a large inventory.
-        if (!demo && (row.id === focus || checked % 3 === 0)) render();
+        if (row.id === focus || checked % 3 === 0) render();
       }
     }
     await Promise.all([worker(), worker(), worker()]);
@@ -293,11 +294,47 @@ export async function showServices(el, helpers, focusId = null) {
   };
   search.oninput = filterChanged;
   filter.onchange = filterChanged;
+  sort.onchange = filterChanged;
+  async function copy(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      if (valid()) helpers.toast?.('Copied to clipboard');
+    } catch {
+      if (!valid()) return;
+      find('.sv-clipboard')?.remove();
+      const field = document.createElement('textarea');
+      field.className = 'sv-clipboard';
+      field.readOnly = true;
+      field.value = text;
+      field.setAttribute('aria-label', 'Select and copy service information');
+      find('.sv-shortcuts').after(field);
+      field.focus();
+      field.select();
+      helpers.toast?.('Press Ctrl+C to copy the selection.');
+    }
+  }
   board.onclick = (e) => {
     const button = e.target.closest('button[data-sv]');
     if (!button || button.disabled || !valid()) return;
     focus = 0;
     const op = button.dataset.sv;
+    if (op === 'unit') return copy(button.querySelector('code').textContent);
+    if (op === 'copy')
+      return copy(
+        [
+          'Node\tID\tContainer\tUnit\tState',
+          ...visible.flatMap((row) =>
+            row.matches.map((s) => [node, row.id, row.name, s.name, s.state].join('\t')),
+          ),
+        ].join('\n'),
+      );
+    if (op === 'connect') return helpers.connectNode(node);
+    if (manage && ['system', 'startup'].includes(op)) return helpers.go(op, { node });
+    if (op === 'issues') {
+      filter.value = filter.value === 'unavailable' ? 'all' : 'unavailable';
+      search.value = '';
+      return filterChanged();
+    }
     if (op === 'refresh') {
       work = load();
       return;
@@ -326,7 +363,11 @@ export async function showServices(el, helpers, focusId = null) {
       folded.delete(id);
       (row.open ? folded : expanded).add(id);
       render();
-    } else if (['edit', 'details', 'files', 'console'].includes(op) && canMachine(id, op)) openMachine(id, op);
+    } else if (
+      ['edit', 'details', 'files', 'console', 'errors', 'checkUpdates'].includes(op) &&
+      canMachine(id, op)
+    )
+      openMachine(id, op);
   };
   work = load();
   return work;

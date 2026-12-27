@@ -1,7 +1,8 @@
 .sv-board {
   container-type: inline-size;
   container-name: services;
-  --sv-columns: minmax(105px, 0.8fr) minmax(158px, 2.4fr) minmax(88px, 1fr) minmax(96px, 1fr) minmax(114px, 1.15fr);
+  --sv-columns: minmax(105px, 0.8fr) minmax(158px, 2.4fr) minmax(88px, 1fr) minmax(96px, 1fr)
+    minmax(114px, 1.15fr);
   font-size: 0.86rem;
   font-variant-numeric: tabular-nums;
 }
@@ -28,13 +29,13 @@
 }
 .sv-line {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 144px;
+  grid-template-columns: minmax(0, 1fr) 176px;
   padding: 0 16px;
   align-items: center;
   border-top: 1px solid var(--rule);
 }
 .sv-columns {
-  grid-template-columns: var(--sv-columns) 144px;
+  grid-template-columns: var(--sv-columns) 176px;
   min-height: 40px;
   background: color-mix(in srgb, var(--soft) 55%, var(--card));
   color: var(--dim);
@@ -140,7 +141,7 @@
 .sv-board .empty {
   padding: 28px 12px;
 }
-@container services (max-width:770px) {
+@container services (max-width:815px) {
   .sv-columns {
     grid-template-columns: 1fr auto;
     padding: 0 12px;
@@ -245,5 +246,71 @@
   }
   .sv-board .thin {
     padding-inline: 9px;
+  }
+}
+.sv-host {
+  display: inline-block;
+  color: var(--dim);
+  background: var(--soft);
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 3px 8px;
+  vertical-align: middle;
+  margin-left: 6px;
+}
+.sv-shortcuts,
+.sv-unit-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.sv-shortcuts {
+  justify-content: space-between;
+  padding: 0 21px 14px;
+}
+.sv-unit-actions {
+  padding: 9px 0;
+}
+.sv-unit-actions .thin {
+  min-height: 30px;
+  padding: 5px 9px;
+  font-size: 0.8rem;
+}
+.sv-unit {
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 7px;
+  text-align: left;
+  white-space: normal;
+}
+.sv-unit code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.sv-unit svg {
+  color: var(--muted);
+}
+.sv-unit:hover,
+.sv-unit:hover svg,
+.sv-shortcuts [data-sv='issues'] {
+  color: var(--orange);
+}
+.sv-clipboard {
+  width: calc(100% - 42px);
+  display: block;
+  margin: 0 21px 14px;
+}
+.sv-board [hidden] {
+  display: none !important;
+}
+@container services (max-width:815px) {
+  .sv-shortcuts {
+    padding-inline: 15px;
+  }
+  .sv-board .sv-shortcuts .controls {
+    width: auto;
+    flex-wrap: wrap;
   }
 }

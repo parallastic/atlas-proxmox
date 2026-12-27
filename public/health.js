@@ -1,6 +1,6 @@
 import { isOwner, canReadErrors, hasHostAccess, hostName, canUseSudo } from './access.js';
 import { ask } from './dialogs.js';
-import { sampleMachineSettings } from './machine.js';
+
 const GiB = 1024 ** 3;
 const now = () => Math.floor(Date.now() / 1000);
 const stamp = (t) => (t ? new Date(t * 1000).toLocaleString() : '—');
@@ -13,80 +13,7 @@ const machineName = (g, h) =>
   `<button type="button" class="hr-name" data-detail="${g.vmid}">${h.i(g.type === 'qemu' ? 'Monitor' : 'Box', 17)}<span>${h.esc(name(g))}<small>${machine(g)} · ${h.esc(g.status)}</small></span></button>`;
 const action = (act, html, attr = '') =>
   `<button type="button" class="thin" data-hr="${act}" ${attr}>${html}</button>`;
-function samples(page, h, scope) {
-  const machines = h
-    .guests()
-    .filter((g) => g.node === h.currentNode() && !g.template)
-    .map((g) => ({ ...g }));
-  if (page === 'startup')
-    return {
-      machines: machines.map((g) => ({
-        ...g,
-        boot: {
-          on: g.machineSettings?.onboot ?? g.status === 'running',
-          parsed: sampleMachineSettings(g, h.bytes).values,
-        },
-      })),
-    };
-  if (page === 'health') {
-    for (const g of machines) {
-      if ([101, 103].includes(g.vmid))
-        g.backup = {
-          store: 'local',
-          time: now() - (g.vmid === 101 ? 5 : 6) * 86400,
-          size: (g.vmid === 101 ? 13.4 : 0.56) * GiB,
-        };
-      if (g.type === 'qemu')
-        g.access = {
-          agent: g.vmid !== 115,
-          clipboard: g.vmid === 109,
-          direct: false,
-          emptyDrive: g.vmid === 101,
-          serial: g.vmid === 102,
-        };
-    }
-    return {
-      machines,
-      root: { used: 57 * GiB, total: 112 * GiB, avail: 55 * GiB },
-      names: ['local'],
-      schedules: [{ scope: '101,103', storage: 'local', enabled: true, schedule: 'Sun 02:00' }],
-    };
-  }
-  const record = {
-    id: String(scope?.vmid || 108),
-    node: h.currentNode(),
-    user: 'admin@pve',
-    type: 'vzdump',
-    status: 'WARNINGS: 1',
-    starttime: now() - 28344,
-    endtime: now() - 28202,
-    upid: 'Demo backup task',
-  };
-  const line = {
-    source: 'systemd',
-    message: 'A scheduled service could not start. See the service journal for details.',
-    time: now() - 318,
-    warning: false,
-  };
-  return {
-    tasks: [record],
-    atlas: [],
-    journal: scope
-      ? []
-      : [
-          line,
-          { ...line, time: now() - 400 },
-          {
-            ...line,
-            source: 'kernel',
-            message: 'Storage response exceeded the expected time.',
-            time: now() - 950,
-            warning: true,
-          },
-        ],
-    container: scope?.type === 'lxc' ? [line] : [],
-  };
-}
+
 async function copy(text, h, where) {
   try {
     await navigator.clipboard.writeText(text);
@@ -106,7 +33,7 @@ async function copy(text, h, where) {
   }
 }
 export function showAddresses(el, g, h) {
-  const { i, esc, request, demo } = h;
+  const { i, esc, request } = h;
   el.innerHTML = `<div class="controls">${g.status === 'running' ? action('ips', i('Network', 15) + 'IP addresses') : ''}${action('errors', i('TriangleAlert', 15) + 'Error logs')}${g.type === 'lxc' && g.status === 'running' ? action('space', i('HardDrive', 15) + 'Folder sizes') : ''}</div><div class="hr-addresses"></div>`;
   const out = el.lastElementChild;
   el.onclick = async (e) => {
@@ -119,9 +46,7 @@ export function showAddresses(el, g, h) {
     btn.disabled = true;
     out.textContent = 'Reading network interfaces…';
     try {
-      const { addresses } = demo
-        ? { addresses: [{ name: 'eth0', ip: '192.0.2.' + g.vmid }] }
-        : await request('/api/interfaces', h.target(g));
+      const { addresses } = await request('/api/interfaces', h.target(g));
       if (el.isConnected)
         out.innerHTML =
           addresses
@@ -181,7 +106,7 @@ const valueLabel = (k, v) =>
         : 'Default'
       : String(v) + (k === 'startupOrder' ? '' : 's');
 function startupView(root, h, data, reload, active) {
-  const { i, esc, select, config, demo } = h,
+  const { i, esc, select, config } = h,
     node = h.currentNode();
   const items = data.machines.map((g) => {
     const boot = g.boot;
@@ -195,7 +120,7 @@ function startupView(root, h, data, reload, active) {
             ? 'Protected'
             : boot.locked
               ? 'Locked'
-              : !h.canMachine(g.vmid, 'edit') || (!demo && !boot.digest)
+              : !h.canMachine(g.vmid, 'edit') || !boot.digest
                 ? 'Read only'
                 : '';
     const saved = {
@@ -479,9 +404,7 @@ function startupView(root, h, data, reload, active) {
       'Save on ' +
         node +
         '? ' +
-        (demo
-          ? 'Only demo data will change.'
-          : 'Changes take effect at the next boot. Running machines stay up. Saves stop on the first error and earlier changes remain.') +
+        'Changes take effect at the next boot. Running machines stay up. Saves stop on the first error and earlier changes remain.' +
         '\n\n' +
         lines.join('\n\n'),
       { title: 'Review startup changes', confirmLabel: 'Save changes', cancelLabel: 'Keep editing' },
@@ -506,12 +429,7 @@ function startupView(root, h, data, reload, active) {
       const { g, draft } = r;
       status.textContent = 'Saving ' + name(g) + ' · ' + (saved + 1) + ' of ' + plan.length;
       try {
-        if (demo) {
-          const live = h.guests().find((m) => m.node === node && m.vmid === g.vmid && m.type === g.type);
-          const machineSettings = { ...sampleMachineSettings(live, h.bytes).values, ...draft };
-          h.updateDemoMachine(g.vmid, { machineSettings });
-          live.machineSettings = machineSettings;
-        } else {
+        {
           const changes = Object.fromEntries(changed(r).map((k) => [k, draft[k]]));
           const result = await h.request('/api/machine/save', {
             node,
@@ -735,7 +653,7 @@ export function clearConsoleErrors(el) {
 
 export async function showConsoleErrors(el, h, g) {
   if (!el) return;
-  const { esc, demo, user } = h;
+  const { esc, user } = h;
   const account = user();
   if (
     !g?.node ||
@@ -770,7 +688,7 @@ export async function showConsoleErrors(el, h, g) {
       '<div class="hr-placeholder" role="status">Checking ' + esc(machine(scope)) + ' for errors…</div>';
   }
   try {
-    const data = demo ? samples('errors', h, scope) : await readLogs(h, scope, active);
+    const data = await readLogs(h, scope, active);
     if (!active()) return;
     errorsView(el, h, data, scope, reload, true);
   } catch (e) {
@@ -904,7 +822,10 @@ function errorsView(root, h, data, scope, reload, docked = false) {
     const errors = filtered.reduce((n, r) => n + (r.warning ? 0 : r.count), 0),
       warnings = filtered.reduce((n, r) => n + (r.warning ? r.count : 0), 0);
     $('.hr-summary').innerHTML =
-      `<b class="hr-red">${errors} errors</b><b class="hr-amber">${warnings} warnings</b><span>${filtered.length} groups · newest first</span>`;
+      `<button type="button" data-hr="errorOnly" aria-pressed="${severityFilter.value === 'error'}"><b class="hr-red">${errors} errors</b></button><button type="button" data-hr="warningOnly" aria-pressed="${severityFilter.value === 'warning'}"><b class="hr-amber">${warnings} warnings</b></button><span>${filtered.length} groups · newest first</span>` +
+      (text || [severityFilter, source, ageFilter].some((field) => field.value !== 'all')
+        ? action('clearLogFilters', 'Clear filters')
+        : '');
     $('[data-hr="copyAll"]').disabled = !filtered.length;
     list.innerHTML =
       filtered
@@ -928,6 +849,16 @@ function errorsView(root, h, data, scope, reload, docked = false) {
     if (!btn) return;
     const row = filtered[btn.closest('[data-index]')?.dataset.index];
     switch (btn.dataset.hr) {
+      case 'errorOnly':
+      case 'warningOnly': {
+        const level = btn.dataset.hr === 'errorOnly' ? 'error' : 'warning';
+        severityFilter.value = severityFilter.value === level ? 'all' : level;
+        return draw();
+      }
+      case 'clearLogFilters':
+        query.value = '';
+        severityFilter.value = source.value = ageFilter.value = 'all';
+        return draw();
       case 'copyAll':
         return copy(filtered.map(describe).join('\n\n'), h, root);
       case 'copy':
@@ -940,8 +871,8 @@ function errorsView(root, h, data, scope, reload, docked = false) {
   };
   draw(expanded);
 }
-export async function showReport(el, page, h, scope, setScope) {
-  const { user, demo, currentNode, request, esc } = h;
+export async function showReport(el, page, h, scope, setScope, filters) {
+  const { user, currentNode, request, esc } = h;
   const node = currentNode(),
     account = user();
   const token = (el.reportToken = Symbol());
@@ -950,7 +881,16 @@ export async function showReport(el, page, h, scope, setScope) {
   const reload = (g = guest) => {
     if (!active()) return;
     if (page === 'errors') setScope(g);
-    return showReport(el, page, h, g, setScope);
+    // Keep a user's filters when rechecking this report. A different target
+    // starts clear so a previous machine's filter cannot hide its errors.
+    const keep =
+      page === 'errors' && g === guest && el.querySelector('input[type=search]')
+        ? {
+            text: el.querySelector('input[type=search]').value,
+            choices: Array.from(el.querySelectorAll('select[id]:not(#logScope)'), (s) => [s.id, s.value]),
+          }
+        : null;
+    return showReport(el, page, h, g, setScope, keep);
   };
   el.className = 'hr';
   if (!isOwner(h) && !(hasHostAccess(h) && ['updates', 'errors'].includes(page))) {
@@ -970,48 +910,34 @@ export async function showReport(el, page, h, scope, setScope) {
     { startup: 'Reading boot order…', errors: 'Reading logs…', health: 'Checking storage and backups…' }[page] +
     '</div>';
   try {
-    const data = demo
-      ? samples(page, h, guest)
-      : page === 'errors'
+    const data =
+      page === 'errors'
         ? await readLogs(h, guest ? h.target(guest) : { node }, active)
         : await request('/api/' + page, { node });
     if (!active()) return;
     if (page === 'errors') errorsView(el, h, data, guest, reload);
     else if (page === 'startup') startupView(el, h, data, reload, active);
     else machinesView(el, h, data, reload);
+    if (filters) {
+      for (const [id, value] of filters.choices) {
+        const field = el.querySelector('#' + id);
+        if (field && Array.from(field.options).some((o) => o.value === value)) field.value = value;
+      }
+      const query = el.querySelector('input[type=search]');
+      if (query) {
+        query.value = filters.text;
+        query.oninput?.();
+      }
+    }
   } catch (e) {
     if (!active()) return;
     el.innerHTML = note(h, esc(e.message) + ' ' + action('retry', 'Retry'));
     el.querySelector('button').onclick = () => reload();
   }
 }
-function demoSpace(path) {
-  const folders = {
-    '/': [
-      ['var', 18],
-      ['usr', 5],
-      ['home', 2],
-      ['opt', 0.75],
-    ],
-    '/var': [
-      ['lib', 15],
-      ['log', 2],
-      ['cache', 1],
-    ],
-    '/var/lib': [
-      ['containers', 10],
-      ['data', 5],
-    ],
-  };
-  const entries = folders[path] || [
-    ['sample.log', 0.15],
-    ['app.conf', 0.00003],
-  ];
-  const items = entries.map(([name, n]) => ({ name, size: Math.round(n * GiB), directory: !!folders[path] }));
-  return { items, total: items.reduce((n, item) => n + item.size, 0), path };
-}
+
 export function showSpace(g, h) {
-  const { esc, i, modal, overlay, bytes, request, demo } = h;
+  const { esc, i, modal, overlay, bytes, request } = h;
   modal(
     'Folder sizes',
     `<div class="hr hr-space"><div class="sub">${esc(g.type === 'node' ? g.node + ' · Host' + (hostName(h) && hostName(h) !== 'root' ? ' · As ' + hostName(h) : '') : name(g) + ' · ' + machine(g) + ' · ' + g.node)}</div><section></section></div>`,
@@ -1116,19 +1042,17 @@ export function showSpace(g, h) {
     progress.innerHTML = '<div class="hr-placeholder" role="status">Reading folder entries…</div>';
     async function read(restart = false) {
       if (!current()) return;
-      if (document.hidden && !demo) {
+      if (document.hidden) {
         wake = setTimeout(() => read(restart), 1000);
         return;
       }
       try {
-        const data = demo
-          ? demoSpace(path)
-          : await request('/api/space', {
-              ...h.target(g),
-              path,
-              watch: true,
-              ...(restart ? { refresh: true } : {}),
-            });
+        const data = await request('/api/space', {
+          ...h.target(g),
+          path,
+          watch: true,
+          ...(restart ? { refresh: true } : {}),
+        });
         if (!current()) return;
         render(data);
         if (data.running) {
@@ -1153,35 +1077,7 @@ const lastUpdates = new Map();
 export function clearUpdates() {
   lastUpdates.clear();
 }
-function packageSample(g) {
-  const packages =
-    g.vmid === 103
-      ? []
-      : [
-          { name: 'openssl:amd64', installed: '3.0.15-1', candidate: '3.0.16-1', security: true },
-          { name: 'curl:amd64', installed: '7.88.1-10', candidate: '7.88.1-11', held: true },
-        ];
-  return {
-    checked: now(),
-    inventory: [['apt:amd64', '2.6.1'], ['tar:amd64', '1.34-2'], ...packages.map((p) => [p.name, p.installed])],
-    installedCount: packages.length + 2,
-    metadata: now() - (g.vmid === 103 ? 275000 : 9300),
-    metadataState: g.vmid === 103 ? 'stale' : 'fresh',
-    verified: g.vmid !== 103,
-    packageCount: packages.length,
-    packages,
-    history: [
-      {
-        name: 'tar:amd64',
-        date: new Date(Date.now() - 86400000).toISOString().slice(0, 19).replace('T', ' '),
-        from: '1.34-1',
-        to: '1.34-2',
-      },
-    ],
-    historyAvailable: true,
-    historyCount: 1,
-  };
-}
+
 function verification(r) {
   const list = [];
   if (!r.metadata || r.metadataState === 'missing')
@@ -1199,10 +1095,83 @@ function verification(r) {
     list.push('APT could not verify the local package versions. Check the machine’s package database.');
   return list;
 }
+
+// Compact, local-only probe reports stay in memory for this sign-in.
+const reportStale = (r) =>
+  !r.metadata ||
+  r.metadataState !== 'fresh' ||
+  now() - r.metadata > 172800 ||
+  !r.checked ||
+  now() - r.checked > 86400;
+const reportIssue = (r) => !!r && (r.error || reportStale(r) || !r.verified || r.partial);
+const sourceName = (s) => [s.origin, s.archive].filter(Boolean).join(' · ') || 'Unnamed repository';
+function packageDetails(r) {
+  const held = new Set(r.holds || []);
+  const updates = new Map();
+  const sources = new Map();
+  const issues = new Map();
+  for (const msg of r.issues || []) {
+    const [pkg, description] = msg.split(' · ');
+    if (description) issues.set(pkg, description);
+  }
+  for (const p of r.packages) {
+    if (p.held) held.add(p.name);
+    const repos = (r.provenance?.[p.name] || []).map((n) => r.sources?.[n]).filter(Boolean);
+    // An older host helper only knows whether an issue was detected. It
+    // cannot report repository details, so avoid inventing a source or trust.
+    const trust = repos.some((s) => s.trusted) ? 'Trusted' : repos.length ? 'Untrusted' : 'Unknown';
+    const note = [
+      p.security ? 'Security' : '',
+      p.held ? 'Held' : '',
+      issues.has(p.name) || trust === 'Untrusted' ? 'Verify' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const source = repos.map(sourceName).join(', ');
+    const entry = {
+      name: p.name,
+      security: !!p.security,
+      held: !!p.held,
+      verify: issues.has(p.name) || trust === 'Untrusted',
+      update: true,
+      source,
+      trust,
+      notes: note,
+    };
+    updates.set(p.name, { ...entry, cells: [p.name, p.installed, p.candidate, note || '—'] });
+    sources.set(p.name, { ...entry, cells: [p.name, p.candidate, source || 'Not reported', trust] });
+  }
+  const installed = (r.inventory || []).map(([pkg, v]) => {
+    const update = updates.get(pkg);
+    const state = [
+      held.has(pkg) ? 'Held' : '',
+      update?.security ? 'Security' : '',
+      update?.cells[2],
+      issues.has(pkg) ? 'Verify' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    return {
+      name: pkg,
+      update: !!update,
+      security: !!update?.security,
+      held: held.has(pkg),
+      verify: issues.has(pkg),
+      cells: [pkg, v, state || '—'],
+    };
+  });
+  const history = (r.history || []).map((p) => ({
+    name: p.name,
+    install: p.from === '<none>',
+    cells: [p.name, p.from === '<none>' ? 'New install' : p.from, p.to, p.date],
+  }));
+  return { available: [...updates.values()], installed, history, sources: [...sources.values()] };
+}
+
 function updatePage(root, h, active) {
-  const { i, esc, currentNode, demo, request, target } = h;
-  const node = currentNode();
-  const includeContainers = canUseSudo(h);
+  const { i, esc, currentNode, request, target } = h;
+  const node = currentNode(),
+    includeContainers = canUseSudo(h);
   const machines = [
     { type: 'node', node },
     ...h
@@ -1213,29 +1182,188 @@ function updatePage(root, h, active) {
       .sort((a, b) => a.vmid - b.vmid),
   ];
   const label = (g) => (g.vmid ? name(g) + ' · ' + machine(g) : node + ' · Host');
-  const key = (g) => JSON.stringify([h.user(), demo, node, g.vmid || null, g.name]);
+  const key = (g) => JSON.stringify([h.user(), false, node, g.vmid || null, g.name]);
+  const results = (g) => lastUpdates.get(key(g));
+  const headings = {
+    available: ['Package', 'Installed', 'Available', 'Notes'],
+    installed: ['Package and architecture', 'Installed version', 'Candidate / status'],
+    history: ['Package', 'Previous', 'Installed then', 'Machine time'],
+    sources: ['Package', 'Candidate', 'APT source', 'Trust'],
+  };
+  const tabs = {
+    available: 'Available',
+    installed: 'Installed',
+    history: 'Update history',
+    sources: 'Sources',
+  };
+  const modes = Object.keys(tabs);
+  const $ = (s) => root.querySelector(s);
+  const picker = (id, title, options) =>
+    `<div class="select"><select id="${id}" aria-label="${title}">${Object.entries(options)
+      .map(([key, value]) => `<option value="${esc(key)}">${esc(value)}</option>`)
+      .join('')}</select>${i('ChevronDown', 14)}</div>`;
+  const nodes = Object.fromEntries(
+    [node, ...(h.nodes?.() || []).filter((n) => n.status === 'online').map((n) => n.node)].map((n) => [n, n]),
+  );
   let pending = null,
     selected = 0,
     stop = false,
     mode = 'available',
     progress = '',
-    shown = [];
-  const $ = (s) => root.querySelector(s);
-  root.innerHTML = `<section class="card hr-section">
- <div class="panelhead"><div><h2>Package updates</h2><small>${includeContainers ? 'Host and running containers' : 'Host only'} · Debian and Ubuntu</small></div><div class="controls">
- ${action('checkAll', i('RefreshCw', 15) + 'Check all')}${action('stop', 'Stop after this machine', 'hidden')}</div></div>
- ${note(h, 'Reads each machine’s local APT index and compares it with installed packages. No downloads or installations. Index times are estimates.')}
- <div class="hr-summary" role="status"></div><div class="hr-update-grid"><div class="hr-machines"></div><div class="hr-update-main">
- <div class="panelhead"><h2></h2>${action('checkOne', 'Check now')}</div>
- <div class="hr-info"></div>
- <div class="hr-toolbar">${action('available', 'Available', 'aria-pressed="true"')}${action('installed', 'Installed', 'aria-pressed="false"')}${action('history', 'Update history', 'aria-pressed="false"')}${find(h, 'Search packages')}${action('copyPkgs', i('Copy', 14) + 'Copy')}</div>
- <div class="hr-scroll"><div class="hr-versions" tabindex="0" aria-label="Package list"></div>
- <input type="range" class="hr-jump" min="0" max="10000" value="0" aria-label="Scroll through packages" hidden></div>
- </div></div></section>`;
-  const search = $('input');
-  const jump = $('.hr-jump'),
-    list = $('.hr-versions');
-  // Linux overlay scrollbars can be very thin and disappear when idle.
+    shown = [],
+    visible = [],
+    report = null,
+    rows = null,
+    detailsKey = '',
+    generation = 0;
+  root.innerHTML = `<section class="card hr-section hr-plan hr-updates">
+    <div class="panelhead">
+     <div class="controls"><h2>Package updates</h2>${Object.keys(nodes).length > 1 ? picker('updatesNode', 'Node', nodes) : `<span class="hr-host">${esc(node)}</span>`}</div>
+     <div class="controls">${action('stop', 'Stop after this machine', 'hidden')}${action('checkRemaining', 'Check unchecked')}<button type="button" data-hr="checkAll" class="primary">${i('RefreshCw', 15)}Check all</button></div>
+    </div>
+    <div class="hr-counts hr-coverage" aria-label="Filter machines by package status"></div>
+    <div class="hr-summary hr-check-status" role="status"></div>
+    <div class="hr-update-grid">
+     <div class="hr-targets">
+      <div class="hr-target-controls">${find(h, 'Machine or ID')}${picker('updateScope', 'Machine status', { all: 'All machines', updates: 'Updates found', security: 'Security updates', held: 'Held packages', verify: 'Needs verification', failed: 'Check failed', unchecked: 'Not checked' })}</div>
+      <div class="hr-machines" aria-label="Machines">
+       ${machines.map((g, idx) => `<button type="button" class="hr-check" data-machine="${idx}" data-check-id="${g.vmid || 0}">${i(g.vmid ? 'Box' : 'Server', 16)}<span>${esc(label(g))}<small></small></span></button>`).join('')}
+       <div class="hr-empty" hidden>No matching machines.</div>
+      </div>
+     </div>
+     <div class="hr-update-main">
+      <div class="panelhead"><h2></h2><div class="controls">${action('inspect', 'Details')}${action('terminal', i('SquareTerminal', 15) + 'Console')}${action('checkOne', i('RefreshCw', 14) + 'Check now')}</div></div>
+      <div class="hr-info"></div>
+      <div class="hr-toolbar hr-pkg-tabs">${modes.map((tab) => action(tab, tabs[tab])).join('')}</div>
+      <div class="hr-toolbar hr-pkg-filters">${find(h, 'Package, version or source')}<span class="hr-pkg-options"></span>${picker('updateSort', 'Sort packages', { default: 'Recommended', name: 'Name A–Z', reverse: 'Name Z–A' })}${action('copyPkgs', i('Copy', 14) + 'Copy filtered')}</div>
+      <div class="hr-scroll"><div class="hr-versions" tabindex="0" aria-label="Package list"></div><input type="range" class="hr-jump" min="0" max="10000" value="0" aria-label="Scroll through packages" hidden></div>
+      <details class="hr-commands"><summary>${i('SquareTerminal', 15)}Commands for <span></span></summary>
+       <p>Copy and run on the selected machine. Atlas never runs these commands for you. Updating the package lists uses the network and needs root privileges. Check again after it finishes.</p>
+       ${[
+         ['Refresh package lists', 'apt-get update'],
+         ['Preview upgrades and removals', 'apt-get -s dist-upgrade'],
+         ['Inspect source priorities', 'apt-cache policy'],
+         ['Show held packages', 'apt-mark showhold'],
+       ]
+         .map(
+           ([title, cmd]) =>
+             `<div><span>${title}</span><code>${cmd}</code>${action('copyCommand', i('Copy', 15), 'aria-label="Copy ' + cmd + '"')}</div>`,
+         )
+         .join('')}
+      </details>
+     </div>
+    </div>
+   </section>`;
+  const cards = [...root.querySelectorAll('.hr-check')],
+    machineSearch = $('.hr-targets input'),
+    scope = $('#updateScope'),
+    search = $('.hr-pkg-filters input'),
+    sort = $('#updateSort'),
+    list = $('.hr-versions'),
+    jump = $('.hr-jump');
+  const button = (act) => $('[data-hr="' + act + '"]');
+  if ($('#updatesNode')) {
+    $('#updatesNode').value = node;
+    $('#updatesNode').onchange = (e) => h.go('updates', { node: e.target.value });
+  }
+  const brief = (r) => {
+    if (!r) return 'Not checked';
+    if (r.error) return 'Check failed';
+    if (reportIssue(r)) return 'Needs verification' + (r.packageCount ? ' · ' + r.packageCount + ' found' : '');
+    const security = r.packages.filter((p) => p.security).length;
+    return r.packageCount + ' available' + (security ? ' · ' + security + ' security' : '');
+  };
+  const matches = (r, filter) => {
+    if (filter === 'all') return true;
+    if (filter === 'unchecked') return !r;
+    if (filter === 'failed') return !!r?.error;
+    if (filter === 'verify') return !!reportIssue(r);
+    if (!r || r.error) return false;
+    if (filter === 'updates') return r.packageCount > 0;
+    if (filter === 'held') return !!r.holds?.length || r.packages.some((p) => p.held);
+    return r.packages.some((p) => p.security);
+  };
+  function targets() {
+    const reports = machines.map(results),
+      checked = reports.filter((r) => r && !r.error).length;
+    const machineQuery = machineSearch.value.toLowerCase().trim();
+    visible = [];
+    for (const [idx, g] of machines.entries()) {
+      const b = cards[idx],
+        r = reports[idx];
+      b.hidden = !matches(r, scope.value) || !label(g).toLowerCase().includes(machineQuery);
+      if (!b.hidden) visible.push(idx);
+      b.setAttribute('aria-pressed', String(idx === selected));
+      b.classList.toggle('hr-checking', idx === pending);
+      const state = b.querySelector('small');
+      state.className = r?.error ? 'hr-red' : reportIssue(r) || r?.packageCount ? 'hr-amber' : r ? 'hr-green' : '';
+      state.textContent = idx === pending ? 'Checking…' : brief(r);
+    }
+    $('.hr-machines .hr-empty').hidden = !!visible.length;
+    const totals = [
+      ['all', 'Checked', checked + ' / ' + machines.length],
+      ['updates', 'With updates'],
+      ['security', 'Security updates'],
+      ['held', 'With holds'],
+      ['verify', 'Needs verification'],
+    ];
+    $('.hr-coverage').innerHTML = totals
+      .map(
+        ([id, text, count]) =>
+          `<button type="button" data-scope="${id}" aria-pressed="${scope.value === id}"><b>${count ?? reports.filter((r) => matches(r, id)).length}</b>${text}</button>`,
+      )
+      .join('');
+    $('.hr-check-status').textContent =
+      progress ||
+      (visible.length < cards.length ? 'Showing ' + visible.length + ' of ' + cards.length + ' · ' : '') +
+        (includeContainers ? 'Host and running LXCs' : 'Host only') +
+        ' · Local Debian and Ubuntu APT lists. No downloads or installations.';
+    button('checkAll').disabled = pending != null || !visible.length;
+    button('checkAll').lastChild.textContent = visible.length === machines.length ? 'Check all' : 'Check filtered';
+    button('checkRemaining').hidden =
+      pending != null || !visible.some((idx) => !reports[idx]) || !reports.some(Boolean);
+    button('stop').hidden = pending == null;
+    button('stop').disabled = stop;
+    button('checkOne').disabled = pending != null;
+  }
+  function info(g, r) {
+    $('.hr-update-main h2').textContent = label(g);
+    $('.hr-commands summary span').textContent = label(g);
+    button('inspect').hidden = !g.vmid;
+    button('terminal').hidden = g.vmid ? !h.canMachine?.(g.vmid, 'console') : !h.canHostShell?.(node);
+    const box = $('.hr-info');
+    if (!r || r.error) {
+      box.innerHTML = r?.error
+        ? `<div class="hr-why"><strong>Check failed</strong><p>${esc(r.error)}</p>${h.go ? action('cluster', 'Check host connection') : ''}</div>`
+        : note(
+            h,
+            selected === pending
+              ? 'Inspecting installed versions and package lists…'
+              : 'Choose Check now to compare installed versions with the local APT lists. Choose Check all to scan one machine at a time.',
+          );
+      return;
+    }
+    const review = reportIssue(r);
+    const title =
+      r.metadataState === 'missing'
+        ? 'Package index missing'
+        : r.packageCount
+          ? r.packageCount + (review ? ' candidates in cached lists' : ' available')
+          : review
+            ? 'Update status uncertain'
+            : 'No newer versions in local lists';
+    const why = verification(r);
+    if (r.packageCount > r.packages.length)
+      why.push(
+        'Showing ' +
+          r.packages.length +
+          ' of ' +
+          r.packageCount +
+          ' candidates. Check this machine directly for the rest.',
+      );
+    box.innerHTML = `<div class="hr-meta"><strong class="${review ? 'hr-amber' : r.packageCount ? '' : 'hr-green'}">${title}</strong><small>Checked ${esc(stamp(r.checked))} · ${r.metadataBasis === 'index' ? 'Newest package index' : 'Index estimate'} ${esc(stamp(r.metadata))}</small></div>
+      ${why.length ? `<div class="hr-why"><strong>Needs verification</strong><ul>${why.map((msg) => '<li>' + esc(msg) + '</li>').join('')}</ul>${action('showCommands', 'View commands')}${action('copyIssues', 'Copy reasons')}</div>` : ''}`;
+  }
   function syncScroll() {
     const span = list.scrollHeight - list.clientHeight;
     jump.hidden = span <= 1;
@@ -1248,154 +1376,154 @@ function updatePage(root, h, active) {
     syncScroll();
   };
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncScroll).observe(list);
-  const stale = (r) => r.metadataState !== 'fresh' || now() - r.metadata > 172800 || now() - r.checked > 86400;
-  const count = (r) => (r?.packageCount === 1 ? '1 available' : r?.packageCount + ' available');
-  function draw() {
-    if (!active()) return;
-    const current = machines[selected],
-      r = lastUpdates.get(key(current));
-    const checks = machines.map((g) => lastUpdates.get(key(g)));
-    const checked = checks.filter((r) => r && !r.error).length;
-    $('.hr-summary').textContent = progress || checked + ' of ' + machines.length + ' checked in this session';
-    $('[data-hr="checkAll"]').disabled = pending != null;
-    $('[data-hr="stop"]').hidden = pending == null;
-    $('[data-hr="checkOne"]').disabled = pending != null;
-    $('.hr-machines').innerHTML = machines
-      .map((g, idx) => {
-        const result = checks[idx];
-        const desc =
-          idx === pending
-            ? 'Checking…'
-            : !result
-              ? 'Not checked'
-              : result.error
-                ? 'Unavailable'
-                : stale(result) || !result.verified
-                  ? 'Needs verification'
-                  : count(result);
-        return `<button type="button" class="hr-check" data-machine="${idx}" data-check-id="${g.vmid || 0}" aria-pressed="${selected === idx}">${i(g.vmid ? 'Box' : 'Server', 15)}<span>${esc(label(g))}<small class="${result && (result.error || !result.verified || stale(result) || result.packageCount) ? 'hr-amber' : ''}">${desc}</small></span></button>`;
-      })
-      .join('');
-    $('.hr-update-main h2').textContent = label(current);
-    const valid = r && !r.error;
-    $('.hr-info').innerHTML = !valid
-      ? note(
-          h,
-          esc(
-            r?.error ||
-              (pending === selected ? 'Checking versions…' : 'Choose Check now to inspect this machine.'),
-          ),
-        )
-      : `<div class="hr-meta"><strong>${r.metadataState === 'missing' ? 'Package index missing' : r.packageCount ? count(r) + (stale(r) || !r.verified ? ' in cached lists' : '') : stale(r) || !r.verified ? 'Update status uncertain' : 'No newer versions in local lists'}</strong>
- <small>Checked ${esc(stamp(r.checked))} · Index ${esc(stamp(r.metadata))}</small></div>
- ${
-   stale(r) || !r.verified
-     ? '<div class="hr-why"><strong>Needs verification</strong><ul>' +
-       verification(r)
-         .map((v) => '<li>' + esc(v) + '</li>')
-         .join('') +
-       '</ul></div>'
-     : ''
- }`;
-    const history = mode === 'history',
-      installed = mode === 'installed';
-    for (const tab of ['available', 'installed', 'history'])
-      $('[data-hr="' + tab + '"]').setAttribute('aria-pressed', String(mode === tab));
-    $('[data-hr="installed"]').textContent = 'Installed' + (valid ? ' · ' + (r.inventory || []).length : '');
-    $('[data-hr="copyPkgs"]').disabled = !valid;
-    search.disabled = !valid;
-    const section = $('.hr-versions');
-    if (!valid) {
-      section.report = null;
-      section.replaceChildren();
+  function resetFilters() {
+    const opts = {
+      available: { all: 'All updates', security: 'Security', held: 'Held', verify: 'Needs verification' },
+      installed: {
+        all: 'All installed',
+        update: 'Update found',
+        held: 'Held',
+        security: 'Security',
+        verify: 'Needs verification',
+      },
+      history: { all: 'All changes', install: 'New installs', upgrade: 'Upgrades' },
+      sources: { all: 'All sources', Trusted: 'Trusted', Untrusted: 'Untrusted', Unknown: 'Unknown' },
+    }[mode];
+    $('.hr-pkg-options').innerHTML = picker('packageFilter', 'Package filter', opts);
+    $('#packageFilter').onchange = renderList;
+    search.value = '';
+    sort.value = 'default';
+  }
+
+  function renderList() {
+    const version = ++generation;
+    const all = rows?.[mode] || [];
+    for (const tab of modes) {
+      const tabButton = button(tab);
+      tabButton.setAttribute('aria-pressed', String(mode === tab));
+      tabButton.textContent = tabs[tab] + (rows && tab !== 'sources' ? ' · ' + rows[tab].length : '');
+    }
+    $('.hr-pkg-filters').hidden = !rows;
+    list.classList.toggle('hr-installed', mode === 'installed');
+    list.dataset.mode = mode;
+    list.scrollTop = 0;
+    shown = [];
+    if (!rows) {
+      list.replaceChildren();
       jump.hidden = true;
       return;
     }
-    if (section.report === r && section.mode === mode && section.query === search.value) {
-      $('[data-hr="copyPkgs"]').disabled = !shown.length;
-      return;
+    const query = search.value.trim().toLowerCase().split(/\s+/).filter(Boolean),
+      filter = $('#packageFilter').value;
+    shown = all.filter((row) => {
+      if (
+        filter !== 'all' &&
+        !(mode === 'sources' ? row.trust === filter : filter === 'upgrade' ? !row.install : row[filter])
+      )
+        return false;
+      if (!query.length) return true;
+      const text = (row.cells.join(' ') + ' ' + (row.source || '') + ' ' + (row.notes || '')).toLowerCase();
+      return query.every((term) => text.includes(term));
+    });
+    if (sort.value !== 'default') {
+      const direction = sort.value === 'reverse' ? -1 : 1;
+      shown.sort((a, b) => direction * a.name.localeCompare(b.name));
     }
-    section.mode = mode;
-    section.report = r;
-    section.query = search.value;
-    section.scrollTop = 0;
-    const data = installed ? r.inventory || [] : history ? r.history : r.packages;
-    section.classList.toggle('hr-installed', installed);
-    const titles = installed
-      ? ['Package and architecture', 'Installed version']
-      : history
-        ? ['Package', 'Previous', 'Installed then', 'Machine time']
-        : ['Package', 'Installed', 'Available', 'Notes'];
-    shown = installed
-      ? data.filter((row) => row.join(' ').toLowerCase().includes(search.value.toLowerCase().trim()))
-      : data
-          .map((p) =>
-            history
-              ? [p.name, p.from, p.to, p.date]
-              : [
-                  p.name,
-                  p.installed,
-                  p.candidate,
-                  [p.security ? 'Security' : '', p.held ? 'Held' : ''].filter(Boolean).join(' · ') || '—',
-                ],
-          )
-          .filter((row) => row.join(' ').toLowerCase().includes(search.value.toLowerCase().trim()));
-    $('[data-hr="copyPkgs"]').disabled = !shown.length;
-    section.innerHTML =
-      `<div class="hr-row hr-columns">${titles.map((v) => '<span>' + v + '</span>').join('')}</div>` +
-      (shown
-        .slice(0, installed ? shown.length : 200)
-        .map(
-          (row) =>
-            `<div class="hr-row">${row.map((v, j) => `<span data-label="${titles[j]}">${esc(v)}</span>`).join('')}</div>`,
-        )
-        .join('') ||
-        empty(
-          history && !r.historyAvailable
-            ? 'The dpkg log is unavailable.'
-            : search.value
-              ? 'No matching packages.'
-              : history
-                ? 'No recent upgrades in the current log.'
-                : 'No available versions to display.',
-        )) +
-      (installed
-        ? note(
-            h,
-            'Showing ' +
-              shown.length +
-              ' of ' +
-              data.length +
-              ' installed packages. Search by name or version. ' +
-              (r.installedCount > data.length
-                ? 'Inventory limited to ' + data.length + ' of ' + r.installedCount + ' installed packages.'
-                : ''),
-          )
-        : history
-          ? note(
-              h,
-              'Recent upgrades from the current dpkg log. ' +
-                (r.historyTruncated ? 'Showing the newest ' + data.length + ' entries.' : ''),
-            )
-          : r.packageCount > data.length
-            ? note(h, 'Showing ' + data.length + ' of ' + r.packageCount + ' candidates.')
-            : '');
-    syncScroll();
+    button('copyPkgs').disabled = !shown.length;
+    const labels = headings[mode];
+    let caption =
+      shown.length +
+      ' of ' +
+      all.length +
+      ' ' +
+      {
+        installed: 'installed packages',
+        available: 'candidates',
+        history: 'recorded changes',
+        sources: 'candidates',
+      }[mode] +
+      '. ';
+    if (mode === 'history')
+      caption +=
+        'Current dpkg log in machine time. Entries record actions, not completion.' +
+        (report.historyTruncated ? ' Showing the newest recorded entries only.' : '');
+    if (mode === 'installed' && report.installedCount > all.length)
+      caption += 'Missing ' + (report.installedCount - all.length) + ' unreadable entries.';
+    if (mode === 'available' && report.packageCount > all.length)
+      caption += 'Only ' + all.length + ' of ' + report.packageCount + ' returned.';
+    if (mode === 'sources')
+      caption +=
+        report.metadataBasis !== 'index'
+          ? 'This host helper does not report source details. Inspect the local APT policy.'
+          : 'APT trust for each candidate. A trusted source does not guarantee current package lists.';
+    const emptyText = all.length
+      ? 'No matches. Clear the search or change the filter.'
+      : mode === 'history'
+        ? report.historyAvailable
+          ? 'No recent installations or upgrades.'
+          : 'The dpkg log is unavailable.'
+        : mode === 'installed'
+          ? 'No installed inventory was returned.'
+          : reportIssue(report)
+            ? 'No candidates returned. Verify the package lists before relying on this result.'
+            : 'No newer versions in the local lists.';
+    list.innerHTML =
+      `<div class="hr-result-count">${esc(caption)}</div><div class="hr-row hr-columns">${labels.map((label) => '<span>' + label + '</span>').join('')}</div>` +
+      (shown.length ? '' : empty(emptyText));
+    // Keep the full inventory searchable and copyable immediately. Spread very
+    // large DOM insertions over frames, cancelling if the target or filter changes.
+    const batch = shown.length > 4000 ? 500 : 4000;
+    function append(start) {
+      if (generation !== version || !active()) return;
+      const end = Math.min(start + batch, shown.length);
+      const html = shown
+        .slice(start, end)
+        .map((row, index) => {
+          const tone = row.verify || row.trust === 'Untrusted' ? 'hr-red' : row.security ? 'hr-amber' : '';
+          const cells = row.cells.map((value, j) => {
+            const markup =
+              j === 0 && mode !== 'installed'
+                ? `<button type="button" title="Inspect package" class="hr-package" data-package="${start + index}">${esc(value)}</button>`
+                : esc(value);
+            return `<span data-label="${labels[j]}" class="${j === row.cells.length - 1 ? tone : ''}">${markup}</span>`;
+          });
+          return `<div class="hr-row">${cells.join('')}</div>`;
+        })
+        .join('');
+      list.insertAdjacentHTML('beforeend', html);
+      syncScroll();
+      if (end < shown.length) requestAnimationFrame(() => append(end));
+    }
+    append(0);
   }
-  async function run(targets) {
-    if (pending != null) return;
+  function draw() {
+    if (!active()) return;
+    targets();
+    const g = machines[selected],
+      r = results(g);
+    info(g, r);
+    // Progress on another machine must not rebuild a large, scrolled list.
+    if (detailsKey === key(g) && report === r) return;
+    detailsKey = key(g);
+    report = r;
+    rows = r && !r.error ? packageDetails(r) : null;
+    renderList();
+  }
+  async function run(indices) {
+    if (pending !== null) return;
     stop = false;
-    for (const idx of targets) {
+    let step = 0;
+    for (const idx of indices) {
       if (stop || !active()) break;
       const g = machines[idx];
       pending = idx;
-      progress = 'Checking ' + label(g) + '…';
+      progress = `Checking ${label(g)} · ${++step} of ${indices.length}`;
       draw();
       let data;
       try {
-        data = demo ? packageSample(g) : await request('/api/updates', target(g));
+        data = await request('/api/updates', target(g));
       } catch (e) {
-        data = { error: e.message };
+        data = { error: e.message || 'This check did not complete.' };
       }
       if (!active()) return;
       lastUpdates.set(key(g), data);
@@ -1404,56 +1532,103 @@ function updatePage(root, h, active) {
     progress = '';
     draw();
   }
-  search.oninput = () => {
-    $('.hr-versions').scrollTop = 0;
+  function choose(idx) {
+    selected = idx;
+    resetFilters();
+    detailsKey = '';
+    if (!results(machines[idx]) && pending === null) return run([idx]);
     draw();
-  };
+  }
+  function narrow() {
+    targets();
+    if (visible.length && !visible.includes(selected)) {
+      selected = visible[0];
+      detailsKey = '';
+      resetFilters();
+      draw();
+    }
+  }
+  search.oninput = sort.onchange = renderList;
+  machineSearch.oninput = scope.onchange = narrow;
   root.onclick = (e) => {
     const b = e.target.closest('button');
-    if (!b) return;
-    if (b.dataset.machine != null) {
-      selected = Number(b.dataset.machine);
-      search.value = '';
-      if (mode === 'installed' && !lastUpdates.has(key(machines[selected])) && pending == null)
-        return run([selected]);
-      draw();
-      return;
+    if (!b || b.disabled || !active()) return;
+    if (b.dataset.machine != null) return choose(Number(b.dataset.machine));
+    if (b.dataset.scope) {
+      scope.value = b.dataset.scope;
+      machineSearch.value = '';
+      return narrow();
     }
-    const a = b.dataset.hr;
+    if (b.dataset.package != null) {
+      const row = shown[Number(b.dataset.package)];
+      if (!row) return;
+      // Jump directly between a candidate and the source details for it.
+      mode = mode === 'available' ? 'sources' : 'installed';
+      resetFilters();
+      search.value = row.name;
+      return renderList();
+    }
+    const a = b.dataset.hr,
+      g = machines[selected];
+    if (a === 'checkAll') return run([...visible]);
+    if (a === 'checkRemaining') return run(visible.filter((idx) => !results(machines[idx])));
     if (a === 'checkOne') return run([selected]);
-    if (a === 'checkAll') return run(machines.map((_, idx) => idx));
     if (a === 'stop') {
       stop = true;
       progress = 'Stopping after this machine…';
-      draw();
+      return targets();
+    }
+    if (a === 'inspect') return h.showGuest(g);
+    if (a === 'terminal') return g.vmid ? h.openMachine(g.vmid, 'console') : h.hostShell(node);
+    if (a === 'cluster')
+      return h.connectNode && h.config?.().configuredNodes?.includes(node)
+        ? h.connectNode(node)
+        : h.go('cluster', { node });
+    if (a === 'showCommands') {
+      const el = $('.hr-commands');
+      el.open = true;
+      el.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (['installed', 'history', 'available'].includes(a)) {
-      mode = a;
-      $('.hr-versions').scrollTop = 0;
-      search.value = '';
-      if (!lastUpdates.get(key(machines[selected])) && pending == null) return run([selected]);
-      draw();
-      return;
-    }
-    if (a === 'copyPkgs') {
-      const g = machines[selected],
-        data = lastUpdates.get(key(g));
+    if (a === 'copyCommand') return copy(b.parentElement.querySelector('code').textContent, h, b.parentElement);
+    if (a === 'copyIssues')
       return copy(
         label(g) +
           ' · ' +
-          mode +
-          ' · ' +
-          stamp(data.checked) +
-          ' · Index ' +
-          stamp(data.metadata) +
-          (stale(data) || !data.verified ? ' (unverified)\n' + verification(data).join('\n') : '') +
+          stamp(report.checked) +
           '\n' +
-          shown.map((row) => row.join('\t')).join('\n'),
+          [...$('.hr-why').querySelectorAll('li')].map((el) => el.textContent).join('\n'),
+        h,
+        root,
+      );
+    if (modes.includes(a)) {
+      mode = a;
+      resetFilters();
+      if (!results(g) && pending == null) return run([selected]);
+      return renderList();
+    }
+    if (a === 'copyPkgs' && rows) {
+      const details = reportIssue(report) ? ' (unverified)\n' + verification(report).join('\n') : '';
+      return copy(
+        node +
+          ' · ' +
+          label(g) +
+          ' · ' +
+          tabs[mode] +
+          ' · ' +
+          stamp(report.checked) +
+          ' · Index ' +
+          stamp(report.metadata) +
+          details +
+          '\n' +
+          headings[mode].join('\t') +
+          '\n' +
+          shown.map((row) => row.cells.join('\t')).join('\n'),
         h,
         root,
       );
     }
   };
+  resetFilters();
   draw();
 }

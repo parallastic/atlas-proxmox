@@ -1,3 +1,4 @@
+import { showInfrastructure } from './infrastructure.js';
 import { isOwner, hasHostAccess, hostName, canUseSudo } from './access.js';
 const inspect = (h, view, node = h.currentNode(), extra = {}) =>
   h.request('/api/operations', { view, node, ...extra });
@@ -65,9 +66,7 @@ export async function showMetric(key, h) {
             ['Total', bytes(total)],
             [
               'Available',
-              disk
-                ? bytes(fs.avail ?? fs.free ?? (h.demo ? total - used : undefined))
-                : bytes(mem.available ?? mem.free ?? total - used),
+              disk ? bytes(fs.avail ?? fs.free ?? undefined) : bytes(mem.available ?? mem.free ?? total - used),
             ],
           ]
         : [
@@ -129,16 +128,7 @@ export async function showMetric(key, h) {
     status.textContent = 'Checking current readings…';
     const [inventory, details] = await Promise.allSettled([
       h.request('/api/resources'),
-      h.demo
-        ? {
-            cpuinfo: { model: 'Sample CPU', cores: 8, sockets: 1 },
-            wait: 0.011,
-            loadavg: [2.32, 2.41, 2.15],
-            swap: { used: 0, total: 4 * gb },
-          }
-        : isOwner(h)
-          ? inspect(h, 'status', node)
-          : {},
+      isOwner(h) ? inspect(h, 'status', node) : {},
     ]);
     if (!active()) return;
     refresh.disabled = false;
@@ -153,38 +143,10 @@ export async function showMetric(key, h) {
   refresh.onclick = sample;
   await sample();
 }
-function example(view, node, h) {
-  if (view === 'cluster')
-    return {
-      membership: h.nodes().map((n) => ({ name: n.node, online: 1, type: 'node' })),
-      ha: [],
-      replication: [],
-    };
-  if (view === 'network')
-    return {
-      links: [
-        { iface: 'vmbr0', type: 'bridge', active: 1, autostart: 1, cidr: '192.0.2.4/24', bridge_ports: 'eno1' },
-        { iface: 'eno1', type: 'eth', active: 1, autostart: 1 },
-      ],
-    };
-  if (view === 'system')
-    return {
-      units: ['pveproxy', 'pvestatd', 'pvedaemon'].map((service) => ({
-        service,
-        state: 'running',
-        'active-state': 'active',
-        'unit-state': 'enabled',
-      })),
-    };
-  return {
-    cluster: [{ enable: 1, policy_in: 'DROP', policy_out: 'ACCEPT' }],
-    host: [{ enable: 1 }],
-    clusterRules: [],
-    nodeRules: [],
-  };
-}
+
 export async function showOperations(el, view, h) {
-  const { i, esc, currentNode, nodes, guests, bytes, pct, fmtPct, btn, demo } = h;
+  if (view !== 'cluster') return showInfrastructure(el, view, h);
+  const { i, esc, currentNode, nodes, guests, bytes, pct, fmtPct, btn } = h;
   const node = currentNode(),
     account = h.user();
   const active = () => el.isConnected && account === h.user() && node === currentNode();
@@ -204,7 +166,7 @@ export async function showOperations(el, view, h) {
       return `<section class="card op-node" data-node-card="${esc(n.node)}"><div class="op-caption">${btn('node', i('Server', 16) + esc(n.node), 'thin', 'data-node="' + esc(n.node) + '"')}${h.stateBadge(n.status)}</div>
     ${meter('CPU · ' + (n.maxcpu || '—') + ' logical', n.cpu, 1, 'orange')}${meter('RAM · ' + bytes(n.mem) + ' / ' + bytes(n.maxmem), n.mem, n.maxmem, 'purple')}${meter('Root disk · ' + bytes(n.disk) + ' / ' + bytes(n.maxdisk), n.disk, n.maxdisk, 'blue')}
     <div class="op-caption"><small>${running} running</small><small>${h.uptime(n.uptime)}</small></div>
-    <div class="op-links">${nav('Overview', 'overview', n.node)}${nav('Machines', 'guests', n.node)}${nav('Storage', 'storage', n.node)}${(h.config().configuredNodes || []).includes(n.node) && n.status === 'online' ? btn('hostSession', 'Host access', 'thin', 'data-node="' + esc(n.node) + '"') : ''}</div></section>`;
+    <div class="op-links">${nav('Overview', 'overview', n.node)}${nav('Machines', 'guests', n.node)}${nav('Storage', 'storage', n.node)}${isOwner(h) ? nav('Network', 'network', n.node) + nav('Firewall', 'firewall', n.node) + nav('Services', 'system', n.node) : ''}${h.canHostShell?.(n.node) ? btn('openHost', 'Host Shell', 'thin', 'data-node="' + esc(n.node) + '"') : ''}${(h.config().configuredNodes || []).includes(n.node) && n.status === 'online' ? btn('hostSession', 'Host access', 'thin', 'data-node="' + esc(n.node) + '"') : ''}</div></section>`;
     })
     .join('');
   el.innerHTML = `${view === 'cluster' ? '<div class="op-cards">' + cards + '</div>' : ''}<section class="card op-panel"><div class="panelhead"><h2>${esc(summaries[view])}</h2><label class="filter">${i('Search', 15)}<input aria-label="Filter report" placeholder="Filter rows" type="search"></label></div><div data-report><p class="loading">Checking Proxmox…</p></div></section>`;
@@ -232,84 +194,33 @@ export async function showOperations(el, view, h) {
       .join('')}</tbody></table></div>`;
   }
   try {
-    const r = demo ? example(view, node, h) : await inspect(h, view, node);
+    const r = await inspect(h, view, node);
     if (!active()) return;
-    const rules = {
-      pos: '#',
-      enable: 'Enabled',
-      type: 'Direction',
-      action: 'Action',
-      iface: 'Interface',
-      source: 'Source',
-      dest: 'Destination',
-      proto: 'Protocol',
-      sport: 'Source port',
-      dport: 'Dest. port',
-      macro: 'Macro',
-      comment: 'Comment',
-    };
     box.innerHTML =
-      view === 'cluster'
-        ? table('Membership', r.membership, {
-            name: 'Name',
-            type: 'Type',
-            ip: 'Address',
-            nodeid: 'ID',
-            online: 'Online',
-            quorate: 'Quorate',
-          }) +
-          table('High availability', r.ha, {
-            sid: 'Machine',
-            group: 'Group',
-            state: 'Requested state',
-            max_restart: 'Restart limit',
-            max_relocate: 'Relocation limit',
-          }) +
-          table('Replication', r.replication, {
-            id: 'Job',
-            guest: 'Machine',
-            source: 'From',
-            target: 'To',
-            schedule: 'Schedule',
-            rate: 'Rate',
-            disable: 'Disabled',
-          })
-        : view === 'network'
-          ? table('Interfaces', r.links, {
-              iface: 'Name',
-              type: 'Type',
-              active: 'Active',
-              autostart: 'At boot',
-              cidr: 'IPv4',
-              cidr6: 'IPv6',
-              gateway: 'Gateway',
-              bridge_ports: 'Bridge ports',
-              slaves: 'Bond members',
-              mtu: 'MTU',
-              comments: 'Notes',
-            })
-          : view === 'system'
-            ? table('Services', r.units, {
-                service: 'Unit',
-                name: 'Name',
-                state: 'State',
-                'active-state': 'Active state',
-                'unit-state': 'At boot',
-                desc: 'Description',
-              })
-            : table('Datacenter policy', r.cluster, {
-                enable: 'Enabled',
-                policy_in: 'Inbound',
-                policy_out: 'Outbound',
-                policy_forward: 'Forward',
-              }) +
-              table('Node policy', r.host, {
-                enable: 'Enabled',
-                log_level_in: 'Inbound log',
-                log_level_out: 'Outbound log',
-              }) +
-              table('Datacenter rules', r.clusterRules, rules) +
-              table('Node rules', r.nodeRules, rules);
+      table('Membership', r.membership, {
+        name: 'Name',
+        type: 'Type',
+        ip: 'Address',
+        nodeid: 'ID',
+        online: 'Online',
+        quorate: 'Quorate',
+      }) +
+      table('High availability', r.ha, {
+        sid: 'Machine',
+        group: 'Group',
+        state: 'Requested state',
+        max_restart: 'Restart limit',
+        max_relocate: 'Relocation limit',
+      }) +
+      table('Replication', r.replication, {
+        id: 'Job',
+        guest: 'Machine',
+        source: 'From',
+        target: 'To',
+        schedule: 'Schedule',
+        rate: 'Rate',
+        disable: 'Disabled',
+      });
     box.insertAdjacentHTML(
       'beforeend',
       '<p>Read at ' +
@@ -372,7 +283,7 @@ export async function connectHost(node, h) {
 }
 export async function showCapacity(s, h) {
   if (!s || !isOwner(h)) return;
-  const { esc, overlay, demo, bytes, facts } = h;
+  const { esc, overlay, bytes, facts } = h;
   const node = s.node,
     storage = s.storage;
   h.modal(
@@ -391,9 +302,7 @@ export async function showCapacity(s, h) {
     return;
   }
   try {
-    const info = demo
-      ? { size: 112 * gb, available: 55 * gb, free: 24 * gb, device: '/dev/lab/root', mount: '/', limit: 16 }
-      : await inspect(h, 'capacity', node, { storage });
+    const info = await inspect(h, 'capacity', node, { storage });
     if (!modalActive(h, el)) return;
     el.innerHTML = facts([
       ['Backing volume', info.device],
@@ -402,7 +311,7 @@ export async function showCapacity(s, h) {
       ['Volume group free', bytes(info.free)],
       ['Maximum increase', info.limit + ' GiB'],
     ]);
-    if (!info.limit || (!demo && !h.config().growEnabled)) {
+    if (!info.limit || !h.config().growEnabled) {
       el.insertAdjacentHTML(
         'beforeend',
         '<p>' +
@@ -415,7 +324,7 @@ export async function showCapacity(s, h) {
     }
     el.insertAdjacentHTML(
       'beforeend',
-      `<form><label>Increase by (GiB)<input name="amount" type="number" min="1" max="${info.limit}" step="1" required value="1"></label><div class="op-danger"><strong>Permanent change to ${esc(info.device)}</strong><p>This expands the filesystem mounted at ${esc(info.mount)}, including all storage directories sharing it. A failure can interrupt the host. Verify your backup first. Atlas cannot undo the change.</p><p class="op-plan"></p><label>Type <code></code> to confirm<input name="check" autocomplete="off" required></label></div><button class="primary" type="submit" disabled>${demo ? 'Simulate growth' : 'Extend filesystem'}</button><p role="alert"></p></form>`,
+      `<form><label>Increase by (GiB)<input name="amount" type="number" min="1" max="${info.limit}" step="1" required value="1"></label><div class="op-danger"><strong>Permanent change to ${esc(info.device)}</strong><p>This expands the filesystem mounted at ${esc(info.mount)}, including all storage directories sharing it. A failure can interrupt the host. Verify your backup first. Atlas cannot undo the change.</p><p class="op-plan"></p><label>Type <code></code> to confirm<input name="check" autocomplete="off" required></label></div><button class="primary" type="submit" disabled>${'Extend filesystem'}</button><p role="alert"></p></form>`,
     );
     const form = el.querySelector('form'),
       amount = form.elements.amount,
@@ -444,19 +353,14 @@ export async function showCapacity(s, h) {
       b.disabled = amount.disabled = confirm.disabled = true;
       b.textContent = 'Checking volume…';
       try {
-        const result = demo
-          ? {}
-          : await inspect(h, 'grow', node, {
-              storage,
-              token: info.token,
-              amount: amount.valueAsNumber,
-              confirmation: confirm.value,
-            });
-        if (modalActive(h, el))
-          el.textContent = demo
-            ? 'Simulation complete. No disk was modified.'
-            : 'Verified growth to ' + bytes(result.size) + '.';
-        if (!demo) h.refresh();
+        const result = await inspect(h, 'grow', node, {
+          storage,
+          token: info.token,
+          amount: amount.valueAsNumber,
+          confirmation: confirm.value,
+        });
+        if (modalActive(h, el)) el.textContent = 'Verified growth to ' + bytes(result.size) + '.';
+        h.refresh();
       } catch (error) {
         form.querySelector('[role=alert]').textContent = error.message;
         b.textContent = 'Reopen to review';

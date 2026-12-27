@@ -59,7 +59,6 @@ test('protected folders offer downloads without write controls or upload prompts
     empty: passthrough,
     join: passthrough,
     parent: passthrough,
-    demo: false,
     readOnly: () => true,
   });
   const html = ex.frame('/', v) + ex.selection(v, files) + ex.items(v, v.rows(files), '/', false);
@@ -85,7 +84,6 @@ test('adaptive console respects the selected profile and connection', () => {
 
 const connection = {
   account: 'user@pam',
-  demo: false,
   node: 'lab',
   type: 'lxc',
   vmid: 101,
@@ -161,7 +159,6 @@ test('browser folder shortcuts isolate users, identities, machines and backends 
   assert.deepEqual(JSON.parse(rows), [['/opt', 1]]);
   for (const diff of [
     { account: 'reader@pam' },
-    { demo: true },
     { node: 'other' },
     { type: 'qemu' },
     { type: 'node', vmid: 'node:lab' },

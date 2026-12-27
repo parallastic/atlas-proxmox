@@ -1,3 +1,4 @@
+import { isOwner } from './authority.mjs';
 // Relay native Proxmox LXC terminals and opt-in node shells. The browser gets
 // a single-use session ID. Both Proxmox tickets and authentication stay here.
 import { randomBytes } from 'node:crypto';
@@ -21,6 +22,7 @@ const single = Array.from({ length: 256 }, (_, byte) => Buffer.from([48, 58, 49,
 const chunkSize = 2048;
 const fullHeader = Buffer.from('0:' + chunkSize + ':');
 function input(remote, transport, bytes) {
+  if (remote.pty) return remote.pty.write(bytes);
   if (bytes.length === 1) return remote.send(single[bytes[0]]);
   // A single paste may contain many termproxy records. Preserve the short
   // records for older proxies but flush them together in this same turn.
@@ -61,10 +63,23 @@ function control(remote, bytes, window) {
     ![msg.rows, msg.cols].every((n) => Number.isInteger(n) && n > 0 && n <= DIM_LIMIT)
   )
     throw new Error('Invalid resize.');
+  if (remote.pty) return remote.pty.setWindow(msg.rows, msg.cols, 0, 0);
   remote.send('1:' + msg.cols + ':' + msg.rows + ':');
 }
 
-export function createTerminal({ base, ca, app, pve, isActive, getSession, guestPath, check, only, config }) {
+export function createTerminal({
+  base,
+  ca,
+  app,
+  pve,
+  isActive,
+  getSession,
+  guestPath,
+  check,
+  only,
+  config,
+  files,
+}) {
   const streams = new Map();
   const gateway = new WebSocketServer({
     noServer: true,
@@ -94,14 +109,23 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
     check(isActive(session), 401, 'Sign in to open a console.');
     check(config.consoleEnabled, 403, 'Consoles are disabled.');
     const node = target.type === 'node';
-    only(target, node ? ['type', 'node'] : ['type', 'node', 'vmid']);
+    only(target, node ? ['type', 'node'] : ['type', 'node', 'vmid', 'independent']);
+    if ('independent' in target) {
+      check(!node && target.independent === true);
+      check(
+        config.independentShellEnabled && isOwner(session),
+        403,
+        'Independent LXC shells require owner access.',
+      );
+    }
     check(node || target.type === 'lxc');
     if (node) {
       check(typeof target.node === 'string' && /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(target.node));
       check(enabled(node), 403, 'Host shells are disabled.');
     }
     const guest = guestPath(target, node);
-    if (!node) check(!config.consoleBlockedIds?.includes(Number(target.vmid)), 403, 'This console is disabled.');
+    if (!node)
+      check(!config.consoleBlockedIds?.includes(Number(target.vmid)), 403, 'This console is disabled.');
     prune();
     let count = 0;
     for (const entry of streams.values()) if (entry.session.username === session.username) count++;
@@ -114,6 +138,13 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
         await checkNode(session, guest);
         check(isActive(session) && streams.has(id), 401, 'Session expired.');
         check(enabled(node), 403, 'Host shells are disabled.');
+      }
+      if (target.independent) {
+        await files.extraShell(session, target.node, Number(target.vmid), true);
+        check(isActive(session) && streams.has(id), 401, 'Session expired.');
+        entry.connection = { independent: true, host: target.node, vmid: Number(target.vmid) };
+        entry.expires = Date.now() + 30000;
+        return { id };
       }
       // Empty form only. Proxmox chooses the login prompt for the signed-in
       // account. No node shell accepts a command or login from the browser.
@@ -232,8 +263,44 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
         }
       });
 
+      // A second native LXC termproxy can attach to the same dtach session.
+      // A dedicated SSH channel provides a separate PTY and flow control.
+      if (details.independent) {
+        files
+          .extraShell(session, details.host, details.vmid)
+          .then((pty) => {
+            pty.on('error', close);
+            if (ended || !valid() || !config.independentShellEnabled || !isOwner(session)) {
+              pty.close();
+              return close();
+            }
+            remote = {
+              pty,
+              get readyState() {
+                return pty.destroyed ? WebSocket.CLOSED : WebSocket.OPEN;
+              },
+              get bufferedAmount() {
+                return pty.writableLength;
+              },
+              get isPaused() {
+                return pty.isPaused();
+              },
+              pause: () => pty.pause(),
+              resume: () => pty.resume(),
+              terminate: () => pty.close(),
+            };
+            pty.once('close', close);
+            pty.once('end', close);
+            pty.stderr?.resume();
+            receive(Buffer.from('OK'));
+            pty.on('data', receive);
+          })
+          .catch(close);
+        return;
+      }
       try {
-        const path = '/api2/json' + guest + '/vncwebsocket?' + new URLSearchParams({ port, vncticket: ticket });
+        const path =
+          '/api2/json' + guest + '/vncwebsocket?' + new URLSearchParams({ port, vncticket: ticket });
         remote = new WebSocket(base.replace(/^https:/, 'wss:') + path, 'binary', {
           origin: base,
           headers: { Cookie: 'PVEAuthCookie=' + session.ticket },
@@ -257,7 +324,8 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
         if (!valid()) return close();
         remote.send(user + ':' + ticket + '\n');
       });
-      remote.on('message', (bytes) => {
+      remote.on('message', receive);
+      function receive(bytes) {
         if (!valid() || browser.readyState !== WebSocket.OPEN) return close();
         if (!ready) {
           // Consume Proxmox's two auth bytes even if split over frames.
@@ -282,7 +350,7 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
               return close();
             alive = false;
             browser.ping();
-            remote.send('2');
+            if (!remote.pty) remote.send('2');
           }, HEARTBEAT);
           pulse.unref();
         }
@@ -291,7 +359,7 @@ export function createTerminal({ base, ca, app, pve, isActive, getSession, guest
         output.pending += bytes.length;
         browser.send(bytes, sent);
         pressure();
-      });
+      }
     });
   }
   return { open, upgrade, prune };

@@ -13,10 +13,13 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     main,
     pendingInventory;
   const open = (p) => p?.el.isConnected && !p.el.closest('[hidden]');
-  const panelId = (id) => (String(id).startsWith('node:') ? id : Number(id));
+  const panelId = (id) => (/^\d+$/.test(id) ? Number(id) : String(id));
   const get = (id) => panes.get(panelId(id));
   const panelFor = (el) => get(el?.closest?.('.ac-companion')?.dataset.acFor);
-  const owner = (p) => h.guests().find((g) => g.vmid === p.id && g.type === p.g.type) || p.g;
+  const owner = (p) => {
+    const machine = h.guests().find((g) => g.vmid === p.g.vmid && g.type === p.g.type) || p.g;
+    return p.g.consoleId ? { ...machine, consoleId: p.id } : machine;
+  };
   const card = (p) => document.querySelector('.ac-tile[data-ac-id="' + p.id + '"]');
   const onFiles = (p) => p?.el.dataset.kind === 'files';
   const visibleFile = () =>
@@ -163,8 +166,13 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     return pendingInventory;
   }
   function ensure(g) {
-    const id = panelId(g.vmid);
-    if (!desk.list().some((t) => t.vmid === id && t.type === g.type)) return;
+    const id = panelId(g.consoleId ?? g.vmid);
+    if (
+      !desk
+        .list()
+        .some((t) => t.vmid === id && t.type === g.type && (t.machineId ?? t.vmid) === panelId(g.vmid))
+    )
+      return;
     const old = get(id);
     if (old?.el.isConnected) return old;
     if (desk.slots() >= 12) {
@@ -189,7 +197,10 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     const el = document.createElement('section');
     el.className = 'ac-companion file-split';
     el.dataset.acFor = id;
-    const label = g.type === 'node' ? 'Host · ' + g.node : (g.type === 'qemu' ? 'VM ' : 'LXC ') + id;
+    const suffix = String(id).split('#')[1];
+    const label =
+      (g.type === 'node' ? 'Host · ' + g.node : (g.type === 'qemu' ? 'VM ' : 'LXC ') + g.vmid) +
+      (suffix ? ' #' + suffix : '');
     el.setAttribute('aria-label', label + ' panel');
     const tab = (key, icon, text, controls) =>
       btn(key, i(icon, 15) + text, 'pane-tab', 'aria-controls="' + controls + '"');
@@ -213,7 +224,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     };
     p.tools = createTools({
       ...h,
-      fileSuffix: '-p' + String(id).replace(':', '-'),
+      fileSuffix: '-p' + String(id).replace(':', '-').replace('#', '_'),
       request: async (path, body) => {
         if (path === '/api/sftp/targets') return inventory();
         if (!path.startsWith('/api/sftp/')) return h.request(path, body);

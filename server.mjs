@@ -1,3 +1,4 @@
+import { createInfrastructure } from './infrastructure.mjs';
 import { createIdle, hasOwnerRights } from './idle.mjs';
 import { isRoot, isOwner, canUseHost, createAuthority } from './authority.mjs';
 import { createDiskGrowth } from './disk-growth.mjs';
@@ -27,6 +28,7 @@ const assets = new Map([
     'editor.css',
     'folders.css',
     'health.css',
+    'infrastructure.css',
     'operations.css',
     'recovery.css',
     'file-permissions.css',
@@ -50,6 +52,7 @@ const assets = new Map([
     'dialogs.js',
     'services.js',
     'health.js',
+    'infrastructure.js',
     'operations.js',
     'disk-growth.js',
     'recovery.js',
@@ -59,7 +62,7 @@ const assets = new Map([
     'context.js',
     'storage.js',
     'icons.js',
-    'demo.js',
+
     'rack.js',
     'consoles.js',
     'console-tools.js',
@@ -158,7 +161,7 @@ async function jsonBody(req, limit = 8192) {
 
 // Never forward arbitrary headers, URLs, redirects, response headers or upstream error bodies.
 function client(base, ca) {
-  return async function pve(path, session, form, method = form ? 'POST' : 'GET') {
+  return async function pve(path, session, form, method = form ? 'POST' : 'GET', withChanges = false) {
     const body =
       form &&
       new URLSearchParams(
@@ -217,10 +220,13 @@ function client(base, ca) {
       if (!Object.hasOwn(parsed, 'data')) throw new Error();
       const { data } = parsed;
       if (data == null && method === 'GET') throw new Error();
+      if (withChanges)
+        return { links: data, changes: typeof parsed.changes === 'string' ? parsed.changes : null };
       return data;
     } catch (err) {
       if (err instanceof Problem) throw err;
-      if (session && form) throw new Problem(502, 'Operation not confirmed. Check Proxmox tasks before retrying.');
+      if (session && form)
+        throw new Problem(502, 'Operation not confirmed. Check Proxmox tasks before retrying.');
       if (session && form === undefined && err.name !== 'AbortError' && !err.code)
         throw new Problem(502, 'Proxmox could not return the requested data.');
       throw new Problem(
@@ -243,7 +249,8 @@ export function createAtlas(env = process.env) {
     nodeRestartEnabled: env.ENABLE_POWER === '1' && env.ENABLE_NODE_RESTART === '1',
     protectedIds: env.PROTECTED_IDS?.trim()
       ? env.PROTECTED_IDS.split(',').map((s) => {
-          if (!validId(s.trim())) throw new Error('PROTECTED_IDS must be comma-separated numeric machine IDs.');
+          if (!validId(s.trim()))
+            throw new Error('PROTECTED_IDS must be comma-separated numeric machine IDs.');
           return Number(s);
         })
       : [],
@@ -273,6 +280,10 @@ export function createAtlas(env = process.env) {
   Object.defineProperty(config, 'nodeShellEnabled', { enumerable: true, get: () => authority.shell });
   const options = {
     authority,
+    revokeSessions(username, keepSession) {
+      for (const [key, s] of sessions) if (s.username === username && s !== keepSession) idle.remove(key);
+      sweep();
+    },
     base,
     ca,
     app,
@@ -288,8 +299,9 @@ export function createAtlas(env = process.env) {
     hash,
   };
   const consoles = createConsole({ ...options, protectedIds: [] });
-  const terminals = createTerminal(options);
   const files = createFiles(options);
+  const terminals = createTerminal({ ...options, files });
+  const infrastructure = createInfrastructure(options);
   const vmFiles = createVmFiles(options);
   const machineSettings = createMachineSettings(options);
   const storage = createStorage({ ...options, files });
@@ -335,6 +347,11 @@ export function createAtlas(env = process.env) {
     consoleEnabled: env.ENABLE_CONSOLE !== '0',
     consoleBlockedIds: [],
     snapshotEnabled: env.ENABLE_SNAPSHOT === '1',
+    independentShellEnabled: env.ENABLE_EXTRA_SHELLS === '1' && files.sessionEnabled,
+    networkAdminEnabled: env.ENABLE_NETWORK_ADMIN === '1',
+    firewallAdminEnabled: env.ENABLE_FIREWALL_ADMIN === '1',
+    serviceAdminEnabled: env.ENABLE_SERVICE_ADMIN === '1',
+    userAdminEnabled: env.ENABLE_USER_ADMIN === '1',
     profileEnabled: env.ENABLE_PROFILE === '1',
     notesEnabled: env.ENABLE_NOTES === '1',
     agentFilesEnabled: env.ENABLE_AGENT_FILES === '1',
@@ -401,6 +418,7 @@ export function createAtlas(env = process.env) {
       if (!viewer) return { atlas: true, fileSessionEnabled: config.fileSessionEnabled };
       return {
         ...config,
+        independentShellEnabled: config.independentShellEnabled && isOwner(viewer),
         hostAccess: canUseHost(viewer),
         atlasOwner: isOwner(viewer),
         sudoEnabled: viewer.sudoEnabled === true,
@@ -459,7 +477,11 @@ export function createAtlas(env = process.env) {
         if (auth.NeedTFA || auth.ticket?.startsWith('PVE:!tfa!')) challenge = auth.ticket;
       }
       if (challenge) {
-        check(challenge.startsWith('PVE:!tfa!'), 403, 'Use the native Proxmox interface for this sign-in method.');
+        check(
+          challenge.startsWith('PVE:!tfa!'),
+          403,
+          'Use the native Proxmox interface for this sign-in method.',
+        );
         if (!otp) {
           setSession({ username, challenge });
           return { tfa: true };
@@ -515,6 +537,16 @@ export function createAtlas(env = process.env) {
         return await files.access(session, await jsonBody(req));
       if (route === 'POST /api/disk-growth') return await diskGrowth(session, await jsonBody(req));
       if (route === 'POST /api/recovery') return await recovery(session, await jsonBody(req));
+      if (route === 'POST /api/infrastructure')
+        return await infrastructure(session, await jsonBody(req, 16384));
+      if (method === 'POST' && /^\/api\/file-chunk\/[a-f0-9]{48}\/\d{1,16}$/.test(path)) {
+        check(config.sftpEnabled, 403);
+        return await files.chunk(session, path, req);
+      }
+      if (method === 'GET' && /^\/api\/file-download\/[a-f0-9]{48}$/.test(path)) {
+        check(config.sftpEnabled, 403);
+        return await files.download(session, path, res, headers);
+      }
       if (route === 'POST /api/operations') return await operations(session, await jsonBody(req));
       if (route === 'POST /api/host-session') return await files.hostSession(session, await jsonBody(req));
       if (path.startsWith('/api/upload/')) return await transfers.handle(req, session, path, query);
@@ -522,8 +554,12 @@ export function createAtlas(env = process.env) {
         return await machineSettings(session, path, await jsonBody(req, 65536));
       if (method === 'POST' && path === '/api/updates')
         return await files.packageUpdates(session, await jsonBody(req));
-      if (method === 'POST' && path === '/api/space') return await files.diskUsage(session, await jsonBody(req));
-      if (method === 'POST' && ['/api/health', '/api/startup', '/api/interfaces', '/api/errors'].includes(path))
+      if (method === 'POST' && path === '/api/space')
+        return await files.diskUsage(session, await jsonBody(req));
+      if (
+        method === 'POST' &&
+        ['/api/health', '/api/startup', '/api/interfaces', '/api/errors'].includes(path)
+      )
         return await health.handle(session, path.slice(5), await jsonBody(req));
       if (method === 'POST' && path === '/api/storage') return await storage(session, await jsonBody(req));
       if (method === 'POST' && path.startsWith('/api/sftp/')) {
@@ -536,7 +572,11 @@ export function createAtlas(env = process.env) {
       }
       if (method === 'POST' && path.startsWith('/api/vmfiles/')) {
         check(config.vmExplorerEnabled && isOwner(session), 403, 'VM file browsing is unavailable.');
-        return await vmFiles(session, path, await jsonBody(req, path === '/api/vmfiles/write' ? 1425000 : 70000));
+        return await vmFiles(
+          session,
+          path,
+          await jsonBody(req, path === '/api/vmfiles/write' ? 1425000 : 70000),
+        );
       }
       if (method === 'POST' && path.startsWith('/api/manage/'))
         return await manage(session, path, await jsonBody(req, 70000));
@@ -615,7 +655,11 @@ export function createAtlas(env = process.env) {
           throw new Problem(404, 'Unknown API route.');
       }
     } catch (err) {
-      if (session && isActive(session)) health.record(path, err.status || 500);
+      if (session && isActive(session))
+        health.record(
+          path.startsWith('/api/file-') ? path.split('/').slice(0, 3).join('/') : path,
+          err.status || 500,
+        );
       if (err.status === 401) {
         idle.remove(id);
         sweep();
@@ -626,6 +670,7 @@ export function createAtlas(env = process.env) {
 
   const server = createServer({ requestTimeout: 105000, headersTimeout: 10000 }, async (req, res) => {
     function send(status, data, mime) {
+      if (res.headersSent || res.destroyed) return;
       const csp = headers['Content-Security-Policy'].replace(
         "connect-src 'self'",
         "connect-src 'self' " + app.replace(/^http/, 'ws'),
@@ -662,6 +707,7 @@ export function createAtlas(env = process.env) {
       const bytes = await readFile(new URL('./public/' + name, import.meta.url));
       send(200, bytes, type);
     } catch (err) {
+      if (res.headersSent || res.destroyed) return res.destroy();
       if (err instanceof Problem) send(err.status, { error: err.message });
       else if (err.code === 'ENOENT') send(404, { error: 'Not found.' });
       else send(500, { error: 'Internal server error.' });

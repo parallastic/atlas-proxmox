@@ -1,60 +1,21 @@
 import { isOwner } from './access.js';
 import { ask } from './dialogs.js';
 
-const demoData = new Map();
-export const clearRecoveryDemo = () => demoData.clear();
 export function canRecover(g, kind, h) {
   if (!g || !['lxc', 'qemu'].includes(g.type) || g.template) return false;
   if (kind === 'restore') return true;
   const config = h.config();
   if (config.protectedIds?.includes(+g.vmid)) return false;
-  if (kind === 'snapshot') return h.demo || !!config.snapshotEnabled;
-  return kind === 'backup' && (h.demo || (!!config.backupEnabled && isOwner(h)));
-}
-
-export function demoRecoverySnapshots(g) {
-  if (!demoData.has(g.vmid))
-    demoData.set(g.vmid, [
-      {
-        name: 'before_update',
-        description: 'Before the last package update',
-        snaptime: Math.floor(Date.now() / 1000) - 86400,
-        ready: true,
-      },
-    ]);
-  return demoData.get(g.vmid);
-}
-
-function demoAction(g, b) {
-  const snapshots = demoRecoverySnapshots(g);
-  if (b.action === 'review')
-    return {
-      status: g.status,
-      name: g.name,
-      snapshots,
-      allocated: g.maxdisk,
-      stores: [{ id: 'lab-backups', kind: 'dir', free: 268435456000 }],
-    };
-  if (b.action === 'snapshot' || b.action === 'safety') {
-    const name = b.action === 'safety' ? 'AtlasBefore_' + Date.now().toString(36) : b.snapname;
-    if (snapshots.some((s) => s.name === name)) throw Error('This snapshot name already exists.');
-    snapshots.unshift({
-      name,
-      description: b.description || 'Before restoring ' + b.snapname,
-      snaptime: Math.floor(Date.now() / 1000),
-      ready: true,
-    });
-    return { state: 'complete', safety: name };
-  }
-  return { state: 'complete' };
+  if (kind === 'snapshot') return !!config.snapshotEnabled;
+  return kind === 'backup' && !!config.backupEnabled && isOwner(h);
 }
 
 export async function showRecovery(g, kind, h) {
   if (!canRecover(g, kind, h)) return;
-  const { modal, overlay, i, esc, bytes, demo } = h;
+  const { modal, overlay, i, esc, bytes } = h;
   const account = h.user(),
     target = h.target(g);
-  const request = (b) => (demo ? demoAction(g, b) : h.request('/api/recovery', { ...target, ...b }));
+  const request = (b) => h.request('/api/recovery', { ...target, ...b });
   const labels = {
     snapshot: 'Take snapshot',
     backup: 'Back up',
@@ -85,7 +46,7 @@ export async function showRecovery(g, kind, h) {
   function draw(html) {
     if (!valid()) return;
     overlay.scrollTop = 0;
-    root.innerHTML = `<div class="rc-id"><strong>${esc(name())}</strong><span>${esc(info?.status || '')}${demo ? ' · Demo' : ''}</span></div>${html}`;
+    root.innerHTML = `<div class="rc-id"><strong>${esc(name())}</strong><span>${esc(info?.status || '')}</span></div>${html}`;
     bind('close', () => overlay.close());
     bind('reload', () => showRecovery(g, kind, h));
     bind('list', () => showRecovery(g, 'restore', h));
@@ -121,15 +82,14 @@ export async function showRecovery(g, kind, h) {
             : 'The task is taking longer than expected.') + (safety ? ' No rollback was started.' : ''),
         );
       if (safety) {
-        if (!r.safety || (!demo && !r.token))
-          throw Error('Safety snapshot could not be verified. No rollback was started.');
+        if (!r.safety || !r.token) throw Error('Safety snapshot could not be verified. No rollback was started.');
         token = r.token;
         return warning(selected, r.safety);
       }
-      draw(`<p class="rc-ok" role="status">${i('CircleCheck', 18)}${demo ? 'Simulation complete' : { restore: 'Snapshot restored', backup: 'Backup completed', snapshot: 'Snapshot created' }[action]}</p>
+      draw(`<p class="rc-ok" role="status">${i('CircleCheck', 18)}${{ restore: 'Snapshot restored', backup: 'Backup completed', snapshot: 'Snapshot created' }[action]}</p>
       <p>${action === 'restore' ? 'Check the power state, connections and services before resuming work.' : action === 'backup' ? 'Check the archive and test restores before relying on this backup.' : 'This snapshot uses the same storage as your machine.'}</p>
       <div class="rc-buttons">${action !== 'backup' ? button('list', 'View snapshots') : ''}${button('close', 'Done', 'primary')}</div>`);
-      if (!demo && action === 'restore') void h.refresh?.();
+      if (action === 'restore') void h.refresh?.();
     } catch (e) {
       if (valid()) failed(e, true);
     } finally {
@@ -247,7 +207,10 @@ export async function showRecovery(g, kind, h) {
     const allowed =
       !info.unavailable &&
       !cfg.protectedIds?.includes(+g.vmid) &&
-      (demo || (cfg.rollbackEnabled && cfg.snapshotEnabled && cfg.powerEnabled && isOwner(h)));
+      cfg.rollbackEnabled &&
+      cfg.snapshotEnabled &&
+      cfg.powerEnabled &&
+      isOwner(h);
     draw(`<div class="rc-buttons">${canRecover(g, 'snapshot', h) ? button('new', 'Take snapshot') : ''}${canRecover(g, 'backup', h) ? button('backup', 'Back up') : ''}</div>
       ${allowed ? '' : '<p>Snapshot restore is locked. Check the machine state, protection and administrator settings.</p>'}
       <p>${info.snapshots.length ? info.snapshots.length + ' snapshot' + (info.snapshots.length === 1 ? '' : 's') + ' · Newest first' : 'No snapshots yet.'}</p>

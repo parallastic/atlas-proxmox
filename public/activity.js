@@ -1,7 +1,7 @@
 // A session is shared by tabs. Only deliberate input posts activity. On a
 // local deadline ask the server whether a different tab extended the session.
 const values = new Set([5, 10, 15, 30, 45, 60, 90, 120, 240, 480, 720, 1440, 0]);
-export function trackActivity({ request, login, read, save, demo }) {
+export function trackActivity({ request, login, read, save }) {
   let active;
   const key = (name) => 'idle.' + name;
   const preference = (name) => {
@@ -58,7 +58,7 @@ export function trackActivity({ request, login, read, save, demo }) {
       sent: 0,
       until: Date.now() + 3600000,
     });
-    if (demo) return;
+
     if (fresh) signal(run, run.minutes).catch(() => verify(run));
     else verify(run);
     const options = { capture: true, passive: true, signal: run.hooks.signal };
@@ -109,7 +109,7 @@ export function trackActivity({ request, login, read, save, demo }) {
   async function set(minutes) {
     const run = active;
     if (!run || !values.has(minutes)) throw Error('Choose a supported timeout.');
-    if (!demo) await signal(run, minutes);
+    await signal(run, minutes);
     if (run !== active) return;
     run.minutes = minutes;
     save(key(run.name), minutes);

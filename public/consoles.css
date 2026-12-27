@@ -17,9 +17,7 @@
 #desk > .title .sub {
   gap: 7px;
 }
-#desk .ac-sim {
-  color: var(--orange);
-}
+
 #desk button:disabled {
   cursor: not-allowed;
   opacity: 0.44;
@@ -93,8 +91,7 @@
 }
 .ac-meta h2,
 .ac-choices button > span:nth-child(2),
-.ac-choices button small,
-.ac-sample > div {
+.ac-choices button small {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
@@ -185,49 +182,7 @@
   border-top: 1px solid var(--line);
   padding-top: 12px;
 }
-.ac-sample {
-  background: #090b0f;
-  color: #d9dce5;
-  padding: clamp(12px, 2cqw, 30px);
-  font:
-    clamp(0.8rem, 1.55cqw, 1.04rem) / 1.55 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-}
-.ac-sample:focus {
-  outline: none;
-}
-.ac-sample > div:first-child {
-  margin-bottom: 0.8em;
-  color: #a9aebb;
-}
-.ac-sample strong,
-.ac-sample span {
-  color: #7de3b2;
-}
-.ac-sample .ac-meter {
-  display: inline-block;
-  vertical-align: middle;
-  width: min(50%, 22em);
-  height: 0.6em;
-  background: #22262f;
-}
-.ac-meter b {
-  display: block;
-  height: 100%;
-  background: #ff864c;
-}
-.ac-sample > div:nth-child(4) b {
-  background: #ad93ff;
-}
-.ac-cursor {
-  display: inline-block;
-  background: currentColor;
-  width: 0.56em;
-  height: 1em;
-  vertical-align: middle;
-}
+
 @font-face {
   font-family: 'Atlas Mono';
   src: url('/terminal/mono.woff2') format('woff2');
@@ -390,9 +345,6 @@
 .ac-config .ac-error {
   color: var(--red);
   margin-bottom: 0;
-}
-.ac-sample {
-  font-size: var(--ac-font, 15px);
 }
 
 #desk {
@@ -907,4 +859,25 @@
 }
 .ac-hosts .type.node {
   color: var(--orange);
+}
+.ac-picker button .ac-again,
+.ac-bar .ac-new-shell {
+  color: var(--orange);
+}
+.ac-picker button .ac-again {
+  white-space: nowrap;
+}
+.ac-bar .ac-new-shell span {
+  display: none;
+}
+@container pane (min-width: 820px) {
+  .ac-bar .ac-new-shell {
+    width: auto;
+    gap: 4px;
+    font-size: 0.76rem;
+    padding-inline: 7px;
+  }
+  .ac-bar .ac-new-shell span {
+    display: inline;
+  }
 }

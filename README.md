@@ -4,7 +4,19 @@ Atlas runs on its own address alongside Proxmox VE. Use your Proxmox account to 
 
 For an existing installation, see [Feature settings](#feature-settings) and [Automatic host sign-in](#automatic-host-sign-in). For a fresh install, start with [Install on your own network](#install-on-your-own-network).
 
-## Version 4.3.0
+## Version 4.4.0
+
+**Consoles** can open several independent shells on one host or eligible LXC. Choose **New shell** on the terminal or select the target again in **Add console**. Each shell has independent input, scrollback and its own optional Files or Errors panel. A graphical VM has one shared display. The first LXC terminal uses Proxmox. Additional LXC sessions use a separate PTY and `pct enter` as container root. They require an Atlas owner, a connected mapped host, a running unprotected writable LXC, `Sys.Console` and `VM.Console`. Named owners must upgrade their host helper with the same reviewed lists. Saved layouts restore fresh connections, not running shell processes.
+
+**Network** shows links, addresses, DNS, active bridges and pending changes. Select a machine for its NICs. With changes enabled, edit the bridge, VLAN tag or firewall flag on an adapter. A new isolated bridge is staged without an uplink. Review pending node changes and apply them in Proxmox.
+
+**Firewall** switches between datacenter, node and individual machines. Rules start disabled at the top. Open Details to move or remove a rule. Check the order, effective policy, adapter flags and access path before enabling it. Unset values show as Default. Edits to advanced rule types and global enable switches stay in Proxmox. Node and machine firewall logs are available on demand.
+
+**Node services** includes logs and a restricted set of restart or start actions. Critical management and cluster services remain log-only. Changes in these three views require a fresh review and typed confirmation. **Users** can create Proxmox accounts, select groups, manage PVE passwords and register existing PAM identities. Set Linux passwords on the host.
+
+**Updates** separates installed versions, APT candidates, held packages, security updates and history. Check the verification reason and age of package lists. A read-only check never installs packages. **Ctrl+K** finds pages, nodes and machines. Task history also searches by operation, user, machine or ID.
+
+## Setup and navigation
 
 The terminal installer detects the machine where it runs. Use a Proxmox node to pick or create an LXC, run the wizard inside a container, or choose Docker Compose on a separate Linux machine.
 
@@ -12,11 +24,11 @@ Open **Consoles → Add console → Host Shell** to work on a node. Set **Prefer
 
 Check the version next to the Atlas logo. Click CPU, memory, root disk or running machines in **Overview** for details. In **Preferences**, choose **Sidebar pages → Customize** to show or hide shortcuts. **Live · 1 second** requests visible readings once per second. Proxmox can report the same reading several times. Folder scans and package queries run only on request.
 
-**Cluster**, **Network**, **Node services** and **Firewall** show the selected cluster or node as permitted. Use the original Proxmox interface to change firewall, network, high availability or replication settings. **Users** includes account filters and access information. Right-click a machine for actions available to your account and that machine.
+**Cluster**, **Network**, **Node services** and **Firewall** show the selected cluster or node as permitted. Use Proxmox for advanced routing, host network activation, high availability and replication settings. **Users** includes account filters and access information. Right-click a machine for actions available to your account and that machine.
 
 ## Install on your own network
 
-Atlas runs inside a Linux container or on a separate Linux machine with Docker Compose v2. Choose a private address that your reverse proxy can reach. Use your own Proxmox server, network and login. The original Proxmox site stays available. The demo is optional.
+Atlas runs inside a Linux container or on a separate Linux machine with Docker Compose v2. Choose a private address that your reverse proxy can reach. Use your own Proxmox server, network and login. The original Proxmox site stays available.
 
 ### Get Atlas
 
@@ -81,10 +93,6 @@ This setting only limits the Atlas host bridge into a container. It leaves power
 
 Compose keeps overrides in its local volume. Keep that volume when updating. For direct Node installs, set `ATLAS_FILE_POLICY` to a separate absolute JSON path inside a private, persistent directory writable by one Atlas instance. This menu appears with a configured policy path and at least one mapped container. The file is created on the first change. Back it up privately with your local settings.
 
-## Preview it first
-
-Extract the ZIP and double-click `Atlas-Demo.html` at its root. This standalone demo uses fictional data and simulated actions. No account, server or package installation is required. Open a few consoles, explore a sample file system or try staging an ISO file.
-
 ## Find your way around
 
 - Press **Ctrl+K** or **⌘K** to find a VM or container. Pin frequently used machines in **Containers & VMs** and select a time range for CPU, memory and network charts.
@@ -141,7 +149,7 @@ Each console starts with its own machine selected. If you change the target in t
 
 Atlas prefers **Via host** on a mapped LXC when automatic sign-in is configured. If that connection fails, choose **Retry** or **Container login** when offered. VMs use their own login, QEMU agent or data disc. Atlas never sends your Proxmox password to a VM or container.
 
-Available connections depend on your administrator’s settings. SFTP supports files up to 8 MiB each and text editing up to 1 MiB. The optional Python reader for protected containers only reads files up to 32 KiB. Browsers list up to 4,096 entries per directory.
+Available connections depend on your administrator’s settings. SFTP and normal Via host connections use a paged viewer above 1 MiB. Jump to a byte offset or the tail of a log. Read 256 KiB at a time or download a single file as a stream. Editing stays limited to 1 MiB to avoid partial writes. Chunked uploads honor `UPLOAD_MAX_BYTES` (4 GiB by default). ZIP downloads and clipboard copies have an 8 MiB per-file cap. The optional Python reader for protected containers only reads files up to 32 KiB. Browsers list up to 4,096 entries per directory.
 
 - **Browse** by clicking a folder name. Use the path segments, folder arrows, **Home** or **File system** to navigate. Over the explorer, use your mouse’s side buttons or **Alt+←** and **Alt+→** for folder history. Back also returns from an editor or rename form. Click the current folder or the blank part of the path bar to select the full path. Copy with **Ctrl+C** or **⌘C**, type a new path and press **Enter**, or press **Esc** to cancel. The copy icon copies the folder path directly. In a Windows VM, open a drive first. Use **Search this folder** to filter names, click column headings to sort, or switch to icon view.
 - **Frequent folders** and **Recent folders** are shortcuts for the current account, machine, connection method and file login. With persistent workspace storage enabled, Atlas saves up to 24 paths and visit counts locally. The paths can remain after sign-out. Use **Clear history** on that connection to remove the saved shortcuts. Avoid shared browser profiles for private paths.
@@ -227,7 +235,7 @@ Right-click an eligible machine and choose **Take snapshot**, **Back up** or **S
 
 ## Run the dashboard
 
-Use the directory containing `server.mjs` for the commands below. Pick one of these options. A fresh installation uses a placeholder API address. Open [the local demo](http://localhost:8787/?demo=1) until you configure a live cluster.
+Use the directory containing `server.mjs` for the commands below. Pick one of these options. A fresh installation uses a placeholder API address. Configure the live endpoint before signing in.
 
 ### Docker Compose
 
@@ -249,12 +257,12 @@ The lockfile pins noVNC, xterm.js with its fit and search add-ons, JetBrains Mon
 
 ## Connect to Proxmox
 
-1. Copy `.env.example` to `.env`. Set `PUBLIC_ORIGIN` to the exact HTTPS address users will open, including any nonstandard port. Serve the application at the site root. Use plain HTTP only for a local loopback demo.
+1. Copy `.env.example` to `.env`. Set `PUBLIC_ORIGIN` to the exact HTTPS address users will open, including any nonstandard port. Serve the application at the site root. Use plain HTTP only for a local loopback test.
 2. Set `PVE_URL` to a Proxmox HTTPS origin reachable by Atlas. The host name or IP must match its certificate. If Proxmox uses a private CA, place the **public** CA certificate in `certs/pve-root-ca.pem` and set `PVE_CA_FILE`. Leave this setting unset when Node already trusts the certificate. Keep private keys, passwords and API tokens out of these files.
 3. Set `NATIVE_URL` to the original Proxmox UI address if it differs from the API origin. This link appears in the browser. Keep your original management route available as a fallback.
 4. Start or update the server with `docker compose up --build -d` or `node --env-file=.env server.mjs`. Apply changes to the environment or SFTP target map by recreating the Compose service or restarting Node.
 5. Point a dedicated HTTPS reverse proxy route at `http://127.0.0.1:8787` on the same machine. A containerized proxy can instead share a private Docker network with Atlas and use `http://atlas:8787`. Apply your management access policy to the entire hostname.
-6. Open the new HTTPS address without the demo query. Sign in with `username@realm`, your Proxmox password and an authenticator code if prompted. Check the inventory against your original UI before enabling write actions.
+6. Open the new HTTPS address. Sign in with `username@realm`, your Proxmox password and an authenticator code if prompted. Check the inventory against your original UI before enabling write actions.
 
 This example uses a private CA, disables interactive consoles and marks two machines as protected. Replace the example hostnames and IDs with your own.
 
@@ -298,10 +306,15 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_ROLLBACK` | 0 | Enable snapshot restore for `root@pam`. Requires both `ENABLE_SNAPSHOT=1` and `ENABLE_POWER=1`. |
 | `ENABLE_STORAGE_GROW` | 0 | Allow `root@pam` to grow supported volumes and eligible machine disks. Machine disks also require `ENABLE_MACHINE_SETTINGS=1`. |
 | `ENABLE_NOTES` | 0 | Enable description editing in **Snapshots & notes**, up to 8,000 characters. |
-| `ENABLE_PROFILE` | 0 | Edit first name, last name, email and comment for permitted users. Password, role and account status changes stay in Proxmox. |
+| `ENABLE_USER_ADMIN` | 0 | Enable owner user creation and PVE password management. PVE users can also change their own password. |
+| `ENABLE_NETWORK_ADMIN` | 0 | Stage bridges and edit NICs. Editing NICs also requires machine settings. |
+| `ENABLE_FIREWALL_ADMIN` | 0 | Manage rules and machine policy. |
+| `ENABLE_SERVICE_ADMIN` | 0 | Offer reviewed actions on selected node services. |
+| `ENABLE_EXTRA_SHELLS` | 0 | Allow additional independent LXC root sessions through host access. |
+| `ENABLE_PROFILE` | 0 | Edit first name, last name, email and comment for permitted users. Account creation and PVE passwords use a separate switch. |
 | `ENABLE_UPLOAD` | 0 | Send supported files to compatible Proxmox storage. |
 | `ENABLE_FILE_DISCS` | 0 | Create and mount a read-only data ISO on an eligible VM. Also requires `ENABLE_UPLOAD=1`. |
-| `UPLOAD_MAX_BYTES` | 4294967296 | Per-file storage upload cap, 4 GiB by default. |
+| `UPLOAD_MAX_BYTES` | 4294967296 | Per-file storage and SFTP upload cap, 4 GiB by default. |
 | `ENABLE_AGENT_FILES` | 0 | Open an existing file by absolute path inside a VM using the running QEMU guest agent. Maximum 40 KiB, with an additional encoded request size limit. |
 | `ENABLE_VM_EXPLORER` | 0 | Allow **Browse VM** for `root@pam` on eligible VMs using fixed programs through QEMU agent execution. |
 | `SFTP_TARGETS_FILE` | Unset | Path to the private JSON map of verified SSH destinations and permitted containers. |

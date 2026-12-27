@@ -43,75 +43,8 @@ function largestFirst(field) {
 const measured = (n) => Number.isFinite(n) && n >= 0;
 const ratio = (n, size) => (measured(n) && measured(size) && size > 0 ? Math.min(100, (n / size) * 100) : null);
 
-function sample(machines) {
-  const gib = (n) => Math.round(n * 2 ** 30);
-  const volumes = machines.map((g) => ({
-    storage: 'local-lvm',
-    vmid: g.vmid,
-    name: 'vm-' + g.vmid + '-disk-0',
-    size: g.maxdisk,
-    used: g.type === 'lxc' ? g.disk : Math.round(g.maxdisk * 0.62),
-  }));
-  const pool = {
-    name: 'pve/data',
-    kind: 'LVM thin',
-    size: gib(896),
-    used: gib(482),
-    available: gib(414),
-    stores: ['local-lvm'],
-    allocated: volumes.reduce((n, v) => n + v.size, 0),
-    metadataUsed: gib(0.25),
-    metadataSize: gib(8),
-  };
-  return {
-    capacity: [
-      { storage: 'local', used: gib(57), avail: gib(55), total: gib(112) },
-      { storage: 'local-lvm', used: gib(482), avail: gib(414), total: gib(896) },
-      { storage: 'media', used: gib(2456), avail: gib(1230), total: gib(3686) },
-    ],
-    volumes,
-    drives: [
-      {
-        path: '/dev/nvme0n1',
-        model: 'System SSD',
-        type: 'nvme',
-        health: 'PASSED',
-        size: gib(1024),
-        assigned: gib(1020),
-        unallocated: gib(4),
-        used: gib(539),
-        parts: [
-          pool,
-          { name: '/', kind: 'ext4', stores: ['local'], size: gib(112), used: gib(57), available: gib(55) },
-          { name: 'Swap', kind: 'swap', stores: [], size: gib(4) },
-        ],
-      },
-      {
-        path: '/dev/sda',
-        model: 'Media drive',
-        type: 'hdd',
-        health: 'PASSED',
-        size: gib(4096),
-        assigned: gib(4096),
-        unallocated: 0,
-        used: gib(2456),
-        parts: [
-          {
-            name: '/media',
-            kind: 'ZFS',
-            stores: ['media'],
-            size: gib(3686),
-            used: gib(2456),
-            available: gib(1230),
-          },
-        ],
-      },
-    ],
-  };
-}
-
 export async function showStorage(el, helpers) {
-  const { i, esc, bytes, request, currentNode, user, demo, guests, toast } = helpers;
+  const { i, esc, bytes, request, currentNode, user, guests, toast } = helpers;
   if (!el) return;
   const token = (el.storageRequest = Symbol());
   const node = currentNode(),
@@ -128,7 +61,7 @@ export async function showStorage(el, helpers) {
     el.storageRequest === token &&
     user() === account &&
     currentNode() === node;
-  const key = JSON.stringify([account, node, demo]);
+  const key = JSON.stringify([account, node, false]);
   const machineMap = new Map(
     guests()
       .filter((g) => g.node === node)
@@ -409,7 +342,7 @@ export async function showStorage(el, helpers) {
   let reading = pending.get(key);
   try {
     if (!reading) {
-      reading = demo ? Promise.resolve(sample([...machineMap.values()])) : request('/api/storage', { node });
+      reading = request('/api/storage', { node });
       pending.set(key, reading);
     }
     const report = await reading;

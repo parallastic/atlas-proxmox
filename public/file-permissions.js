@@ -8,37 +8,8 @@ const effective = (row, mode) => (mode === 'default' ? row.defaultWritable : mod
 const identity = (row) => 'LXC ' + row.vmid + ' · ' + row.node;
 const policy = (row, mode) => (mode === 'default' ? 'Default · ' : '') + access(effective(row, mode));
 
-function demoSnapshot(h, change) {
-  const saved = h.fileClipboard.demoFilePermissions;
-  if (saved && !change) return saved;
-  const rows = saved
-    ? saved.rows.map((row) =>
-        row.vmid === change.vmid && row.node === change.node
-          ? { ...row, mode: change.mode, writable: effective(row, change.mode) }
-          : row,
-      )
-    : h
-        .guests()
-        .filter((g) => g.type === 'lxc' && !g.template)
-        .map(({ vmid, node }) => {
-          const protectedLxc = !!h.config().protectedIds?.includes(vmid);
-          return {
-            vmid,
-            node,
-            mode: 'default',
-            writable: !protectedLxc,
-            defaultWritable: !protectedLxc,
-            locked: false,
-            protected: protectedLxc,
-          };
-        });
-  const snapshot = { revision: String(Number(saved?.revision || 0) + 1), rows };
-  h.fileClipboard.demoFilePermissions = snapshot;
-  return snapshot;
-}
-
 export async function showFilePermissions(h, onChange, back) {
-  const { modal, overlay, i, esc, request, user, demo } = h;
+  const { modal, overlay, i, esc, request, user } = h;
   const account = user();
   if (!isOwner(h)) return;
   modal(
@@ -128,7 +99,7 @@ export async function showFilePermissions(h, onChange, back) {
       // A previous dialog may have closed while its change was still being saved.
       if (writes.has(h)) await writes.get(h).catch(() => {});
       if (!valid()) return;
-      const data = demo ? demoSnapshot(h) : await request(endpoint, {});
+      const data = await request(endpoint, {});
       if (valid()) render(data);
     } catch (e) {
       if (valid()) failed(e);
@@ -170,7 +141,7 @@ export async function showFilePermissions(h, onChange, back) {
       const { vmid, node } = row;
       const body = { revision: snapshot.revision, vmid, node, mode, confirm: true };
       status.textContent = 'Saving permissions for LXC ' + vmid + '…';
-      const write = demo ? Promise.resolve(demoSnapshot(h, body)) : request(endpoint, body);
+      const write = request(endpoint, body);
       writes.set(h, write);
       const data = await write;
       if (user() !== account) return;

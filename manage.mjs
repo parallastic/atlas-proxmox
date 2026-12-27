@@ -1,7 +1,8 @@
 import { isOwner } from './authority.mjs';
 import { posix, win32 } from 'node:path';
 
-const name = (v) => typeof v === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,100}$/.test(v) && !v.includes('..');
+const name = (v) =>
+  typeof v === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,100}$/.test(v) && !v.includes('..');
 const text = (v, n) => typeof v === 'string' && v.length <= n && !v.includes('\0');
 const groupNames = (value) =>
   [
@@ -12,11 +13,13 @@ const groupNames = (value) =>
     ),
   ].sort();
 const userFields = ['firstname', 'lastname', 'email', 'comment'];
-const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => Object.hasOwn(obj, k)).map((k) => [k, obj[k]]));
+const pick = (obj, keys) =>
+  Object.fromEntries(keys.filter((k) => Object.hasOwn(obj, k)).map((k) => [k, obj[k]]));
 const opticalKey = /^(?:ide[0-3]|sata[0-5]|scsi(?:[0-9]|[12][0-9]|30))$/;
 const isDigest = (value) => typeof value === 'string' && /^[a-f0-9]{40,64}$/i.test(value);
 function discStore(volid, vmid) {
-  const match = typeof volid === 'string' && /^([\w.-]+):iso\/atlas-files-(\d+)-[a-f0-9]{32}\.iso$/.exec(volid);
+  const match =
+    typeof volid === 'string' && /^([\w.-]+):iso\/atlas-files-(\d+)-[a-f0-9]{32}\.iso$/.exec(volid);
   if (match && name(match[1]) && match[2] === String(vmid)) return match[1];
 }
 
@@ -42,11 +45,146 @@ function opticalDrive(value) {
   }
   return { volid: file.replace(/^file=/, ''), options: keep };
 }
-function management({ pve, Problem, check, only, guestPath, config, hash }) {
+function management({
+  pve,
+  Problem,
+  check,
+  only,
+  guestPath,
+  config,
+  hash,
+  isActive = () => true,
+  revokeSessions,
+}) {
   const writes = new Set();
+  // Account changes use the operator's PVE session. The installation switch and
+  // Atlas ownership are additional restrictions on the upstream permissions.
+  async function account(session, op, body) {
+    const { userid } = body;
+    const reset = op === 'password';
+    const self = reset && userid === session.username;
+    const root = session.username === 'root@pam';
+    const form = {};
+    try {
+      check(config.userAdminEnabled, 403, 'User administration is disabled on this installation.');
+      check(self || isOwner(session), 403, 'An Atlas owner must manage other accounts.');
+      if (op === 'user-options') {
+        only(body, []);
+        const groups = await pve('/access/groups', session);
+        return { groups: groupNames(groups.map((group) => group.groupid)).filter(name) };
+      }
+      check(
+        typeof userid === 'string' && userid.length <= 64 && /^[a-zA-Z0-9_][\w.+-]*@(pve|pam)$/.test(userid),
+        400,
+        'Enter a valid Proxmox or Linux username.',
+      );
+      const [login, realm] = userid.split('@');
+      check(login.toLowerCase() !== 'root', 403, 'The root account is protected.');
+      form.userid = userid;
+      if (reset) {
+        only(body, ['userid', 'password', 'confirmPassword', 'currentPassword']);
+        check(realm === 'pve', 403, 'Linux passwords must be managed on the host.');
+        if (!root) {
+          check(
+            text(body.currentPassword, 64) && body.currentPassword.length > 0,
+            400,
+            'Enter your current password.',
+          );
+          check(body.currentPassword !== body.password, 400, 'Choose a different new password.');
+          form['confirmation-password'] = body.currentPassword;
+        } else check(!Object.hasOwn(body, 'currentPassword'));
+      } else {
+        only(body, [
+          'userid',
+          'groups',
+          ...userFields,
+          ...(realm === 'pve' ? ['password', 'confirmPassword'] : ['pamExists']),
+        ]);
+        check(userid !== session.username, 403, 'This is your signed-in account.');
+        if (realm === 'pam') check(body.pamExists === true, 400, 'Confirm the Linux login already exists.');
+        for (const [key, value] of Object.entries(pick(body, userFields))) {
+          check(text(value, key === 'comment' ? 512 : 128) && !/[\r\n]/.test(value));
+          if (value.trim()) form[key] = value.trim();
+        }
+        const groups = body.groups === undefined ? [] : body.groups;
+        check(
+          Array.isArray(groups) &&
+            groups.length <= 64 &&
+            groups.every(name) &&
+            new Set(groups).size === groups.length,
+        );
+        if (groups.length) form.groups = groups.join(',');
+      }
+      if (realm === 'pve') {
+        check(
+          text(body.password, 64) &&
+            body.password.isWellFormed() &&
+            !/[\x00-\x1f\x7f]/.test(body.password) &&
+            [...body.password].length >= 15 &&
+            new Set(body.password).size >= 5,
+          400,
+          'Use 15–64 characters with at least five different characters.',
+        );
+        check(body.password === body.confirmPassword, 400, 'The new passwords do not match.');
+        form.password = body.password;
+      }
+      if (!self && !root) {
+        // PVE encodes a privilege without propagation as 0. Its presence is what matters.
+        for (const [path, right] of [
+          ['/access/groups', 'User.Modify'],
+          ['/access/realm/' + realm, 'Realm.AllocateUser'],
+        ]) {
+          const permissions = await pve('/access/permissions?path=' + encodeURIComponent(path), session);
+          check(
+            [0, 1].includes(permissions?.[path]?.[right]),
+            403,
+            'Requires ' + right + ' on ' + path + '.',
+          );
+        }
+      }
+      if (form.groups) {
+        const existing = await pve('/access/groups', session);
+        check(
+          body.groups.every((id) => existing.some((g) => g.groupid === id)),
+          409,
+          'A selected group is no longer available.',
+        );
+      }
+      check(isActive(session), 401, 'Session expired. Sign in again.');
+      try {
+        await pve(reset ? '/access/password' : '/access/users', session, form, reset ? 'PUT' : 'POST');
+      } catch (error) {
+        // Never include upstream text, form values or URLs containing secrets.
+        const message = {
+          400: reset
+            ? 'Proxmox rejected the password change. Check the current password and password policy.'
+            : 'Proxmox rejected the account details. Check the user ID and groups.',
+          401: 'Session expired. Sign in again.',
+          403: 'Proxmox denied the change. Check permissions and any required current password.',
+          404: 'This account or realm is unavailable.',
+          429: 'Too many requests. Try again shortly.',
+        }[error.status];
+        throw new Problem(
+          message ? error.status : 502,
+          message || 'Proxmox did not confirm the change. Check the account before retrying.',
+        );
+      }
+      if (reset) {
+        if (self) revokeSessions?.(userid, session);
+        else revokeSessions?.(userid);
+      }
+      return { ok: true };
+    } finally {
+      for (const key of ['password', 'confirmPassword', 'currentPassword']) delete body[key];
+      delete form.password;
+      delete form['confirmation-password'];
+    }
+  }
   return async function handle(session, path, body) {
     const get = (url) => pve(url, session);
     const enabled = (flag) => check(flag, 403, 'This feature is disabled on this installation.');
+    if (['/api/manage/user-options', '/api/manage/create-user', '/api/manage/password'].includes(path))
+      return account(session, path.split('/').at(-1), body);
     if (path === '/api/manage/users') {
       only(body, []);
       const full = isOwner(session);
@@ -73,7 +211,11 @@ function management({ pve, Problem, check, only, guestPath, config, hash }) {
       const { userid } = body;
       const root = isOwner(session);
       check(typeof userid === 'string' && /^[^@!\s/\x00-\x1f]{1,128}@[\w.-]{1,64}$/.test(userid));
-      check(root || session.username === userid, 403, 'Only the host administrator can inspect another account.');
+      check(
+        root || session.username === userid,
+        403,
+        'Only the host administrator can inspect another account.',
+      );
       // Ask Proxmox for the final permissions. ACL entries alone cannot tell us
       // how inheritance, explicit user rules and NoAccess combine on a path.
       const permissions = await get('/access/permissions?userid=' + encodeURIComponent(userid));
@@ -212,7 +354,8 @@ function management({ pve, Problem, check, only, guestPath, config, hash }) {
         mounted = [];
       for (const [key, disc] of state.drives) {
         if (disc.volid === 'none') empty.push(key);
-        else if (stores.includes(discStore(disc.volid, vmid))) mounted.push({ drive: key, volid: disc.volid });
+        else if (stores.includes(discStore(disc.volid, vmid)))
+          mounted.push({ drive: key, volid: disc.volid });
       }
       if (list) return { digest: state.digest, empty, mounted, stores };
       check(state.digest === digest, 409, 'VM configuration changed. Refresh the drives.');
@@ -366,7 +509,11 @@ function management({ pve, Problem, check, only, guestPath, config, hash }) {
         );
         await pve(guest + '/agent/file-write', session, { file: body.path, content: body.data, encode: '0' });
         const saved = await read();
-        check(saved.data === body.data, 502, 'Write could not be verified. Check the machine before retrying.');
+        check(
+          saved.data === body.data,
+          502,
+          'Write could not be verified. Check the machine before retrying.',
+        );
         return { revision: saved.revision };
       } finally {
         writes.delete(lock);

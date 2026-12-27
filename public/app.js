@@ -1,7 +1,7 @@
 import { trackActivity } from './activity.js';
 import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo } from './access.js';
 import { showDiskGrowth } from './disk-growth.js';
-import { canRecover, showRecovery, clearRecoveryDemo } from './recovery.js';
+import { canRecover, showRecovery } from './recovery.js';
 import { showOperations, showMetric, showCapacity, connectHost } from './operations.js';
 import { showHostAccess } from './host-access.js';
 import { showFilePermissions } from './file-permissions.js';
@@ -17,13 +17,12 @@ import { createUploads, uploadDisc } from './uploads.js';
 import { createTools } from './tools.js';
 import { icon as i } from './icons.js';
 import { rack } from './rack.js';
-import { demoRequest, resetDemo, updateDemoMachine } from './demo.js';
 
 const $ = (s) => document.querySelector(s),
   root = $('#root'),
   overlay = $('#overlay'),
   confirmBox = $('#confirm');
-const demo = new URLSearchParams(location.search).get('demo') === '1';
+
 const esc = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
@@ -71,7 +70,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.3.0</small></span>`;
+const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.4.0</small></span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
   guests: ['Boxes', 'Containers & VMs'],
@@ -97,7 +96,7 @@ const actions = {
   reboot: ['RotateCw', 'Restart'],
   reset: ['Zap', 'Hard reset'],
 };
-let config = { powerEnabled: demo, protectedIds: [] },
+let config = { powerEnabled: false, protectedIds: [] },
   user = '',
   resources = [],
   tasks = [],
@@ -167,7 +166,7 @@ const reports = ['health', 'startup', 'errors', 'updates'];
 const opsPages = ['cluster', 'network', 'firewall', 'system'];
 let hiddenPages = new Set(),
   hostRevision = 0;
-const sidebarKey = () => 'sidebar.' + (demo ? 'demo' : user);
+const sidebarKey = () => 'sidebar.' + user;
 const pageAllowed = (key) =>
   key in pages &&
   (canReport() ||
@@ -187,8 +186,23 @@ function setCapacity(rows) {
     if (txt) txt.textContent = bytes(s.avail) + ' available';
   }
 }
-const activity = trackActivity({ request, login, read, save, demo });
+const activity = trackActivity({ request, login, read, save });
 const helpers = {
+  canHostShell: (name) =>
+    config.consoleEnabled &&
+    config.nodeShellEnabled !== false &&
+    nodes().some((n) => n.node === name && n.status === 'online'),
+  hostShell(name) {
+    const id = 'node:' + name;
+    go('consoles', { node: name, tile: id });
+    desk.add({ vmid: id });
+  },
+  connectNode: (name) => connectHost(name, helpers),
+  isNodeConnected: async (node) => !!(await request('/api/host-session', { node })).connected,
+  infrastructureFocus: () => trail[position]?.infrastructureFocus,
+  setInfrastructureFocus: (focus) => {
+    if (trail[position]) trail[position].infrastructureFocus = focus;
+  },
   idleMinutes: activity.get,
   setIdleMinutes: activity.set,
   startupDrafts: new Map(),
@@ -217,9 +231,8 @@ const helpers = {
   openErrors(g, options) {
     if (!g || !canReadErrors(helpers, g)) return;
     if (overlay.open) overlay.close();
-    if (page === 'consoles' && desk.list().some((t) => t.vmid === Number(g.vmid) && t.type === g.type)) {
-      return panels.errors(g, options);
-    }
+    const tile = page === 'consoles' && consoleFor(g);
+    if (tile) return panels.errors({ ...g, consoleId: tile.vmid }, options);
     expandErrors(g);
   },
   examineSpace(g) {
@@ -233,7 +246,6 @@ const helpers = {
   toast,
   request,
   config: () => config,
-  demo,
   stores,
   currentNode: () => currentNode,
   refresh,
@@ -250,7 +262,6 @@ const helpers = {
   canMachine,
   login,
   go,
-  updateDemoMachine,
   consoleChanged,
   fileClipboard: {},
   taskDetail,
@@ -552,9 +563,10 @@ window.addEventListener('popstate', async (event) => {
   dismissDialogs();
   restore(event.state.position);
 });
-function go(next, { node = currentNode, tile = null, expanded = false } = {}) {
+function go(next, { node = currentNode, tile = null, expanded = false, scope } = {}) {
   dismissContext();
   remember(next, { node, tile, expanded });
+  if (trail[position] && ['network', 'firewall'].includes(next)) trail[position].infrastructureFocus = scope;
   const switched = currentNode !== node;
   page = next;
   currentNode = node;
@@ -565,9 +577,15 @@ function go(next, { node = currentNode, tile = null, expanded = false } = {}) {
   if (next === 'consoles' && !tile) desk.grid();
   refreshOnEntry(switched);
 }
-function consoleSelected(vmid) {
-  if (page === 'consoles' && user && !overlay.open)
-    remember('consoles', { tile: vmid == null ? null : String(vmid).startsWith('node:') ? vmid : Number(vmid) });
+function consoleFor(g) {
+  const matches = desk.list().filter((t) => t.machineId === g.vmid && t.type === g.type && t.node === g.node);
+  if (g.consoleId != null) return matches.find((t) => String(t.vmid) === String(g.consoleId));
+  return matches.find((t) => t.active) || matches.find((t) => t.vmid === g.vmid) || matches[0];
+}
+function consoleSelected(id) {
+  if (page !== 'consoles' || !user || overlay.open) return;
+  const tile = desk.list().find((t) => String(t.vmid) === String(id));
+  remember('consoles', { tile: tile?.vmid ?? null });
 }
 function consoleChanged() {
   const group = $('#openConsoles');
@@ -578,7 +596,7 @@ function consoleChanged() {
     offset = nav.scrollTop;
   $('#consoleCount').textContent = tiles.length || '';
   $('#toggleConsoles').setAttribute('aria-expanded', String(consoleGroup));
-  $('#addConsole').disabled = desk.slots() >= 12 || (!demo && !config.consoleEnabled);
+  $('#addConsole').disabled = desk.slots() >= 12 || !config.consoleEnabled;
   group.hidden = !consoleGroup;
   // Change indicators in place on hover or reconnect. Only rebuild when
   // a console is opened, closed, renamed, or reordered.
@@ -589,9 +607,9 @@ function consoleChanged() {
       tiles
         .map((t) => {
           const id = t.vmid,
-            title = (t.name || (t.type === 'qemu' ? 'VM' : 'LXC')) + ' · ' + id;
-          return `<div class="sideconsole" data-tile="${id}">
-      ${btn('jumpConsole', typeIcon(t) + `<span>${esc(t.name || (t.type === 'qemu' ? 'VM ' : 'LXC ') + id)}</span><small>${t.type === 'node' ? 'Host' : id}</small><b class="light"></b>`, 'sidejump', `data-id="${id}" aria-label="Show ${esc(title)}"`)}
+            title = (t.name || (t.type === 'qemu' ? 'VM' : 'LXC')) + ' · ' + t.machineId;
+          return `<div class="sideconsole" data-tile="${id}" data-machine-id="${t.machineId}">
+      ${btn('jumpConsole', typeIcon(t) + `<span>${esc(t.name || (t.type === 'qemu' ? 'VM ' : 'LXC ') + id)}</span><small>${t.type === 'node' ? 'Host' : t.machineId}</small><b class="light"></b>`, 'sidejump', `data-id="${id}" aria-label="Show ${esc(title)}"`)}
       ${ib('closeConsole', 'X', 'Close ' + title, 'sideclose', `data-id="${id}"`)}</div>`;
         })
         .join('') || '<p>No open consoles</p>';
@@ -599,19 +617,18 @@ function consoleChanged() {
   for (const [index, t] of tiles.entries()) {
     const row = group.children[index];
     row.classList.toggle('selected', page === 'consoles' && !!t.active);
-    row.querySelector('b').classList.toggle('on', /^(connected|live|simulated)$/i.test(t.state));
-    row.querySelector('.sidejump').title = `${t.name} · ${t.vmid} · ${t.state}`;
+    row.querySelector('b').classList.toggle('on', /^(connected|live)$/i.test(t.state));
+    row.querySelector('.sidejump').title = `${t.name} · ${t.machineId} · ${t.state}`;
   }
   nav.scrollTop = offset;
 }
-const pinKey = () => `pins.${demo ? 'demo' : user}`;
-const accounts = !demo && typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('atlas-sessions') : null;
+const pinKey = () => `pins.${user}`;
+const accounts = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('atlas-sessions') : null;
 if (accounts)
   accounts.onmessage = () => {
     if (user) login('Your session changed in another tab. Reload to use the current account.');
   };
 async function request(path, body, expected = user) {
-  if (demo) return demoRequest(path, body);
   const account = user;
   const binary = body instanceof Blob;
   const res = await fetch(path, {
@@ -684,7 +701,7 @@ function login(error = '', two = false) {
     }
     <div role="alert" id="err">${esc(error)}</div>
     <button class="primary wide" type="submit">${two ? 'Verify code' : 'Sign in'}</button></form>
-    <div class="authlinks">${two ? btn('cancelOtp', 'Back to sign in', 'textbtn') : `<a href="?demo=1">Explore the demo</a>`}${demo ? link('Open Proxmox VE') : ''}</div></div>
+    <div class="authlinks">${two ? btn('cancelOtp', 'Back to sign in', 'textbtn') : ''}</div></div>
     <div class="art" aria-hidden="true">${rack()}</div></section></main>`;
   if (two) $('input[name=otp]').focus();
   $('#sign').onsubmit = async (e) => {
@@ -750,7 +767,7 @@ function start(username, fresh = false) {
   const hidden = read(sidebarKey(), []);
   hiddenPages = new Set(Array.isArray(hidden) ? hidden : []);
   beginHistory();
-  pinned = config.persistWorkspace === false ? [] : read(pinKey(), demo ? [100, 101, 103] : []);
+  pinned = config.persistWorkspace === false ? [] : read(pinKey(), []);
   if (!Array.isArray(pinned)) pinned = [];
   root.innerHTML = `<div class="layout"><div class="scrim" data-action="nav"></div><aside id="atlasSidebar"></aside><div class="workspace"><header></header><main id="main"><div class="loading">Loading resources…</div></main><div id="desk" hidden></div><div id="files" hidden></div></div></div>`;
   desk.mount($('#desk'));
@@ -768,18 +785,27 @@ function shell() {
   const oldFocus = document.activeElement;
   const previous = oldFocus?.matches('aside button, header button') ? oldFocus.dataset : null;
   const pins = resources.filter((g) => g.vmid && pinned.includes(g.vmid));
-  $('aside').innerHTML =
-    `<div class="sidehead">${brand}${demo ? '<span class="demotag">Demo</span>' : ''}${ib('nav', 'X', 'Close menu', 'mobile')}</div>
-    <nav><h3>Workspace</h3>${Object.entries(pages)
-      .filter(([v]) => pageAllowed(v) && !hiddenPages.has(v))
-      .map(([v, [ico, title]]) =>
-        btn(
-          'page',
-          i(ico) + `<span>${title}</span>` + (v === 'guests' ? `<small>${guests().length}</small>` : ''),
-          page === v ? 'selected' : '',
-          `data-page="${v}" ${page === v ? 'aria-current="page"' : ''}`,
-        ),
-      )
+  $('aside').innerHTML = `<div class="sidehead">${brand}${ib('nav', 'X', 'Close menu', 'mobile')}</div>
+    <nav>${Object.entries({
+      Workspace: ['overview', 'guests', 'consoles', 'files', 'storage'],
+      Operations: ['startup', 'services', 'system', 'updates', 'health', 'errors', 'tasks'],
+      Administration: ['cluster', 'network', 'firewall', 'users'],
+    })
+      .map(([label, keys]) => {
+        const items = keys
+          .map((k) => [k, pages[k]])
+          .filter(([v]) => pageAllowed(v) && !hiddenPages.has(v))
+          .map(([v, [ico, title]]) =>
+            btn(
+              'page',
+              i(ico) + `<span>${title}</span>` + (v === 'guests' ? `<small>${guests().length}</small>` : ''),
+              page === v ? 'selected' : '',
+              `data-page="${v}" ${page === v ? 'aria-current="page"' : ''}`,
+            ),
+          )
+          .join('');
+        return items ? '<h3>' + label + '</h3>' + items : '';
+      })
       .join('')}
     <div class="sidegroup">
       ${btn('toggleConsoles', i('ChevronDown', 14) + '<span>Open consoles</span><small id="consoleCount"></small>', 'sidegrouptitle', 'id="toggleConsoles" aria-controls="openConsoles"')}
@@ -800,7 +826,7 @@ function shell() {
     }
     <h3>Pinned</h3>${pins.map((g) => btn('guest', typeIcon(g) + `<span>${esc(displayName(g))}</span><b class="light ${g.status === 'running' ? 'on' : ''}"></b>`, 'pinlink', `data-id="${g.vmid}"`)).join('') || `<p>Pin a container or VM here.</p>`}</nav>
     <div class="sidefoot">${link('Proxmox VE', 'native')}${btn('settings', i('Settings') + 'Preferences')}
-    <div class="profile"><div class="avatar">${esc(user[0].toUpperCase())}</div><div><strong>${esc(user.split('@')[0])}</strong><small>${demo ? 'Demo session' : esc(user.split('@').slice(1).join('@'))}</small></div>${ib('logout', 'LogOut', demo ? 'Exit demo' : 'Sign out')}</div></div>`;
+    <div class="profile"><div class="avatar">${esc(user[0].toUpperCase())}</div><div><strong>${esc(user.split('@')[0])}</strong><small>${esc(user.split('@').slice(1).join('@'))}</small></div>${ib('logout', 'LogOut', 'Sign out')}</div></div>`;
   $('header').innerHTML =
     `${ib('nav', 'PanelLeft', collapsed ? 'Expand sidebar' : 'Collapse sidebar', 'desktop', `aria-expanded="${!collapsed}" aria-controls="atlasSidebar"`)}${ib('nav', 'Menu', 'Open menu', 'mobile', `aria-expanded="${layout.classList.contains('open')}" aria-controls="atlasSidebar"`)}${arrows()}<div class="divider"></div>
     <span class="crumb">Datacenter</span>${i('ChevronRight', 14)}<span class="crumb end">${esc(currentNode || 'Cluster')}</span>
@@ -816,7 +842,7 @@ function shell() {
     );
     matching?.focus({ preventScroll: true });
   }
-  document.title = `${pages[page][1]} · Atlas${demo ? ' demo' : ''}`;
+  document.title = `${pages[page][1]} · Atlas`;
 }
 const periodicPage = () => ['overview', 'guests', 'tasks'].includes(page);
 function refreshOnEntry(switched) {
@@ -1066,11 +1092,11 @@ function render(keepReport = false) {
   }
   main.dataset.node = currentNode;
   const f = document.activeElement,
-    search = f?.id === 'filter',
+    search = ['filter', 'taskSearch'].includes(f?.id) ? '#' + f.id : null,
     pos = f?.selectionStart;
   const n = nodes().find((r) => r.node === currentNode);
   $('#main').innerHTML = `<div class="title"><div><h1>${pages[page][1]}</h1>
-    <div class="sub">${n ? `${stateBadge(n.status)}<span>·</span>Uptime ${uptime(n.uptime)}` : esc(currentNode)}${demo ? `<span>·</span><span class="preview">Sample data</span>` : ''}</div></div>
+    <div class="sub">${n ? `${stateBadge(n.status)}<span>·</span>Uptime ${uptime(n.uptime)}` : esc(currentNode)}</div></div>
     <div class="sync"><time>${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}</time>
     ${btn('settings', i('SlidersHorizontal', 15) + (periodicPage() && interval ? (interval === 1 ? 'Live · 1s' : interval + 's') : 'Manual'), 'thin', 'aria-label="Refresh preferences"')}</div></div>
     ${page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && pageAllowed(page) ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
@@ -1090,9 +1116,9 @@ function render(keepReport = false) {
   }
   if (opsPages.includes(page)) showOperations($('#operations'), page, helpers);
   if (page === 'users') mainTools.users($('#users'));
-  if (search && $('#filter')) {
-    $('#filter').focus({ preventScroll: true });
-    $('#filter').setSelectionRange(pos, pos);
+  if (search && $(search)) {
+    $(search).focus({ preventScroll: true });
+    $(search).setSelectionRange(pos, pos);
   }
 }
 function smallChart(values, color) {
@@ -1268,13 +1294,23 @@ function recent() {
       .join('') || empty(taskError || 'No recent tasks')
   }</section>`;
 }
+function taskMatches() {
+  const q = filters.search.trim().toLowerCase();
+  return taskList().filter(
+    (t) =>
+      (filters.state === 'all' || result(t)[1] === filters.state) &&
+      [t.user, t.type, t.id, t.status, t.node, t.upid, taskName(t), guestsById(t.id)?.name]
+        .join(' ')
+        .toLowerCase()
+        .includes(q),
+  );
+}
+function taskRows(list) {
+  return list.map((t) => taskRow(t, true)).join('') || empty(taskError || 'No matching tasks');
+}
 function taskPage() {
-  return `<section class="card log"><div class="panelhead"><h2>Recent tasks</h2>${select('taskFilter', 'All results', { Success: 'Success', Active: 'Active', Warning: 'Warning', Error: 'Error' }, filters.state)}</div>${
-    taskList()
-      .filter((t) => filters.state === 'all' || result(t)[1] === filters.state)
-      .map((t) => taskRow(t, true))
-      .join('') || empty(taskError || 'No matching tasks')
-  }</section>`;
+  const list = taskMatches();
+  return `<section class="card log"><div class="panelhead taskfilter"><h2>Recent tasks <small id="taskCount">${list.length}</small></h2><label class="filter">${i('Search', 15)}<input id="taskSearch" type="search" placeholder="Task, user or machine" aria-label="Filter task history" value="${esc(filters.search)}"></label>${select('taskFilter', 'All results', { Success: 'Success', Active: 'Active', Warning: 'Warning', Error: 'Error' }, filters.state)}</div><div id="taskRows">${taskRows(list)}</div></section>`;
 }
 const meter = (v, c = 'orange') =>
   `<div class="meter"><b style="width:${clamp(v)}%;background:var(--${v > 90 ? 'red' : c})"></b></div>`;
@@ -1297,7 +1333,10 @@ function storagePage() {
   }</div>`;
 }
 function select(id, label, opts, value) {
-  return `<div class="select"><select aria-label="${label}" id="${id}">${Object.entries({ all: label, ...opts })
+  return `<div class="select"><select aria-label="${label}" id="${id}">${Object.entries({
+    all: label,
+    ...opts,
+  })
     .map(([v, n]) => `<option value="${v}" ${v === String(value) ? 'selected' : ''}>${n}</option>`)
     .join('')}</select>${i('ChevronDown', 14)}</div>`;
 }
@@ -1359,25 +1398,44 @@ function modal(title, body, cls = '', extra = '') {
 }
 function search() {
   modal(
-    'Find a container or VM',
-    `<label class="filter finder">${i('Search')}<input id="find" placeholder="Name, ID, node or tag" aria-label="Search all containers and VMs" autocomplete="off"></label><div class="results"></div>`,
+    'Jump to',
+    `<label class="filter finder">${i('Search')}<input id="find" placeholder="Page, node, name, ID or tag" aria-label="Search pages, nodes and machines" autocomplete="off"></label><div class="results"></div>`,
     'palette',
   );
   const f = $('#find');
   f.oninput = () => {
+    const q = f.value.trim().toLowerCase();
+    const shortcuts = Object.entries(pages)
+      .filter(([key, [, title]]) => pageAllowed(key) && title.toLowerCase().includes(q))
+      .map(([key, [ico, title]]) =>
+        btn('page', i(ico) + '<span>' + title + '</span><small>Page</small>', '', 'data-page="' + key + '"'),
+      )
+      .join('');
+    const servers = nodes()
+      .filter((n) => n.node.toLowerCase().includes(q))
+      .map((n) =>
+        btn(
+          'pickNode',
+          i('Server') + '<span>' + esc(n.node) + '</span><small>Node</small>' + stateBadge(n.status),
+          '',
+          'data-node="' + esc(n.node) + '"',
+        ),
+      )
+      .join('');
+    const hits = resources
+      .filter((g) => g.vmid && match(g, f.value))
+      .map((g) =>
+        btn(
+          'guest',
+          typeIcon(g) +
+            `<span>${esc(displayName(g))}</span><small>${esc(g.node)} · ${g.vmid}</small>${stateBadge(g.status)}`,
+          '',
+          `data-id="${g.vmid}"`,
+        ),
+      )
+      .join('');
     $('.results').innerHTML =
-      resources
-        .filter((g) => g.vmid && match(g, f.value))
-        .map((g) =>
-          btn(
-            'guest',
-            typeIcon(g) +
-              `<span>${esc(displayName(g))}</span><small>${esc(g.node)} · ${g.vmid}</small>${stateBadge(g.status)}`,
-            '',
-            `data-id="${g.vmid}"`,
-          ),
-        )
-        .join('') || empty('No matching containers or VMs');
+      (q ? shortcuts + servers + hits : hits + servers + shortcuts) || empty('No matching pages or machines');
   };
   f.onkeydown = (e) => {
     if (e.key === 'Enter') $('.results button')?.click();
@@ -1423,7 +1481,7 @@ function settings() {
     [0, 'Never'],
   ]);
   const idleValue = helpers.idleMinutes?.() ?? 60;
-  const named = canHost() && !demo && user !== 'root@pam';
+  const named = canHost() && user !== 'root@pam';
   const access = named
     ? `<div class="setting">Host access<span>${isOwner(helpers) ? 'Atlas owner' : canUseSudo(helpers) ? 'Operator' : 'Linux login'} · ${esc(user)}</span></div>
     <p>Host files and folder scans use your Linux permissions. ${canUseSudo(helpers) ? 'Atlas uses sudo for approved container operations.' : 'Sudo is off for this account.'}${isOwner(helpers) ? ' Choose Administrator files in the host explorer for elevated access.' : ''}</p>`
@@ -1439,10 +1497,10 @@ function settings() {
     <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
     <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
     ${user === 'root@pam' && config.hostPolicyEnabled ? `<div class="setting">Host access${btn('hostAccess', 'Manage accounts', 'thin')}</div>` : access}
-    <div class="setting">Power controls<span>${demo ? 'Simulated' : config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
-    ${canReport() && (demo || config.filePermissionsEnabled) ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
+    <div class="setting">Power controls<span>${config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
+    ${canReport() && config.filePermissionsEnabled ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
-    ${demo ? `<div class="setting">Sample data${btn('reset', 'Reset demo', 'thin')}</div>` : ''}<p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.3.0</p>`,
+    <p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.4.0</p>`,
   );
   const idle = overlay.querySelector('#idleMinutes');
   idle.onchange = async () => {
@@ -1487,14 +1545,7 @@ function taskDetail(t) {
     next.hidden = true;
     output.textContent = 'Reading output…';
     try {
-      const response = demo
-        ? {
-            lines: [
-              { n: 1, t: 'Demo task · ' + taskName(t) },
-              { n: 2, t: t.status || 'In progress' },
-            ],
-          }
-        : await request('/api/manage/tasklog', { node: t.node, upid: t.upid, start });
+      const response = await request('/api/manage/tasklog', { node: t.node, upid: t.upid, start });
       output.textContent = response.lines.map((row) => row.n + '  ' + row.t).join('\n') || 'No output yet.';
       next.hidden = !response.more;
       output.scrollTop = 0;
@@ -1536,27 +1587,39 @@ function canMachine(id, action) {
     return (
       !g.template &&
       !config.protectedIds.includes(+g.vmid) &&
-      (demo || (canReport() && config.growEnabled && config.machineSettingsEnabled))
+      canReport() &&
+      config.growEnabled &&
+      config.machineSettingsEnabled
     );
   if (action === 'details' || action === 'pin') return true;
   if (action === 'errors') return !g.template && canReadErrors(helpers, g);
   if (g.template) return false;
+  if (['network', 'firewall'].includes(action)) return canReport();
   if (action === 'services') return g.type === 'lxc' && canUseSudo(helpers);
   if (Object.hasOwn(actions, action)) {
     if (!config.powerEnabled || config.protectedIds.includes(Number(g.vmid))) return false;
     if (action === 'start') return g.status === 'stopped';
     return g.status === 'running' && (action !== 'reset' || (g.type === 'qemu' && canReport()));
   }
-  if (action === 'edit') return !g.template && (demo || (config.machineSettingsEnabled && canReport()));
+  if (action === 'edit') return !g.template && config.machineSettingsEnabled && canReport();
   return (
     !g.template &&
     g.status === 'running' &&
-    (action === 'files' || (action === 'console' && (demo || config.consoleEnabled)))
+    (action === 'files' || (action === 'console' && config.consoleEnabled))
   );
 }
-async function openMachine(id, action) {
+async function openMachine(id, action, consoleId) {
   if (!canMachine(id, action)) return;
   const g = guestsById(id);
+  if (consoleId != null && (action === 'errors' || action === 'files')) {
+    const tile = consoleFor({ ...g, consoleId });
+    if (!tile) return;
+    if (overlay.open) overlay.close();
+    if (page !== 'consoles') go('consoles', { node: g.node, tile: tile.vmid });
+    desk.jump(tile.vmid);
+    const scoped = { ...g, consoleId: tile.vmid };
+    return action === 'files' ? helpers.openFiles(scoped) : helpers.openErrors(scoped);
+  }
   if (['snapshot', 'backup', 'restore'].includes(action)) {
     detailVersion++;
     return showRecovery(g, action, helpers);
@@ -1564,6 +1627,10 @@ async function openMachine(id, action) {
   if (action === 'grow') {
     detailVersion++;
     return showDiskGrowth(g, helpers);
+  }
+  if (['network', 'firewall'].includes(action)) {
+    if (overlay.open) overlay.close();
+    return go(action, { node: g.node, scope: String(g.vmid) });
   }
   if (action === 'folderSizes') return helpers.examineSpace(g);
   if (action === 'checkUpdates') {
@@ -1599,7 +1666,8 @@ async function openMachine(id, action) {
   if (action === 'console') {
     go('consoles', { node: g.node, tile: g.vmid });
     desk.add(g);
-  } else if (page === 'consoles' && desk.list().some((t) => t.vmid === g.vmid)) await helpers.openFiles(g);
+  } else if (page === 'consoles' && consoleFor(g))
+    await helpers.openFiles({ ...g, consoleId: consoleFor(g).vmid });
   else {
     go('files', { node: g.node });
     await tools.pick(g);
@@ -1607,7 +1675,9 @@ async function openMachine(id, action) {
 }
 function canNode(name) {
   return (
-    (demo || (canReport() && config.powerEnabled && config.nodeRestartEnabled)) &&
+    canReport() &&
+    config.powerEnabled &&
+    config.nodeRestartEnabled &&
     nodes().some((n) => n.node === name && n.status === 'online')
   );
 }
@@ -1620,7 +1690,7 @@ function restartNode(name) {
     esc(name) +
     '?</h2></div>' +
     '<div class="modalbody"><p>Every running VM and container on this node will be interrupted. Atlas may disconnect.</p>' +
-    (demo ? '<p>This is a simulation.</p>' : '') +
+    '' +
     '<label class="restart-label">Type <strong>' +
     esc(phrase) +
     '</strong> to continue<input autocomplete="off" spellcheck="false"></label>' +
@@ -1637,9 +1707,9 @@ function restartNode(name) {
     if (!canNode(name) || account !== user || pending || input.value !== phrase || !confirmBox.open) return;
     pending = input.disabled = send.disabled = cancel.disabled = true;
     try {
-      if (!demo) await request('/api/node/reboot', { node: name, confirmation: input.value });
+      await request('/api/node/reboot', { node: name, confirmation: input.value });
       confirmBox.close();
-      toast(demo ? 'Demo only. No node restarted.' : 'Restart requested for ' + name + '.');
+      toast('Restart requested for ' + name + '.');
     } catch (e) {
       if (send.isConnected) {
         confirmBox.querySelector('#actionError').textContent = e.message;
@@ -1695,7 +1765,7 @@ async function showGuest(g, restored = false) {
   $('#detail').dataset.machineId = String(g.vmid);
   $('#detail').innerHTML = `${s.reason ? `<div class="warning">${esc(s.reason.message)}</div>` : ''}
     <div class="setting">${controls}${link('Open in Proxmox', 'textbtn', `/#v1:0:=${g.type}%2F${g.vmid}:4:5:::::::`)}</div>
-    <div class="guesttools">${g.status === 'running' && (demo || config.consoleEnabled) ? btn('console', i('SquareTerminal', 16) + 'Console', 'primary') : ''}${g.status === 'running' ? btn('files', i('FolderOpen', 15) + 'Files', 'thin') : ''}${canMachine(g.vmid, 'edit') ? btn('editMachine', i('SlidersHorizontal', 15) + 'Edit settings', 'thin') : ''}${canMachine(g.vmid, 'services') ? btn('machineServices', i('Activity', 15) + 'Services', 'thin') : ''}${!canReport() && canReadErrors(helpers, g) ? btn('machineErrors', i('TriangleAlert', 15) + 'Error logs', 'thin') : ''}${btn('inspect', i('Archive', 15) + 'Snapshots & notes', 'thin')}${[
+    <div class="guesttools">${g.status === 'running' && config.consoleEnabled ? btn('console', i('SquareTerminal', 16) + 'Console', 'primary') : ''}${g.status === 'running' ? btn('files', i('FolderOpen', 15) + 'Files', 'thin') : ''}${canMachine(g.vmid, 'edit') ? btn('editMachine', i('SlidersHorizontal', 15) + 'Edit settings', 'thin') : ''}${canMachine(g.vmid, 'services') ? btn('machineServices', i('Activity', 15) + 'Services', 'thin') : ''}${!canReport() && canReadErrors(helpers, g) ? btn('machineErrors', i('TriangleAlert', 15) + 'Error logs', 'thin') : ''}${!g.template && canReport() ? ['network', 'firewall'].map((key) => btn('infraMachine', i(pages[key][0], 15) + pages[key][1], 'thin', 'data-id="' + g.vmid + '" data-kind="' + key + '"')).join('') : ''}${btn('inspect', i('Archive', 15) + 'Snapshots & notes', 'thin')}${[
       'snapshot',
       'backup',
       'restore',
@@ -1733,7 +1803,7 @@ async function showGuest(g, restored = false) {
 function powerDialog(a, g = detailGuest) {
   if (!g || pending || confirmBox.open || !canMachine(g.vmid, a)) return;
   confirmBox.innerHTML = `<div class="modalhead"><h2 id="confirmTitle">${actions[a][1]} ${esc(displayName(g))}?</h2></div>
-    <div class="modalbody"><p>${esc(g.node)} · ${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid}</p><p>${a === 'reset' ? 'A hard reset skips shutdown. Unsaved work may be lost and files can be damaged. ' : ''}${demo ? 'This changes the demo only.' : a === 'start' ? 'This will power on the selected machine.' : 'Running services will be interrupted.'}</p>
+    <div class="modalbody"><p>${esc(g.node)} · ${g.type === 'qemu' ? 'VM' : 'LXC'} ${g.vmid}</p><p>${a === 'reset' ? 'A hard reset skips shutdown. Unsaved work may be lost and files can be damaged. ' : ''}${a === 'start' ? 'This will power on the selected machine.' : 'Running services will be interrupted.'}</p>
     <div class="power">${btn('cancel', 'Cancel', 'thin')}${btn('sendPower', actions[a][1], a === 'reset' ? 'restart-confirm' : 'primary', `data-power="${a}" data-id="${g.vmid}" data-node="${esc(g.node)}" data-kind="${g.type}"`)}</div><div role="alert" id="actionError"></div></div>`;
   confirmBox.showModal();
 }
@@ -1751,12 +1821,11 @@ async function issuePower(a, d) {
     await request('/api/power', { ...target(g), action: a });
     confirmBox.close();
     overlay.close();
-    toast(demo ? 'Demo updated' : `${actions[a][1]} requested. Check Task history for the result.`);
+    toast(`${actions[a][1]} requested. Check Task history for the result.`);
     await refresh();
-    if (!demo)
-      setTimeout(() => {
-        if (user && !overlay.open) refresh();
-      }, 4000);
+    setTimeout(() => {
+      if (user && !overlay.open) refresh();
+    }, 4000);
   } catch (e) {
     if (!$('#actionError')) return;
     $('#actionError').textContent = e.message;
@@ -1824,6 +1893,12 @@ document.addEventListener('keydown', (e) => {
   }
 });
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'taskSearch') {
+    filters.search = e.target.value;
+    const matches = taskMatches();
+    $('#taskCount').textContent = matches.length;
+    $('#taskRows').innerHTML = taskRows(matches);
+  }
   if (e.target.id === 'filter') {
     filters.search = e.target.value;
     $('tbody').innerHTML = rows();
@@ -1856,7 +1931,7 @@ document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-action]');
   if (!b || b.disabled) return;
   const d = b.dataset,
-    id = d.id?.startsWith('node:') ? d.id : Number(d.id),
+    id = d.action === 'jumpConsole' || d.action === 'closeConsole' ? d.id : Number(d.id),
     a = d.action;
   if (!['nav', 'toggleConsoles', 'closeConsole'].includes(a)) {
     $('.layout')?.classList.remove('open');
@@ -1904,10 +1979,13 @@ document.addEventListener('click', async (e) => {
       if (page !== 'consoles') go('consoles');
       desk.picker();
       break;
-    case 'jumpConsole':
-      go('consoles', { tile: id });
-      desk.jump(id);
+    case 'jumpConsole': {
+      const tile = desk.list().find((t) => String(t.vmid) === id);
+      if (!tile) break;
+      go('consoles', { tile: tile.vmid, node: tile.node });
+      desk.jump(tile.vmid);
       break;
+    }
     case 'closeConsole':
       desk.close(id);
       break;
@@ -1924,6 +2002,7 @@ document.addEventListener('click', async (e) => {
     case 'refresh':
       await refresh(true);
       break;
+    case 'infraMachine':
     case 'recover':
       return openMachine(id, d.kind);
     case 'capacity':
@@ -1943,6 +2022,12 @@ document.addEventListener('click', async (e) => {
       break;
     case 'pages':
       sidebarSettings();
+      break;
+    case 'openHost':
+      return helpers.hostShell(d.node);
+    case 'pickNode':
+      if (overlay.open) overlay.close();
+      go('overview', { node: d.node });
       break;
     case 'page':
       if (!pageAllowed(d.page)) return;
@@ -2008,7 +2093,7 @@ document.addEventListener('click', async (e) => {
       if (user === 'root@pam' && config.hostPolicyEnabled) await showHostAccess(helpers, settings);
       break;
     case 'filePermissions':
-      if (canReport() && (demo || config.filePermissionsEnabled)) {
+      if (canReport() && config.filePermissionsEnabled) {
         const account = user;
         await showFilePermissions(
           helpers,
@@ -2054,28 +2139,14 @@ document.addEventListener('click', async (e) => {
     case 'close':
       if (await canLeaveMachine(overlay)) overlay.close();
       break;
-    case 'reset':
-      uploads.destroy();
-      destroyFiles();
-      mountFiles();
-      desk.mount($('#desk'));
-      delete helpers.fileClipboard.demoFilePermissions;
-      clearRecoveryDemo();
-      resetDemo();
-      overlay.close();
-      await refresh();
-      toast('Sample data restored');
-      break;
+
     case 'logout':
       if (
         (mainTools.unsaved() || panels.unsaved() || helpers.startupDrafts.size) &&
         !(await ask('Sign out and discard unsaved changes?'))
       )
         break;
-      if (demo) {
-        location.assign('./');
-        break;
-      }
+
       try {
         await request('/api/logout', {});
         login();
@@ -2086,19 +2157,27 @@ document.addEventListener('click', async (e) => {
   }
 });
 async function init() {
-  if (demo) return start('demo@pve');
   try {
     const session = await request('/api/session').catch(() => null);
     config = await request('/api/config', undefined, session?.username);
     if (session) return start(session.username);
     login();
   } catch {
-    root.innerHTML = `<main class="loading">Atlas could not reach the gateway. <a href="?demo=1">Open demo</a></main>`;
+    root.innerHTML = `<main class="loading">Atlas could not reach the gateway. <a href="./">Try again</a></main>`;
   }
 }
 installDialogs();
 installContext({
   toast,
+  canDuplicateShell: (id) => desk.canDuplicateShell(id),
+  duplicateShell(id) {
+    if (!desk.canDuplicateShell(id)) return;
+    const tile = desk.list().find((t) => String(t.vmid) === id);
+    if (!tile) return;
+    if (page !== 'consoles') go('consoles', { node: tile.node });
+    const key = desk.add({ vmid: tile.machineId }, { duplicate: true });
+    if (key != null) consoleSelected(key);
+  },
   openMachine,
   canMachine,
   canNode,
@@ -2107,15 +2186,8 @@ installContext({
   canHost,
   canInspectContainers: () => canUseSudo(helpers),
   isPinned: (id) => pinned.includes(id),
-  canHostShell: (name) =>
-    (demo || config.consoleEnabled) &&
-    config.nodeShellEnabled !== false &&
-    nodes().some((n) => n.node === name && n.status === 'online'),
-  hostShell(name) {
-    const id = 'node:' + name;
-    go('consoles', { node: name, tile: id });
-    desk.add({ vmid: id });
-  },
+  canHostShell: helpers.canHostShell,
+  hostShell: helpers.hostShell,
   goNode: (name, view) => go(view, { node: name }),
   connectNode: (name) => connectHost(name, helpers),
   isMapped: (name) => config.configuredNodes?.includes(name),

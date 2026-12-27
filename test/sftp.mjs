@@ -1,13 +1,16 @@
 import test from 'node:test';
+import { Readable, Writable } from 'node:stream';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, writeFileSync, rmSync, symlinkSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, rmSync, symlinkSync, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import ssh2 from 'ssh2';
 import { SFTP } from 'ssh2/lib/protocol/SFTP.js';
+import { createServer } from 'node:https';
+import { createAtlas } from '../server.mjs';
 import { createFiles } from '../sftp.mjs';
 import { readerProgram } from '../lxc-read-only.mjs';
 
@@ -87,7 +90,10 @@ function serve(s, files, gate) {
   s.on('WRITE', (id, h, offset, data) => {
     const f = files.get(handles.get(String(h)));
     if (offset !== f.data.length) return s.status(id, 4);
-    f.data = Buffer.concat([f.data, data]);
+    if (gate.buffer) {
+      data.copy(gate.buffer, offset);
+      f.data = gate.buffer.subarray(0, offset + data.length);
+    } else f.data = Buffer.concat([f.data, data]);
     f.attrs.size = f.data.length;
     s.status(id, 0);
   });
@@ -127,7 +133,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
   const pair = utils.generateKeyPairSync('ed25519');
   const hostKey =
     'SHA256:' +
-    createHash('sha256').update(utils.parseKey(pair.public).getPublicSSH()).digest('base64').replace(/=+$/, '');
+    createHash('sha256').update(Buffer.from(pair.public.trim().split(/\s+/)[1], 'base64')).digest('base64').replace(/=+$/, '');
   const files = new Map([
     ['/home/test.txt', { attrs: attrs(3), data: Buffer.from('one') }],
     ['/home/other', { attrs: attrs(0, 0o120777) }],
@@ -155,11 +161,30 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
     client.on('ready', () =>
       client.on('session', (accept) => {
         const session = accept();
+        session.on('pty', (accept, _reject, pty) => {
+          gate.pty = pty;
+          accept();
+        });
         session.on('sftp', (acceptSftp) => serve(acceptSftp(), files, gate));
         session.on('exec', (open, reject, info) => {
           commands.push(info.command);
           const channel = open();
           channel.on('error', () => {});
+          if (
+            /^(?:\/usr\/sbin\/pct enter|\/usr\/bin\/sudo -n -- \/usr\/local\/libexec\/atlas-host shell) [0-9]+$/.test(
+              info.command,
+            )
+          ) {
+            channel.on('data', (data) => channel.write(data));
+            channel.on('end', () => channel.close());
+            return;
+          }
+          if (gate.helper && info.command.endsWith('atlas-host check')) {
+            channel.write(JSON.stringify(gate.helper));
+            channel.exit(0);
+            channel.end();
+            return;
+          }
           if (gate.disk) {
             const parts = [];
             channel.on('data', (part) => parts.push(part));
@@ -291,6 +316,205 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
     await assert.rejects(call('read', { vmid: 101, path: '/home/../bad' }), { status: 400 });
     await assert.rejects(call('delete', { vmid: 101, path }), { status: 400 });
   });
+  await t.test(
+    'large files use bounded preview pages, ordered binary chunks and single-use downloads',
+    async () => {
+      await call('connect', creds);
+      assert.deepEqual(await call('preview', { vmid: 101, path }), await call('read', { vmid: 101, path }));
+      await assert.rejects(call('preview', { vmid: 101, path: '/home/other' }), { status: 400 });
+      const large = { vmid: 101, path: '/home/large log.txt' };
+      const data = Buffer.alloc(9 * 1024 * 1024 + 73, 'x');
+      data.write('first line\n');
+      data.write('🦊', 256 * 1024 - 2);
+      data.write('last line\n', data.length - 10);
+      const { token, chunkSize } = await call('begin', { ...large, size: data.length });
+      const part = (offset, bytes, user = session) => {
+        const req = Readable.from([bytes.subarray(0, 123), bytes.subarray(123)]);
+        req.headers = { 'content-type': 'application/octet-stream', 'content-length': String(bytes.length) };
+        return api.chunk(user, '/api/file-chunk/' + token + '/' + offset, req);
+      };
+      assert.equal(files.has(large.path), false);
+      await assert.rejects(part(1, data), { status: 409 });
+      await assert.rejects(part(0, data, { ...session }), { status: 409 });
+      await assert.rejects(part(0, data), { status: 400 });
+      await assert.rejects(call('finish', { ...large, token }), { status: 409 });
+      await assert.rejects(call('cancel', { ...large, token, pane: 'console' }), { status: 409 });
+      gate.buffer = Buffer.alloc(data.length);
+      try {
+        for (let offset = 0; offset < data.length; offset += chunkSize) {
+          const bytes = data.subarray(offset, offset + chunkSize);
+          const { received } = await part(offset, bytes);
+          assert.equal(received, offset + bytes.length);
+          assert.equal(files.has(large.path), false);
+        }
+      } finally {
+        delete gate.buffer;
+      }
+      assert.deepEqual(await call('finish', { ...large, token }), { ok: true });
+      assert.deepEqual(files.get(large.path).data, data);
+      assert.equal(files.get(large.path).attrs.mode, 0o100600);
+      await assert.rejects(call('begin', { ...large, size: data.length }), { status: 409 });
+      const first = await call('preview', large);
+      assert.equal(first.size, data.length);
+      assert.equal(first.offset, 0);
+      assert.equal(first.pageSize, 256 * 1024);
+      assert.deepEqual(Buffer.from(first.data, 'base64'), data.subarray(0, first.pageSize + 3));
+      const last = await call('preview', { ...large, offset: 'tail' });
+      assert.equal(last.offset, data.length - first.pageSize);
+      assert.deepEqual(Buffer.from(last.data, 'base64'), data.subarray(last.offset));
+      for (const offset of [-1, null, true, '10', Number.MAX_SAFE_INTEGER + 1]) {
+        await assert.rejects(call('preview', { ...large, offset }), { status: 400 });
+      }
+      await assert.rejects(call('preview', { ...large, offset: data.length }), { status: 409 });
+      const download = '/api/file-download/' + (await call('download', large)).token;
+      await assert.rejects(api.download({ ...session }, download), { status: 409 });
+      const digest = createHash('sha256');
+      const res = new Writable({
+        highWaterMark: 1024,
+        write(chunk, encoding, done) {
+          assert.ok(chunk.length <= first.pageSize);
+          digest.update(chunk);
+          setImmediate(done);
+        },
+      });
+      res.writeHead = (status, headers) => {
+        assert.equal(status, 200);
+        assert.equal(headers['Content-Length'], data.length);
+        assert.match(headers['Content-Disposition'], /^attachment; .*large%20log.txt$/);
+        assert.equal(headers['Content-Type'], 'application/octet-stream');
+      };
+      await api.download(session, download, res);
+      assert.equal(digest.digest('hex'), createHash('sha256').update(data).digest('hex'));
+      await assert.rejects(api.download(session, download, res), { status: 409 });
+      files.delete(large.path);
+      await call('close');
+    },
+  );
+  await t.test(
+    'browser routes stream binary data through the Atlas gateway without an inline response',
+    async (tt) => {
+      writeFileSync(file, JSON.stringify({ 101: target, 102: target, 103: target }));
+      const listen = async (service) => {
+        service.listen(0, '127.0.0.1');
+        await once(service, 'listening');
+        tt.after(() => {
+          service.close();
+          service.closeAllConnections();
+        });
+        return '127.0.0.1:' + service.address().port;
+      };
+      const key = join(tmp, 'server-key.pem'),
+        cert = join(tmp, 'server-cert.pem');
+      const tls = spawnSync('openssl', [
+        'req',
+        '-x509',
+        '-newkey',
+        'ec',
+        '-pkeyopt',
+        'ec_paramgen_curve:prime256v1',
+        '-nodes',
+        '-days',
+        '1',
+        '-subj',
+        '/CN=localhost',
+        '-addext',
+        'subjectAltName=IP:127.0.0.1',
+        '-keyout',
+        key,
+        '-out',
+        cert,
+      ]);
+      assert.equal(tls.status, 0);
+      const upstream = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+        req.resume();
+        const data = req.url.endsWith('/access/ticket')
+          ? { ticket: 'PVE:tester@pve:00000000::example', CSRFPreventionToken: 'testing' }
+          : req.url.endsWith('/cluster/resources?type=vm')
+            ? [{ type: 'lxc', vmid: 101, status: 'running' }]
+            : { '/vms/101': { 'VM.Console': 1 } };
+        res.end(JSON.stringify({ data }));
+      });
+      const origin = 'https://atlas.example.test';
+      const endpoint =
+        'http://' +
+        (await listen(
+          createAtlas({
+            ...opts.env,
+            PUBLIC_ORIGIN: origin,
+            PVE_CA_FILE: cert,
+            PVE_URL: 'https://' + (await listen(upstream)),
+          }),
+        ));
+      let cookie = '';
+      const post = async (endpointPath, body) => {
+        const binary = Buffer.isBuffer(body);
+        const response = await fetch(endpoint + '/api/' + endpointPath, {
+          method: 'POST',
+          headers: { origin, cookie, 'content-type': binary ? 'application/octet-stream' : 'application/json' },
+          body: binary ? body : JSON.stringify(body),
+        });
+        if (response.headers.has('set-cookie')) cookie = response.headers.get('set-cookie').split(';')[0];
+        const result = await response.json();
+        assert.equal(response.status, 200, JSON.stringify(result));
+        return result;
+      };
+      await post('login', { username: 'tester@pve', password: 'sample' });
+      const pane = 'console-3',
+        metadata = { pane, vmid: 101, path: '/home/http.bin' };
+      await post('sftp/connect', { ...creds, pane });
+      const data = Buffer.alloc(8 * 1024 ** 2 + 511, 0xa5);
+      const { token, chunkSize } = await post('sftp/begin', { ...metadata, size: data.length });
+      gate.buffer = Buffer.alloc(data.length);
+      try {
+        for (let off = 0; off < data.length; off += chunkSize) {
+          const { received } = await post('file-chunk/' + token + '/' + off, data.subarray(off, off + chunkSize));
+          assert.equal(received, Math.min(off + chunkSize, data.length));
+        }
+        await post('sftp/finish', { ...metadata, token });
+        const download = endpoint + '/api/file-download/' + (await post('sftp/download', metadata)).token;
+        assert.equal((await fetch(download)).status, 401);
+        const res = await fetch(download, { headers: { cookie } });
+        assert.equal(res.status, 200);
+        assert.match(res.headers.get('content-disposition'), /^attachment;/);
+        assert.equal(Number(res.headers.get('content-length')), data.length);
+        assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+        assert.deepEqual(Buffer.from(await res.arrayBuffer()), data);
+        assert.equal((await fetch(download, { headers: { cookie } })).status, 409);
+        await post('logout', {});
+      } finally {
+        files.delete(metadata.path);
+        delete gate.buffer;
+      }
+    },
+  );
+  await t.test('cancelled, interrupted and conflicting staged uploads never replace existing files', async () => {
+    const body = { vmid: 101, path: '/home/stream.bin' };
+    for (const mode of ['cancel', 'close', 'conflict', 'short']) {
+      await call('connect', creds);
+      const { token } = await call('begin', { ...body, size: 7 });
+      const req = Readable.from([Buffer.from(mode === 'short' ? 'x' : 'payload')]);
+      req.headers = { 'content-type': 'application/octet-stream', 'content-length': '7' };
+      const part = api.chunk(session, '/api/file-chunk/' + token + '/0', req);
+      if (mode === 'short') await assert.rejects(part, { status: 409 });
+      else {
+        await part;
+        if (mode === 'conflict') {
+          files.set(body.path, { attrs: attrs(4), data: Buffer.from('kept') });
+          await assert.rejects(call('finish', { ...body, token }), { status: 409 });
+          assert.equal(files.get(body.path).data.toString(), 'kept');
+          files.delete(body.path);
+        } else if (mode === 'close') await call('close');
+        else await call('cancel', { ...body, token });
+      }
+      assert.equal(files.has(body.path), false);
+      assert.equal(
+        [...files.keys()].some((name) => name.includes('.atlas-')),
+        false,
+      );
+      await call('close');
+    }
+  });
+  await call('connect', creds);
   await t.test('safe creation and refusal to replace without OpenSSH rename', async () => {
     const { revision } = await call('read', { vmid: 101, path });
     await assert.rejects(call('write', { vmid: 101, path, data, revision }), { status: 409 });
@@ -694,6 +918,74 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
   const hostTarget = { vmid: 'node:pve' },
     lxcTarget = { vmid: 'lxc:101' },
     protectedTarget = { vmid: 'lxc:102' };
+  await t.test(
+    'independent shells use a checked PTY per live, writable LXC and refuse stale permissions',
+    async () => {
+      const app = createFiles(autoOptions);
+      const user = { ...root };
+      const open = (id = 101, dry = false) => app.extraShell(user, 'pve', id, dry);
+      const before = commands.length;
+      try {
+        await assert.rejects(open(), { status: 409 });
+        await assert.rejects(app.extraShell(operator, 'pve', 101), { status: 403 });
+        assert.ok(await app.signIn(user, 'sample'));
+        for (const id of ['101', '101; command', 99, -1, null]) await assert.rejects(open(id), { status: 400 });
+        for (const id of [102, 999]) await assert.rejects(open(id), { status: 403 });
+        for (const id of [103, 104, 105, 106]) await assert.rejects(open(id), { status: 409 });
+        guestAllowed = false;
+        await assert.rejects(open(), { status: 403 });
+        guestAllowed = true;
+        nodeAllowed = false;
+        await assert.rejects(open(), { status: 403 });
+        nodeAllowed = true;
+        assert.equal(await open(101, true), true);
+        assert.equal(commands.length, before);
+        const first = await open();
+        const second = await open();
+        assert.notEqual(first, second);
+        assert.deepEqual(commands.slice(before), ['/usr/sbin/pct enter 101', '/usr/sbin/pct enter 101']);
+        assert.deepEqual([gate.pty.term, gate.pty.cols, gate.pty.rows], ['xterm-256color', 100, 30]);
+        const reply = once(first, 'data');
+        first.write('test pty');
+        assert.equal((await reply)[0].toString(), 'test pty');
+        first.close();
+        second.close();
+      } finally {
+        nodeAllowed = guestAllowed = true;
+        user.expired = true;
+        app.prune();
+        delete gate.pty;
+      }
+    },
+  );
+  await t.test('named owners require current, explicitly shell-enabled host helpers', async () => {
+    const env = { ...autoOptions.env, ATLAS_OWNERS: 'tester@pam', ATLAS_SUDO_USERS: 'tester@pam' };
+    const app = createFiles({ ...autoOptions, env });
+    for (const flags of [{}, { shells: false }, { shells: true, owner: false }, { shells: true }]) {
+      const user = { username: 'tester@pam', atlasOwner: true, hostAccess: true, sudoEnabled: true };
+      gate.helper = { ok: true, owner: true, write: [101], readOnly: [], pythonReadOnly: [], ...flags };
+      try {
+        assert.ok(await app.signIn(user, 'sample'));
+        if (!flags.shells)
+          await assert.rejects(app.extraShell(user, 'pve', 101), { status: 403, message: /helper/ });
+        else if (!gate.helper.owner) await assert.rejects(app.extraShell(user, 'pve', 101), { status: 403 });
+        else {
+          const channel = await app.extraShell(user, 'pve', 101);
+          assert.equal(commands.at(-1), '/usr/bin/sudo -n -- /usr/local/libexec/atlas-host shell 101');
+          channel.resume();
+          const closed = once(channel, 'close');
+          user.sudoEnabled = false;
+          app.prune();
+          await closed;
+          await assert.rejects(app.extraShell(user, 'pve', 101), { status: 403 });
+        }
+      } finally {
+        user.expired = true;
+        app.prune();
+        delete gate.helper;
+      }
+    }
+  });
   await t.test('automatic sign-in requires a configured node on the exact Proxmox host', () => {
     assert.throws(() => createFiles({ ...autoOptions, env: { ...opts.env, FILE_SESSION_NODE: 'other' } }));
     assert.throws(() => createFiles({ ...autoOptions, env: { FILE_SESSION_NODE: 'pve' } }));
@@ -802,7 +1094,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       const fingerprint =
         'SHA256:' +
         createHash('sha256')
-          .update(utils.parseKey(pair.public).getPublicSSH())
+          .update(Buffer.from(pair.public.trim().split(/\s+/)[1], 'base64'))
           .digest('base64')
           .replace(/=+$/, '');
       const remoteFiles = new Map([[path, { attrs: attrs(6), data: Buffer.from('second') }]]);

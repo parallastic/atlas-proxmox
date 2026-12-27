@@ -36,7 +36,7 @@ function commands(target, helpers) {
         label,
         symbol,
         source,
-        () => helpers.openMachine(id, key),
+        () => helpers.openMachine(id, key, source.dataset.acId || source.dataset.tile),
         () => helpers.canMachine(id, key),
         tone,
       );
@@ -46,7 +46,13 @@ function commands(target, helpers) {
     action('errors', 'Error logs', 'TriangleAlert');
     if (!source.matches('.sv-item')) action('services', 'Services', 'Activity');
     action('edit', 'Edit settings', 'Settings');
-    action('pin', helpers.isPinned?.(id) ? 'Unpin' : 'Pin to sidebar', helpers.isPinned?.(id) ? 'PinOff' : 'Pin');
+    action('network', 'Network adapters', 'Network');
+    action('firewall', 'Firewall rules', 'ShieldCheck');
+    action(
+      'pin',
+      helpers.isPinned?.(id) ? 'Unpin' : 'Pin to sidebar',
+      helpers.isPinned?.(id) ? 'PinOff' : 'Pin',
+    );
     action('folderSizes', 'Top folders…', 'Folder');
     action('checkUpdates', 'Check packages', 'ArrowDownToLine');
     action('grow', 'Grow disk…', 'HardDrive');
@@ -69,7 +75,9 @@ function commands(target, helpers) {
   const detail = target.closest('#detail[data-machine-id]');
   const copyRow = target.closest('[data-copy-row]');
   const drive = target.closest('.st-drive');
-  const machine = target.closest('tr[data-action="guest"], .pinlink[data-id], .sideconsole, .op-line[data-id]');
+  const machine = target.closest(
+    'tr[data-action="guest"], .pinlink[data-id], .sideconsole, .op-line[data-id]',
+  );
   const service = target.closest('.sv-item[data-vmid]');
   const tile = target.closest('.ac-tile');
   const list = target.closest('.filelist');
@@ -90,7 +98,11 @@ function commands(target, helpers) {
         add('Download ZIP', 'Download', file('take'));
         add('Cut selected', 'Scissors', file('cut'));
         add('Copy selected', 'Copy', file('duplicate'));
-        add('Copy to another machine', 'Copy', list.querySelector('[data-part=exSelection] [data-f=transfer]'));
+        add(
+          'Copy to another machine',
+          'Copy',
+          list.querySelector('[data-part=exSelection] [data-f=transfer]'),
+        );
         add('Clear selection', 'X', file('deselect'));
         add('Delete selected…', 'Trash2', file('deleteSelected'), undefined, undefined, 'danger');
       } else {
@@ -119,6 +131,11 @@ function commands(target, helpers) {
   } else if (tile) {
     heading = tile.querySelector('h2')?.textContent;
     const button = (name) => tile.querySelector('[data-desk="' + name + '"]');
+    add(
+      tile.dataset.acId.startsWith('node:') ? 'New shell' : 'New root shell via host',
+      'Plus',
+      button('new-shell'),
+    );
     add('Open files', 'FolderOpen', button('files'));
     add('Find in terminal', 'Search', button('find'));
     add('Copy', 'Copy', button('copy'));
@@ -126,7 +143,8 @@ function commands(target, helpers) {
     add('Console settings', 'SlidersHorizontal', button('options'));
     add(button('focus')?.getAttribute('aria-label') || 'Focus console', 'Monitor', button('focus'));
     add(button('full')?.getAttribute('aria-label') || 'Full screen', 'Scan', button('full'));
-    if (!tile.dataset.acId.startsWith('node:')) machineActions(tile, Number(tile.dataset.acId));
+    if (!tile.dataset.acId.startsWith('node:'))
+      machineActions(tile, Number(tile.dataset.machineId || tile.dataset.acId));
     add('Close console', 'X', button('close'));
   } else if (boot || reportMachine) {
     const el = boot || reportMachine;
@@ -155,7 +173,16 @@ function commands(target, helpers) {
   } else if (machine) {
     const side = machine.matches('.sideconsole');
     heading = machine.querySelector('.name,.sidejump span,.pinlink span')?.textContent;
-    const id = Number(machine.dataset.id || machine.dataset.tile);
+    const id = Number(machine.dataset.id || machine.dataset.machineId || machine.dataset.tile);
+    if (side && helpers.canDuplicateShell?.(machine.dataset.tile)) {
+      add(
+        machine.dataset.tile.startsWith('node:') ? 'New shell' : 'New root shell via host',
+        'Plus',
+        machine,
+        () => helpers.duplicateShell(machine.dataset.tile),
+        () => helpers.canDuplicateShell(machine.dataset.tile),
+      );
+    }
     if (side && machine.dataset.tile?.startsWith('node:')) {
       add('Show host shell', 'SquareTerminal', machine.querySelector('[data-action=jumpConsole]'));
       add('Close host shell', 'X', machine.querySelector('[data-action=closeConsole]'));
@@ -226,6 +253,8 @@ function commands(target, helpers) {
     add('Hide from sidebar', 'EyeOff', sidebar, () => helpers.hidePage(sidebar.dataset.page));
     add('Customize sidebar…', 'Settings', sidebar, helpers.sidebarSettings);
   } else if (copyRow) {
+    for (const b of copyRow.querySelectorAll('[data-ix]'))
+      add(b.title || b.textContent.trim(), 'ChevronRight', b);
     const text = Array.from(copyRow.cells)
       .map((c) => c.textContent)
       .join('\t');
@@ -263,6 +292,12 @@ function commands(target, helpers) {
     heading = account.querySelector('strong')?.textContent;
     add('Open profile', 'UserRound', account);
     add('Access & roles', 'ShieldCheck', account.closest('.mg-person')?.querySelector('[data-mg-access]'));
+    add(
+      'Change password…',
+      'LockKeyhole',
+      account.closest('.mg-person')?.querySelector('[data-mg-password]'),
+    );
+    add('Add user…', 'Plus', account.closest('.mg-accounts')?.querySelector('[data-mg=add]'));
     add('Switch account…', 'LogIn', account.closest('.mg-accounts')?.querySelector('[data-mg=switch]'));
   }
   return rows.length ? { rows, heading } : null;

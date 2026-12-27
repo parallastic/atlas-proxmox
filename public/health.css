@@ -843,3 +843,239 @@
 .hr-boot .hr-identity [data-boot] {
   flex-shrink: 0;
 }
+
+/* Updates uses the same compact header and host tag as Startup. */
+.hr-updates .hr-coverage {
+  gap: 5px;
+  padding-inline: 13px;
+}
+.hr-coverage button {
+  padding: 6px 8px;
+  font-size: 0.8rem;
+  font-weight: 450;
+  color: var(--dim);
+}
+.hr-coverage button:hover,
+.hr-targets .hr-check:hover {
+  background: var(--hover);
+  color: var(--fg);
+}
+.hr-coverage button[aria-pressed='true'],
+.hr-coverage button[aria-pressed='true'] b,
+.hr-targets .hr-check[aria-pressed='true'] {
+  color: var(--orange);
+  background: var(--tint);
+}
+.hr-targets {
+  min-width: 0;
+  border-right: 1px solid var(--rule);
+}
+.hr-targets .hr-machines {
+  border: none;
+  scrollbar-gutter: stable;
+  max-height: min(75vh, 900px);
+  overscroll-behavior: contain;
+}
+.hr-targets .hr-check {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  padding: 11px 9px;
+  font-size: 0.84rem;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+  margin-bottom: 2px;
+}
+.hr-targets .hr-checking small {
+  color: var(--orange);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .hr-checking small {
+    animation: hr-wait 0.8s ease-in-out infinite alternate;
+  }
+  @keyframes hr-wait {
+    to {
+      opacity: 0.6;
+    }
+  }
+}
+.hr-target-controls {
+  display: grid;
+  gap: 7px;
+  padding: 14px 12px;
+  border-bottom: 1px solid var(--rule);
+}
+.hr-target-controls .filter,
+.hr-target-controls .select {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+}
+.hr-updates .hr-info .hr-why {
+  margin: 0 20px 14px;
+  padding: 12px 14px;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+}
+.hr-info .hr-why .thin {
+  padding: 4px 9px;
+  min-height: 28px;
+  margin: 8px 6px 0 0;
+}
+.hr-info .hr-note {
+  padding-top: 0;
+}
+.hr-pkg-tabs {
+  gap: 5px;
+  padding-bottom: 13px;
+}
+.hr-pkg-tabs .thin {
+  color: var(--dim);
+  background: transparent;
+  border-color: transparent;
+  padding: 6px 9px;
+  min-height: 32px;
+  font-size: 0.82rem;
+}
+.hr-pkg-tabs .thin:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.hr-pkg-tabs .thin[aria-pressed='true'] {
+  color: var(--orange);
+  background: var(--tint);
+}
+.hr-pkg-filters {
+  padding-bottom: 10px;
+}
+.hr-pkg-filters .filter {
+  min-width: min(100%, 175px);
+}
+.hr-pkg-options {
+  max-width: 100%;
+}
+.hr-result-count {
+  color: var(--dim);
+  font-size: 0.77rem;
+  padding: 2px 20px 11px;
+  line-height: 1.5;
+}
+.hr-versions.hr-installed {
+  --cols: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr);
+}
+.hr-versions[data-mode='sources'] {
+  --cols: minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 0.75fr);
+}
+.hr-versions .hr-package {
+  display: inline;
+  font: inherit;
+  color: var(--fg);
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.hr-versions .hr-package:hover,
+.hr-versions .hr-package:focus-visible {
+  color: var(--orange);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.hr-versions .hr-row:not(.hr-columns) > span:last-child:not([data-label='Machine time']) {
+  font-family: inherit;
+}
+.hr-commands {
+  border-top: 1px solid var(--rule);
+  padding: 13px 20px;
+}
+.hr-commands summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  cursor: pointer;
+  color: var(--dim);
+}
+.hr-commands summary::after {
+  content: '+';
+  margin-left: auto;
+  font-size: 1.1rem;
+}
+.hr-commands[open] summary::after {
+  content: '−';
+}
+.hr-commands summary:hover,
+.hr-commands[open] summary {
+  color: var(--fg);
+}
+.hr-commands summary span {
+  font-weight: 550;
+}
+.hr-commands p {
+  color: var(--dim);
+  line-height: 1.5;
+}
+.hr-commands > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding: 7px 0;
+  border-top: 1px solid var(--rule);
+}
+.hr-commands > div > span {
+  margin-right: auto;
+}
+.hr-commands code {
+  overflow-wrap: anywhere;
+}
+.hr-commands .thin {
+  padding: 6px;
+  min-height: 29px;
+}
+@container report (max-width:760px) {
+  .hr-targets {
+    border-right: none;
+    border-bottom: 1px solid var(--rule);
+  }
+  .hr-target-controls {
+    grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  }
+  .hr-targets .hr-machines {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
+    max-height: 155px;
+  }
+}
+@container updateDetails (max-width:460px) {
+  .hr-pkg-tabs,
+  .hr-pkg-filters {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .hr-pkg-filters .filter,
+  .hr-pkg-filters .thin {
+    width: 100%;
+    grid-column: 1/-1;
+  }
+  .hr-pkg-filters .select,
+  .hr-pkg-options {
+    min-width: 0;
+  }
+  .hr-pkg-tabs .thin {
+    white-space: normal;
+  }
+  .hr-commands > div > span {
+    width: 100%;
+  }
+  .hr-commands .thin {
+    margin-left: auto;
+  }
+}
+.hr-summary [aria-pressed] {
+  color: inherit;
+  font-size: inherit;
+  padding: 4px 6px;
+}
+.hr-summary [aria-pressed='true'],
+.hr-summary [aria-pressed]:hover {
+  background: var(--hover);
+}

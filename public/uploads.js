@@ -65,39 +65,6 @@ const matchType = (name, store) =>
 const available = (s) => ['active', 'available'].includes(s?.status);
 const date = (t, full = false) =>
   t ? new Date(t * 1000).toLocaleString([], full ? {} : { month: 'short', day: 'numeric', year: 'numeric' }) : '—';
-function samples(storage) {
-  const files =
-    storage === 'local'
-      ? [
-          ['iso', 'debian-13.0.0-amd64-netinst.iso', 0.76],
-          ['iso', 'ubuntu-24.04-live-server-amd64.iso', 2.72],
-          ['vztmpl', 'alpine-3.21-default_amd64.tar.xz', 0.006],
-          ['vztmpl', 'debian-12-standard_12.7-1_amd64.tar.zst', 0.122],
-          ['backup', 'vzdump-qemu-101.vma.zst', 13.4, 101, true],
-          ['backup', 'vzdump-lxc-103.tar.zst', 0.56, 103],
-        ]
-      : storage === 'local-lvm'
-        ? [
-            ['images', 'vm-101-disk-0', 64, 101],
-            ['images', 'vm-102-disk-0', 128, 102],
-            ['rootdir', 'vm-103-disk-0', 8, 103],
-            ['images', 'vm-105-disk-0', 128, 105],
-          ]
-        : [
-            ['rootdir', 'subvol-100-disk-0', 32, 100],
-            ['rootdir', 'subvol-104-disk-0', 32, 104],
-            ['images', 'vm-108-disk-0', 64, 108],
-          ];
-  return files.map(([content, name, size, vmid, protectedFile], index) => ({
-    volid: storage + ':' + (vmid && content !== 'backup' ? '' : content + '/') + name,
-    content,
-    vmid,
-    size: Math.round(size * 1024 ** 3),
-    protected: protectedFile,
-    ctime: Math.floor(Date.now() / 1000) - (index + 1) * 86400,
-    format: name.includes('.') ? name.split('.').at(-1) : 'raw',
-  }));
-}
 
 export function createUploads({
   i,
@@ -106,7 +73,6 @@ export function createUploads({
   toast,
   request,
   config,
-  demo,
   stores,
   currentNode,
   refresh,
@@ -131,11 +97,11 @@ export function createUploads({
     note = '',
     noteError = false,
     selected;
-  const examples = new Map();
+
   const find = (selector) => section?.querySelector(selector);
   const activeStore = () => stores().find((s) => s.storage === storage);
-  const cap = () => (demo ? 4 * 1024 ** 3 : config().uploadMaxBytes);
-  const enabled = () => demo || config().uploadEnabled;
+  const cap = () => config().uploadMaxBytes;
+  const enabled = () => config().uploadEnabled;
   const action = (name, label, cls = 'thin', attrs = '') =>
     `<button type="button" class="${cls}" data-upload="${name}" ${attrs}>${label}</button>`;
   const option = (value, label, chosen) =>
@@ -232,8 +198,7 @@ export function createUploads({
     }
     paintRows();
     try {
-      if (demo && !examples.has(storage)) examples.set(storage, samples(storage));
-      const result = demo ? examples.get(storage) : await request('/api/manage/content', { node, storage });
+      const result = await request('/api/manage/content', { node, storage });
       if (version !== epoch) return;
       if (!Array.isArray(result)) throw Error('Unable to read this storage.');
       files = result;
@@ -327,14 +292,14 @@ export function createUploads({
       const ready = t.stage === 'ready';
       content = `<div class="up-stage">${i('ArrowUpFromLine', 20)}
         <div class="up-info">${ready ? `<label>Save as<input data-field="filename" spellcheck="false" maxlength="240" value="${esc(t.filename)}"></label>` : `<strong>${esc(t.filename)}</strong>`}
-        <small>${esc(t.node)} / ${esc(t.storage)} · ${esc(kind(t.content))} · ${bytes(t.file.size)}${demo ? ' · Simulation' : ''}</small>
+        <small>${esc(t.node)} / ${esc(t.storage)} · ${esc(kind(t.content))} · ${bytes(t.file.size)}</small>
         ${ready ? '' : '<progress aria-label="Transfer progress" max="100"></progress><small class="up-progress" role="status"></small>'}</div>
-        <div class="up-actions">${action('cancel', ready ? 'Remove' : 'Cancel', 'thin')}${ready ? action('send', demo ? 'Simulate upload' : 'Upload', 'primary') : ''}</div>
+        <div class="up-actions">${action('cancel', ready ? 'Remove' : 'Cancel', 'thin')}${ready ? action('send', 'Upload', 'primary') : ''}</div>
       </div>`;
     } else if (store && enabled() && available(store) && types.length) {
       const extensions = types.map((k) => kinds[k][2]).join(',');
       content = `<div class="up-drop">${i('ArrowUpFromLine', 20)}<div class="up-info"><strong>Drop a file to ${esc(storage)}</strong>
-        <small>${types.map(kind).join(' · ')} · Up to ${bytes(cap())}${demo ? ' · Demo only' : ''}</small></div>
+        <small>${types.map(kind).join(' · ')} · Up to ${bytes(cap())}</small></div>
         <input type="file" aria-label="Upload file" hidden accept="${extensions}">
         ${action('browse', 'Choose file', 'thin')}</div>`;
     } else if (store && available(store)) {
@@ -405,25 +370,7 @@ export function createUploads({
     t.stage = 'checking';
     tell('');
     try {
-      if (demo) {
-        for (const stage of ['receiving', 'sending']) {
-          t.stage = stage;
-          for (let n = 0; n <= 10; n++) {
-            if (transfer !== t) return;
-            t.sent = Math.floor((file.size * n) / 10);
-            progress(t);
-            await delay(100);
-          }
-        }
-        if (transfer !== t) return;
-        examples.get(storage).unshift({
-          content,
-          volid: storage + ':' + content + '/' + filename,
-          size: file.size,
-          ctime: Date.now() / 1000,
-          format: filename.split('.').at(-1),
-        });
-      } else {
+      {
         const { id, chunkSize } = await request('/api/upload/start', {
           node,
           storage,
@@ -463,11 +410,7 @@ export function createUploads({
       }
       if (transfer !== t) return;
       transfer = null;
-      tell(
-        demo
-          ? 'Added to the demo inventory.'
-          : 'Proxmox accepted the upload. Check Task history for the final result.',
-      );
+      tell('Proxmox accepted the upload. Check Task history for the final result.');
       toast(note);
       if (section?.isConnected && storage === activeStore()?.storage) load();
       refresh();
@@ -485,7 +428,7 @@ export function createUploads({
   }
   async function cancel(t) {
     if (transfer !== t) return;
-    if (t.stage === 'ready' || demo) {
+    if (t.stage === 'ready') {
       transfer = null;
       tell('');
       return;
@@ -562,7 +505,6 @@ export function createUploads({
     section?.remove();
     section = null;
     node = storage = signature = '';
-    examples.clear();
   }
   return { render, destroy };
 }

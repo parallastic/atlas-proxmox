@@ -68,8 +68,10 @@ for args in data["commands"]:
 for args in data["adminCommands"]:
     assert "\nowner ALL=(root) NOPASSWD: NOSETENV: /usr/local/libexec/atlas-host "+" ".join(args)+"\n" in rules
 assert not any(k in rules for k in ("*","NOPASSWD: ALL","/bin/sh","/usr/sbin/pct","/usr/bin/python3"))
-assert run(["check"])==dict(owner=False,ok=True,write=[110],readOnly=[103],pythonReadOnly=[107])
-assert run(["check"],"owner")["owner"]
+assert run(["check"])==dict(owner=False,shells=False,ok=True,write=[110],readOnly=[103],pythonReadOnly=[107])
+assert run(["check"],"owner")["shells"]
+assert ["shell","110"] in data["adminCommands"]
+assert ["shell","103"] not in data["adminCommands"]
 `);
 });
 

@@ -15,10 +15,7 @@
 .sidehead .brand {
   gap: 8px;
 }
-.sidehead .demotag {
-  font-size: 0.66rem;
-  padding: 2px 4px;
-}
+
 button.metric {
   display: block;
   text-align: left;
@@ -298,9 +295,7 @@ button.metric > div:first-child:after {
   .sidehead .brand {
     gap: 6px;
   }
-  .sidehead .demotag {
-    display: none;
-  }
+
   .op-panel .panelhead {
     align-items: stretch;
   }

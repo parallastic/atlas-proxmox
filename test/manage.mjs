@@ -75,7 +75,9 @@ test('user and storage responses are filtered and profile writes are limited to 
     { profileEnabled: true },
   );
   assert.deepEqual(await run('users'), [{ ...user, editable: true }]);
-  assert.deepEqual(await run('content', { node: 'lab', storage: 'local' }), [{ volid: 'local:iso/sample.iso' }]);
+  assert.deepEqual(await run('content', { node: 'lab', storage: 'local' }), [
+    { volid: 'local:iso/sample.iso' },
+  ]);
   assert.equal(calls.at(-1).path, '/nodes/lab/storage/local/content');
   assert.deepEqual(await run('profile', user), { ok: true });
   assert.deepEqual(calls.at(-1), {
@@ -99,20 +101,26 @@ test('account listing is read-only without metadata edit privileges', async () =
   assert.deepEqual(await run('users'), [{ userid: 'guest@pve', editable: false }]);
 });
 test('task logs are limited to one validated UPID and a page of 100 lines', async () => {
-  const { run, calls } = fixture(() => Array.from({ length: 101 }, (_, n) => ({ n, t: 'output', hidden: true })));
+  const { run, calls } = fixture(() =>
+    Array.from({ length: 101 }, (_, n) => ({ n, t: 'output', hidden: true })),
+  );
   const item = { node: 'lab', upid: 'UPID:lab:001F:00000001:00000000:vzstart:135:user@pve:', start: 100 };
   const page = await run('tasklog', item);
   assert.equal(page.lines.length, 100);
   assert.equal(page.more, true);
   assert.deepEqual(page.lines[0], { n: 0, t: 'output' });
-  assert.equal(calls[0].path, '/nodes/lab/tasks/' + encodeURIComponent(item.upid) + '/log?start=100&limit=101');
+  assert.equal(
+    calls[0].path,
+    '/nodes/lab/tasks/' + encodeURIComponent(item.upid) + '/log?start=100&limit=101',
+  );
   for (const bad of [{ node: 'other' }, { upid: item.upid + '../foo' }, { start: -1 }, { limit: 0 }])
     await assert.rejects(run('tasklog', { ...item, ...bad }), { status: 400 });
   assert.equal(calls.length, 1);
 });
 test('inspect combines snapshots, guest config, QGA and LXC address formats', async () => {
   const { run } = fixture((path) => {
-    if (path.endsWith('/config')) return { description: 'Fixture', digest, agent: '1', cores: 4, private: true };
+    if (path.endsWith('/config'))
+      return { description: 'Fixture', digest, agent: '1', cores: 4, private: true };
     if (path.endsWith('/snapshot')) return [{ name: 'current' }, { name: 'before', private: true }];
     if (path.endsWith('/lxc/201/interfaces'))
       return [
@@ -121,7 +129,9 @@ test('inspect combines snapshots, guest config, QGA and LXC address formats', as
       ];
     assert.equal(path, '/nodes/lab/qemu/201/agent/network-get-interfaces');
     return {
-      result: [{ name: 'ens18', 'ip-addresses': ['fe80::2', '192.0.2.5'].map((ip) => ({ 'ip-address': ip })) }],
+      result: [
+        { name: 'ens18', 'ip-addresses': ['fe80::2', '192.0.2.5'].map((ip) => ({ 'ip-address': ip })) },
+      ],
     };
   });
   const info = await run('inspect', vm);
@@ -443,7 +453,8 @@ test('account reports keep tokens and unrelated grants out and distinguish direc
 
 test('users may inspect their own effective rights, with no access to the cluster ACL or other users', async () => {
   const { run, calls } = fixture(
-    (path) => (path === '/access/permissions?userid=tester%40pve' ? { '/': { 'Sys.Console': 0 } } : assert.fail()),
+    (path) =>
+      path === '/access/permissions?userid=tester%40pve' ? { '/': { 'Sys.Console': 0 } } : assert.fail(),
     { profileEnabled: true },
   );
   for (const userid of ['a/b@pve', 'tester@pve!token', 'guest@pve/..', 1])
@@ -455,4 +466,136 @@ test('users may inspect their own effective rights, with no access to the cluste
     scopes: [{ path: '/', privileges: ['Sys.Console'] }],
   });
   assert.equal(calls.length, 1);
+});
+
+function accounts(username, { owner = false, enabled = true, active = true, deny, fail } = {}) {
+  const session = { username, atlasOwner: owner };
+  const writes = [],
+    revoked = [];
+  const handle = management({
+    config: { userAdminEnabled: enabled },
+    Problem,
+    check,
+    only: (obj, keys) => check(Object.keys(obj).every((k) => keys.includes(k))),
+    isActive: () => active,
+    revokeSessions: (...args) => revoked.push(args),
+    async pve(path, actor, form, method) {
+      assert.equal(actor, session);
+      if (path === '/access/groups')
+        return [{ groupid: 'operators', users: ['private'] }, { groupid: '../invalid' }];
+      if (path.startsWith('/access/permissions?path=')) {
+        const scope = decodeURIComponent(path.split('=')[1]);
+        if (scope === deny) return {};
+        return { [scope]: scope === '/access/groups' ? { 'User.Modify': 0 } : { 'Realm.AllocateUser': 1 } };
+      }
+      writes.push({ path, method, form: { ...form } });
+      if (fail) throw new Problem(fail, form.password + form['confirmation-password']);
+      return { password: 'upstream data must not escape' };
+    },
+  });
+  const run = (op, body) => handle(session, '/api/manage/' + op, body);
+  return { run, writes, revoked, session };
+}
+
+const newPass = 'Use a unique sample phrase!';
+const credentials = { password: newPass, confirmPassword: newPass };
+
+test('owners can create a PVE account in one PVE request with optional group membership', async () => {
+  const { run, writes } = accounts('operator@pam', { owner: true });
+  assert.deepEqual(await run('user-options', {}), { groups: ['operators'] });
+  const body = { userid: 'tech@pve', ...credentials, groups: ['operators'], firstname: ' Alex ' };
+  assert.deepEqual(await run('create-user', body), { ok: true });
+  assert.deepEqual(writes, [
+    {
+      path: '/access/users',
+      method: 'POST',
+      form: { userid: 'tech@pve', password: newPass, groups: 'operators', firstname: 'Alex' },
+    },
+  ]);
+  assert.ok(!('password' in body || 'confirmPassword' in body));
+});
+
+test('PAM registration requires confirmation and never accepts or changes a Linux password', async () => {
+  const { run, writes } = accounts('root@pam');
+  const pam = { userid: 'user@pam', pamExists: true };
+  await assert.rejects(run('create-user', { ...pam, ...credentials }), { status: 400 });
+  await assert.rejects(run('create-user', { userid: pam.userid }), { status: 400 });
+  await assert.rejects(run('password', { userid: pam.userid, ...credentials }), { status: 403 });
+  await assert.rejects(run('password', { userid: 'root@pam', ...credentials }), { status: 403 });
+  await run('create-user', pam);
+  assert.deepEqual(writes, [{ path: '/access/users', method: 'POST', form: { userid: pam.userid } }]);
+});
+
+test('invalid IDs, unconfirmed or weak passwords, extra fields and stale groups never reach a write', async () => {
+  const { run, writes } = accounts('root@pam');
+  for (const patch of [
+    { userid: 'operator@ldap' },
+    { userid: 'o/p@pve' },
+    { userid: 'x@pve!api' },
+    { userid: 'root@pve' },
+    { password: 'short', confirmPassword: 'short' },
+    { password: ' '.repeat(15), confirmPassword: ' '.repeat(15) },
+    { confirmPassword: 'different' },
+    { groups: ['ops,admins'] },
+    { groups: ['missing'] },
+    { enable: 1 },
+    { groups: ['operators', 'operators'] },
+    { password: 'x'.repeat(65) },
+  ])
+    await assert.rejects(run('create-user', { userid: 'new@pve', ...credentials, ...patch }));
+  assert.equal(writes.length, 0);
+});
+
+test('the feature switch, Atlas role, current PVE rights and live session are required before writes', async () => {
+  for (const flags of [
+    { enabled: false },
+    { owner: false },
+    { deny: '/access/groups' },
+    { deny: '/access/realm/pve' },
+    { active: false },
+  ]) {
+    const { run, writes, revoked } = accounts('operator@pam', { owner: true, ...flags });
+    const target = { userid: 'other@pve', ...credentials };
+    await assert.rejects(run('create-user', { ...target }), { status: flags.active === false ? 401 : 403 });
+    await assert.rejects(run('password', { ...target, currentPassword: 'sample' }), {
+      status: flags.active === false ? 401 : 403,
+    });
+    assert.equal(writes.length + revoked.length, 0);
+  }
+});
+
+test('self-service and named admin password changes require the current actor password and revoke other sessions', async () => {
+  for (const username of ['member@pve', 'operator@pam', 'root@pam']) {
+    const { run, writes, session, revoked } = accounts(username, { owner: username === 'operator@pam' });
+    const userid = 'member@pve';
+    const root = username === 'root@pam';
+    if (!root) await assert.rejects(run('password', { userid, ...credentials }), { status: 400 });
+    const body = { userid, ...credentials, ...(root ? {} : { currentPassword: 'sample' }) };
+    assert.deepEqual(await run('password', body), { ok: true });
+    assert.deepEqual(body, { userid });
+    assert.deepEqual(writes, [
+      {
+        path: '/access/password',
+        method: 'PUT',
+        form: { userid, password: newPass, ...(root ? {} : { 'confirmation-password': 'sample' }) },
+      },
+    ]);
+    assert.deepEqual(revoked, [username === userid ? [userid, session] : [userid]]);
+  }
+});
+
+test('PVE error text and credentials never reach the response or invalidate sessions on failure', async () => {
+  for (const fail of [400, 401, 403, 404, 429, 500]) {
+    const { run, revoked } = accounts('member@pve', { fail });
+    const body = { userid: 'member@pve', ...credentials, currentPassword: 'example current' };
+    await assert.rejects(
+      run('password', body),
+      (error) =>
+        error.status === (fail === 500 ? 502 : fail) &&
+        !error.message.includes(newPass) &&
+        !error.message.includes('example current'),
+    );
+    assert.deepEqual(body, { userid: 'member@pve' });
+    assert.equal(revoked.length, 0);
+  }
 });

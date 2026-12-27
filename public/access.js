@@ -5,13 +5,13 @@ export function hostName(h) {
   return account?.endsWith('@pam') ? account.slice(0, -4) : '';
 }
 export function isOwner(h) {
-  return h.demo || h.user?.() === 'root@pam' || (!!hostName(h) && h.config?.()?.atlasOwner === true);
+  return h.user?.() === 'root@pam' || (!!hostName(h) && h.config?.()?.atlasOwner === true);
 }
 export function hasHostAccess(h) {
-  return h.demo || h.user?.() === 'root@pam' || (!!hostName(h) && h.config?.()?.hostAccess === true);
+  return h.user?.() === 'root@pam' || (!!hostName(h) && h.config?.()?.hostAccess === true);
 }
 export function canUseSudo(h) {
-  return h.demo || h.user?.() === 'root@pam' || (hasHostAccess(h) && h.config?.()?.sudoEnabled === true);
+  return h.user?.() === 'root@pam' || (hasHostAccess(h) && h.config?.()?.sudoEnabled === true);
 }
 export function canReadErrors(h, g) {
   return isOwner(h) || (canUseSudo(h) && g?.type === 'lxc' && !g.template);

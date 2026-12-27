@@ -9,6 +9,7 @@ import { createFolderReader } from './space.mjs';
 import { updateCommand, updateReport } from './updates.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { once } from 'node:events';
 import { isIP } from 'node:net';
 import { posix } from 'node:path';
 
@@ -114,6 +115,7 @@ function sudoCommand(action, id) {
   if (
     ![
       'check',
+      'shell',
       'files',
       'files-ro',
       'host-files',
@@ -217,6 +219,7 @@ export function createFiles({
         if (new Set(all).size !== all.length) return null;
         return {
           owner: v.owner,
+          shells: v.shells === true,
           write: new Set(v.write),
           readOnly: new Set(v.readOnly),
           python: new Set(v.pythonReadOnly),
@@ -249,6 +252,7 @@ export function createFiles({
   // Each completed Atlas login owns a transport. Only a file channel is
   // replaced when changing folders, opening a different machine or going idle.
   const hosts = new Map();
+  const shells = new Set();
   const hostFor = (session, name) => hosts.get(session)?.get(name);
   const sharedTarget = (target, session) =>
     !!target.node && ((!!hostTarget && target.node === node) || !!hostFor(session, target.node));
@@ -268,24 +272,34 @@ export function createFiles({
   function close(session, links) {
     const link = links.get(session);
     links.delete(session);
-    if (link?.shared) link.sftp?.destroy();
-    else link?.client.destroy();
+    if (!link) return;
+    const destroy = () => (link.shared ? link.sftp?.destroy() : link.client.destroy());
+    if (link.upload) return discard(link).then(destroy);
+    destroy();
   }
   function dropHost(session, record) {
     if (hostFor(session, record.node) !== record) return;
     hosts.get(session).delete(record.node);
     if (!hosts.get(session).size) hosts.delete(session);
+    const closing = [];
     for (const links of channels.values())
-      if (links.get(session)?.shared && links.get(session).client === record.client) close(session, links);
-    record.client.destroy();
+      if (links.get(session)?.shared && links.get(session).client === record.client)
+        closing.push(close(session, links));
+    if (closing.length) Promise.allSettled(closing).then(() => record.client.destroy());
+    else record.client.destroy();
   }
   function prune() {
     const now = Date.now();
-    for (const links of channels.values())
-      for (const [session, link] of links)
-        if (!isActive(session) || now - link.last >= IDLE) close(session, links);
+    for (const entry of shells)
+      if (!entry.authorized()) {
+        shells.delete(entry);
+        entry.channel.close();
+      }
     for (const [session, records] of hosts)
       if (!isActive(session)) for (const record of records.values()) dropHost(session, record);
+    for (const links of channels.values())
+      for (const [session, link] of links)
+        if (!isActive(session) || now - link.last >= IDLE || link.upload?.expires <= now) close(session, links);
     for (const [key, limit] of attempts) if (limit.until <= now) attempts.delete(key);
   }
 
@@ -686,14 +700,243 @@ export function createFiles({
     return hosts.length ? { ids, hosts } : { ids };
   }
 
-  async function handle(session, path, body) {
+  // Below ssh2's conservative 31,952-byte non-OpenSSH packet ceiling.
+  const packetSize = 30 * 1024;
+  const pageSize = 256 * 1024;
+  const chunkSize = 4 * 1024 * 1024;
+  const uploadLimit = Number(env.UPLOAD_MAX_BYTES || 4 * 1024 ** 3);
+  if (!Number.isSafeInteger(uploadLimit) || uploadLimit <= 0) throw Error('Invalid upload size.');
+
+  // Several small requests in flight hide round-trip latency without queuing a whole file.
+  async function block(call, h, start, length) {
+    const buffer = Buffer.alloc(length);
+    const parts = [];
+    async function read(offset, end) {
+      while (offset < end) {
+        const n = await call('read', h, buffer, offset, end - offset, start + offset);
+        if (!n) throw conflict();
+        offset += n;
+      }
+    }
+    for (let i = 0; i < length; i += packetSize) parts.push(read(i, Math.min(length, i + packetSize)));
+    await Promise.all(parts);
+    return buffer;
+  }
+  async function openedFile(call, path, use) {
+    const before = await call('lstat', path);
+    check(before.isFile(), 400, 'Only regular files are supported.');
+    const h = await call('open', path, 'r');
+    try {
+      const attrs = await call('fstat', h);
+      check(attrs.isFile() && Number.isSafeInteger(attrs.size) && attrs.size >= 0, 409, 'Unknown file size.');
+      // Active logs may grow between lstat and open.
+      if (attrs.mode !== before.mode || attrs.uid !== before.uid || attrs.gid !== before.gid) throw conflict();
+      return await use(h, attrs);
+    } finally {
+      await call('close', h);
+    }
+  }
+  async function preview(call, body) {
+    const path = await entry(call, body.path);
+    const offset = body.offset;
+    check(offset === undefined || offset === 'tail' || (Number.isSafeInteger(offset) && offset >= 0));
+    return openedFile(call, path, async (h, attrs) => {
+      const { size } = attrs;
+      if (offset === undefined && size <= 1024 * 1024) {
+        const data = Buffer.alloc(size);
+        for (let i = 0; i < size; i += pageSize)
+          (await block(call, h, i, Math.min(pageSize, size - i))).copy(data, i);
+        if (attributes(await call('fstat', h)) !== attributes(attrs)) throw conflict();
+        return { data: data.toString('base64'), revision: revision(path, attrs, data) };
+      }
+      const start = offset === 'tail' ? Math.max(0, size - pageSize) : (offset ?? 0);
+      check(start < size || start === 0, 409, 'File shrank or rotated. Return to Start or Tail.');
+      // Up to three extra bytes complete a UTF-8 sequence split by a page boundary.
+      const data = await block(call, h, start, Math.min(pageSize + 3, size - start));
+      return { data: data.toString('base64'), offset: start, size, pageSize };
+    });
+  }
+
+  // A capability stays on the original session and pane. It has no authority
+  // outside that channel. Each request still checks Proxmox and local policy.
+  function ticket(session, kind, token) {
+    check(isActive(session), 401, 'Sign in again.');
+    for (const links of channels.values()) {
+      const link = links.get(session);
+      const job = link?.[kind];
+      if (job && job.token === token && job.expires > Date.now()) return { link, job };
+    }
+    throw new Problem(409, 'This transfer expired. Start it again.');
+  }
+  async function download(session, path, res, headers) {
+    const { link, job } = ticket(session, 'download', path.split('/').at(-1));
+    delete link.download;
+    return handle(session, '/api/sftp/download', job.body, { link, res, headers });
+  }
+  async function stream(call, path, { res, headers }, active) {
+    return openedFile(call, path, async (h, { size }) => {
+      const name = encodeURIComponent(posix.basename(path)).replace(
+        /['()*]/g,
+        (c) => '%' + c.charCodeAt(0).toString(16),
+      );
+      const abort = new AbortController();
+      res.once('close', () => abort.abort());
+      res.writeHead(200, {
+        ...headers,
+        'Cache-Control': 'private, no-store',
+        'Content-Type': 'application/octet-stream',
+        'Content-Disposition': "attachment; filename*=UTF-8''" + name,
+        'Content-Length': size,
+        'X-Content-Type-Options': 'nosniff',
+        'X-Accel-Buffering': 'no',
+      });
+      for (let off = 0; off < size; off += pageSize) {
+        check(!res.destroyed, 409, 'Download cancelled.');
+        const data = await block(call, h, off, Math.min(pageSize, size - off));
+        check(active() && !res.destroyed, 409, 'Download cancelled.');
+        if (!res.write(data)) await once(res, 'drain', { signal: abort.signal });
+      }
+      res.end();
+    });
+  }
+
+  // Cleanup also runs when the link has just been revoked. Its only possible
+  // operations are closing our own handle and removing our private staging file.
+  function discard(link) {
+    const job = link.upload;
+    if (!job) return;
+    delete link.upload;
+    job.release();
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, 2500);
+      timer.unref();
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      try {
+        if (job.h) link.sftp.close(job.h, () => {});
+        link.sftp.unlink(job.temp, done);
+      } catch {
+        done();
+      }
+    });
+  }
+  async function begin(call, link, id, body, pane, active) {
+    const { size } = body;
+    check(
+      Number.isSafeInteger(size) && size > 0 && size <= uploadLimit,
+      413,
+      'Upload exceeds the configured size limit.',
+    );
+    const path = await entry(call, body.path);
+    check(path === body.path, 409, 'The destination changed. Reopen this folder.');
+    const temp = posix.join(posix.dirname(path), '.atlas-' + randomBytes(16).toString('hex') + '.tmp');
+    const release = reserve(id, path, temp);
+    const token = randomBytes(24).toString('hex');
+    try {
+      await unused(call, path);
+      const h = await call('open', temp, 'wx', 0o600);
+      link.upload = {
+        token,
+        h,
+        release,
+        temp,
+        size,
+        received: 0,
+        expires: Date.now() + IDLE,
+        body: { pane, vmid: body.vmid, path, ...(body.elevated ? { elevated: true } : {}) },
+      };
+      check(active(), 409, 'The SFTP session ended.');
+      return { token, chunkSize };
+    } catch (err) {
+      if (link.upload) await discard(link);
+      else release();
+      throw err;
+    }
+  }
+  async function chunk(session, path, req) {
+    const [, , , token, offset] = path.split('/');
+    const { link, job } = ticket(session, 'upload', token);
+    return handle(session, '/api/sftp/chunk', { ...job.body, token }, { link, req, offset: Number(offset) });
+  }
+  async function uploadPart(call, link, job, { req, offset }) {
+    check(req.headers['content-type'] === 'application/octet-stream', 415, 'Expected a binary file chunk.');
+    const size = Math.min(chunkSize, job.size - job.received);
+    check(offset === job.received && size > 0, 409, 'Unexpected upload offset.');
+    const declared = req.headers['content-length'];
+    check(declared === undefined || Number(declared) === size, 400, 'Unexpected upload chunk length.');
+    try {
+      // Coalesce incoming network fragments into bounded SFTP batches.
+      let batch = Buffer.allocUnsafe(Math.min(pageSize, size));
+      let sent = 0,
+        filled = 0;
+      for await (const part of req.iterator({ destroyOnReturn: false })) {
+        check(sent + filled + part.length <= size, 413, 'Upload chunk too large.');
+        let from = 0;
+        while (from < part.length) {
+          const n = part.copy(batch, filled, from);
+          filled += n;
+          from += n;
+          if (filled === batch.length) {
+            const work = [];
+            for (let i = 0; i < filled; i += packetSize)
+              work.push(call('write', job.h, batch, i, Math.min(packetSize, filled - i), offset + sent + i));
+            await Promise.all(work);
+            sent += filled;
+            filled = 0;
+            if (size - sent < batch.length) batch = batch.subarray(0, size - sent);
+          }
+        }
+      }
+      check(sent === size && link.upload === job, 409, 'Upload interrupted.');
+      job.received += sent;
+      job.expires = Date.now() + IDLE;
+      return { received: job.received };
+    } catch (err) {
+      await discard(link);
+      throw err;
+    }
+  }
+  async function finish(call, link, job) {
+    check(job.received === job.size, 409, 'The upload is incomplete.');
+    const { path } = job.body;
+    try {
+      const before = await call('fstat', job.h);
+      await call('close', job.h);
+      job.h = null;
+      const staged = await call('lstat', job.temp);
+      check(
+        staged.isFile() &&
+          staged.size === job.size &&
+          !(staged.mode & 0o077) &&
+          attributes(staged) === attributes(before),
+        409,
+        'Cannot verify uploaded file.',
+      );
+      check((await entry(call, path)) === path, 409, 'The destination changed.');
+      await unused(call, path);
+      await call('rename', job.temp, path);
+      delete link.upload;
+      job.release();
+      return { ok: true };
+    } catch (err) {
+      await discard(link);
+      throw err;
+    }
+  }
+
+  async function handle(session, path, body, io) {
     const { pane = 'main', ...parameters } = body;
     const links = channels.get(pane);
     check(links);
     body = parameters;
     check(isActive(session), 401, 'Sign in again.');
     prune();
-    const action = /^\/api\/sftp\/(targets|connect|list|read|write|mkdir|move|copy|delete|close)$/.exec(path)?.[1];
+    const action =
+      /^\/api\/sftp\/(targets|connect|list|read|write|mkdir|move|copy|delete|close|preview|download|begin|chunk|finish|cancel)$/.exec(
+        path,
+      )?.[1];
     check(action, 404, 'Unknown file operation.');
     const allowed = {
       targets: [],
@@ -701,6 +944,12 @@ export function createFiles({
       connect: ['vmid', 'username', 'password', 'elevated'],
       list: ['vmid', 'path'],
       read: ['vmid', 'path'],
+      preview: ['vmid', 'path', 'offset'],
+      download: ['vmid', 'path'],
+      begin: ['vmid', 'path', 'size'],
+      chunk: ['vmid', 'path', 'token'],
+      finish: ['vmid', 'path', 'token'],
+      cancel: ['vmid', 'path', 'token'],
       write: ['vmid', 'path', 'data', 'revision'],
       mkdir: ['vmid', 'path'],
       move: ['vmid', 'path', 'destination'],
@@ -713,8 +962,9 @@ export function createFiles({
         action !== 'connect' && action !== 'close' ? [...allowed[action], 'elevated'] : allowed[action],
       ),
     );
+    if (action === 'chunk') check(io?.req);
     if (action === 'close') {
-      close(session, links);
+      await close(session, links);
       return {};
     }
     if (action === 'targets') return discover(session);
@@ -748,8 +998,9 @@ export function createFiles({
         );
       }
     }
+    if (target.python) check(['connect', 'list', 'read'].includes(action), 403, 'Use the restricted file reader.');
     check(
-      !target.readOnly || ['connect', 'list', 'read'].includes(action),
+      !target.readOnly || ['connect', 'list', 'read', 'preview', 'download'].includes(action),
       403,
       'Via host file access is read-only for this container.',
     );
@@ -759,6 +1010,14 @@ export function createFiles({
     const record = shared ? hostFor(session, target.node) : null;
     let link = links.get(session);
     check(!link?.busy, 409, 'Another file operation is in progress.');
+    if (io) check(link && link === io.link, 409, 'File pane changed.');
+    if (['chunk', 'finish', 'cancel'].includes(action))
+      check(
+        link?.upload && link.upload.token === body.token && link.upload.body.path === body.path,
+        409,
+        'Unknown upload.',
+      );
+    else check(!link?.upload || connecting, 409, 'Finish the upload or reconnect to this folder.');
     if (!connecting && link && !!link.elevated !== elevated)
       check(false, 409, 'Host access mode changed. Reconnect this pane before continuing.');
     if (connecting) {
@@ -817,6 +1076,10 @@ export function createFiles({
     const call = (method, ...args) =>
       new Promise((resolve, reject) => {
         check(active(), 409, 'The SFTP session ended.');
+        if (io?.res) {
+          timer.refresh();
+          link.last = Date.now();
+        }
         link.sftp[method](...args, (err, result) => (err ? reject(err) : resolve(result)));
       });
 
@@ -878,6 +1141,22 @@ export function createFiles({
         return { cwd };
       }
       if (action === 'list') return list(call, body.path);
+      if (action === 'preview') return preview(call, body);
+      if (action === 'download') {
+        const file = await entry(call, body.path);
+        if (io?.res) return stream(call, file, io, active);
+        await openedFile(call, file, () => {});
+        const token = randomBytes(24).toString('hex');
+        link.download = { token, body: { ...body, pane, path: file }, expires: Date.now() + 60000 };
+        return { token };
+      }
+      if (action === 'begin') return begin(call, link, target.container || id, body, pane, active);
+      if (action === 'chunk') return uploadPart(call, link, link.upload, io);
+      if (action === 'finish') return finish(call, link, link.upload);
+      if (action === 'cancel') {
+        await discard(link);
+        return { ok: true };
+      }
       if (action === 'read') {
         const { data, revision } = await snapshot(call, await entry(call, body.path));
         return { data: data.toString('base64'), revision };
@@ -893,7 +1172,7 @@ export function createFiles({
             if (active()) close(session, links);
             reject(new Problem(504, 'SFTP operation timed out. Reconnect and check the machine before retrying.'));
           },
-          connecting ? 30000 : 60000,
+          connecting ? 30000 : io?.req ? 90000 : 60000,
         );
         timer.unref();
       });
@@ -982,6 +1261,65 @@ export function createFiles({
     if (isRoot(session)) return { target, record };
     const effective = bounded(target, await limits(session, record));
     return effective ? { target: effective, record } : null;
+  }
+
+  // Independent terminals use one PTY per channel on the signed-in user's
+  // pinned host connection. A protected file exception never grants a shell.
+  async function extraShell(session, node, id, dryRun = false) {
+    const owner = () => isRoot(session) || namedOwner(session);
+    check(typeof node === 'string' && Number.isSafeInteger(id) && vmid(id) && typeof dryRun === 'boolean');
+    check(isActive(session) && owner(), 403, 'An Atlas owner with host access is required.');
+    check(hostFor(session, node), 409, 'Connect to this host in Cluster before opening an independent shell.');
+    const access = await containerAccess(session, node, id);
+    check(access, 403, 'Check the LXC mapping, host access, Sys.Console and VM.Console permissions.');
+    const { target, record } = access;
+    const authorized = () => {
+      const mapped = targets.get('lxc:' + id);
+      return (
+        isActive(session) &&
+        owner() &&
+        hostFor(session, node) === record &&
+        !target.readOnly &&
+        !mapped.readOnly &&
+        !mapped.python &&
+        !mapped.fileOverride
+      );
+    };
+    check(authorized(), 403, 'Independent shells require a writable, unprotected LXC.');
+    if (!isRoot(session)) {
+      const status = await limits(session, record);
+      check(status?.owner && status.write.has(id), 403, 'This host has not enabled owner access to this LXC.');
+      check(status.shells, 403, 'Update the Atlas host helper, enable independent shells and sign in again.');
+    }
+    const guests = await pve('/cluster/resources?type=vm', session);
+    check(
+      runningContainer(guests, node, id),
+      409,
+      'This LXC is stopped or no longer running on the selected node.',
+    );
+    check(authorized(), 403, 'Host or LXC access changed. Reconnect to this host.');
+    if (dryRun) return true;
+    const command = isRoot(session) ? '/usr/sbin/pct enter ' + id : sudoCommand('shell', id);
+    return new Promise((resolve, reject) => {
+      let expired = false;
+      const timer = setTimeout(() => {
+        expired = true;
+        reject(new Problem(504, 'Opening the independent shell timed out.'));
+      }, 12000);
+      timer.unref();
+      record.client.exec(command, { pty: { term: 'xterm-256color', cols: 100, rows: 30 } }, (err, channel) => {
+        clearTimeout(timer);
+        if (err) return reject(new Problem(502, 'The host could not open an interactive shell.'));
+        if (expired || !authorized()) {
+          channel.close();
+          return reject(new Problem(403, 'Host or LXC access changed.'));
+        }
+        const entry = { channel, authorized };
+        shells.add(entry);
+        channel.once('close', () => shells.delete(entry));
+        resolve(channel);
+      });
+    });
   }
 
   function journalRows(output) {
@@ -1190,6 +1528,9 @@ export function createFiles({
 
   return {
     handle,
+    chunk,
+    download,
+    extraShell,
     prune,
     signIn,
     storageFacts,

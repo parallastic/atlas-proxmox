@@ -23,29 +23,6 @@ export async function canLeaveMachine(overlay) {
   );
 }
 
-function sample(g, bytes) {
-  const values = g.machineSettings || {
-    name: g.name,
-    cores: g.maxcpu,
-    memory: g.maxmem / 1048576,
-    onboot: g.status === 'running',
-    startupOrder: { 103: 1, 113: 2, 110: 2, 100: 3, 104: 3 }[g.vmid] ?? null,
-    startupDelay: g.vmid === 103 ? 15 : null,
-    shutdownTimeout: [110, 113].includes(g.vmid) ? 90 : null,
-    tags: g.tags || '',
-    description: 'Managed in the demo lab. Check service health before maintenance.',
-    ...(g.type === 'qemu' ? { sockets: 1, balloon: null } : { swap: 512, cpulimit: 0 }),
-  };
-  return {
-    values,
-    editable: Object.keys(values),
-    devices: [
-      { label: g.type === 'qemu' ? 'scsi0' : 'rootfs', value: 'local-lvm · ' + bytes(g.maxdisk) },
-      { label: 'net0', value: 'vmbr0' },
-    ],
-  };
-}
-
 const labels = {
   name: 'Name',
   onboot: 'Start at boot',
@@ -105,7 +82,7 @@ function validate(key, value, vm) {
 }
 
 export async function editMachine(g, helpers) {
-  const { i, esc, bytes, request, target, user, demo, overlay, modal, toast, refresh, showGuest } = helpers;
+  const { i, esc, bytes, request, target, user, overlay, modal, toast, refresh, showGuest } = helpers;
   const vm = g.type === 'qemu',
     who = user(),
     identity = (vm ? 'VM ' : 'LXC ') + g.vmid + ' · ' + g.node;
@@ -129,7 +106,7 @@ export async function editMachine(g, helpers) {
   form.onsubmit = (e) => e.preventDefault();
   let data;
   try {
-    data = demo ? sample(g, bytes) : await request('/api/machine/get', target(g));
+    data = await request('/api/machine/get', target(g));
   } catch (e) {
     if (!valid()) return;
     form.innerHTML = `<p role="alert">${esc(e.message)}</p><button class="thin" type="button">Try again</button>`;
@@ -165,9 +142,7 @@ export async function editMachine(g, helpers) {
       ? 'You have read-only access to these settings.'
       : !allowed('memory')
         ? 'Use Proxmox to change advanced memory settings.'
-        : demo
-          ? 'Demo changes stay in this tab.'
-          : '';
+        : '';
   form.innerHTML = `
     <div class="ms-identity"><span class="type ${g.type}">${i(vm ? 'Monitor' : 'Box', 19)}</span>
       <div><strong>${esc(g.name || identity)}</strong><small>${esc(identity)}</small></div>
@@ -332,15 +307,13 @@ export async function editMachine(g, helpers) {
       return fail('The balloon minimum cannot exceed memory.', one(allowed('balloon') ? 'balloon' : 'memory'));
     const resources = keys.some((k) => ['cores', 'memory', 'sockets', 'balloon', 'swap', 'cpulimit'].includes(k));
     const restart = resources && g.status === 'running';
-    const guidance = demo
-      ? 'Only the demo will change.'
-      : restart
-        ? 'Some changes may require a full stop and start. Atlas will leave this machine running.'
-        : keys.some((k) => bootFields.has(k) || k === 'onboot')
-          ? next.onboot
-            ? 'Startup changes apply at the next host boot. Atlas will leave this machine in its current state.'
-            : 'Automatic startup is off. Saving an order does not enable it.'
-          : 'Atlas will leave the power state unchanged.';
+    const guidance = restart
+      ? 'Some changes may require a full stop and start. Atlas will leave this machine running.'
+      : keys.some((k) => bootFields.has(k) || k === 'onboot')
+        ? next.onboot
+          ? 'Startup changes apply at the next host boot. Atlas will leave this machine in its current state.'
+          : 'Automatic startup is off. Saving an order does not enable it.'
+        : 'Atlas will leave the power state unchanged.';
     const lines = keys.map((k) => labels[k] + '  ' + display(k, values[k]) + ' → ' + display(k, changes[k]));
     lock(true);
     const proceed = await ask(
@@ -356,17 +329,7 @@ export async function editMachine(g, helpers) {
     status.textContent = 'Saving…';
     let result;
     try {
-      if (demo) {
-        const patch = {
-          name: next.name,
-          tags: next.tags,
-          maxcpu: vm ? next.cores * next.sockets : (next.cores ?? g.maxcpu),
-          maxmem: next.memory * 1048576,
-          machineSettings: next,
-        };
-        helpers.updateDemoMachine?.(g.vmid, patch);
-        Object.assign(g, patch);
-      } else {
+      {
         result = await request('/api/machine/save', { ...target(g), digest, changes });
         if (!result?.ok) throw Error('The save was not confirmed. Check the configuration before retrying.');
       }
@@ -379,13 +342,7 @@ export async function editMachine(g, helpers) {
     }
     if (!valid()) return;
     status.textContent = 'Saved';
-    toast(
-      demo
-        ? 'Demo settings saved'
-        : restart
-          ? 'Settings saved. Some changes may need a full stop and start.'
-          : 'Settings saved',
-    );
+    toast(restart ? 'Settings saved. Some changes may need a full stop and start.' : 'Settings saved');
     try {
       await refresh();
     } catch {
@@ -400,4 +357,3 @@ export async function editMachine(g, helpers) {
     overlay.scrollTop = 0;
   };
 }
-export { sample as sampleMachineSettings };

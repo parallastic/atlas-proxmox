@@ -1,5 +1,4 @@
 import { isOwner } from './access.js';
-import { demoRecoverySnapshots } from './recovery.js';
 
 export function createManagement({
   i,
@@ -8,7 +7,6 @@ export function createManagement({
   toast,
   request,
   config,
-  demo,
   modal,
   overlay,
   empty,
@@ -19,13 +17,13 @@ export function createManagement({
   refresh,
 }) {
   const fields = { firstname: 'First name', lastname: 'Last name', email: 'Email', comment: 'Comment' };
-  const samples = new Map();
+
   let roster,
     usersView,
     generation = 0,
     latest = 0;
   const valid = (el) => overlay.open && overlay.contains(el);
-  const enabled = (key) => demo || config()[key];
+  const enabled = (key) => config()[key];
   const command = (key, label, cls = 'thin') =>
     `<button type="button" data-mg="${key}" class="${cls}">${label}</button>`;
   const on = (el, key, fn) => el.querySelector(`[data-mg="${key}"]`)?.addEventListener('click', fn);
@@ -41,62 +39,27 @@ export function createManagement({
   const section = (name, body, extra = '') =>
     `<section class="mg-section"><div class="mg-head"><h2>${name}</h2>${extra}</div>${body}</section>`;
   const api = (op, body = {}) => request('/api/manage/' + op, body);
-
-  function sample(g) {
-    if (!samples.has(g.vmid))
-      samples.set(g.vmid, {
-        hardware: {
-          cores: g.maxcpu,
-          memory: g.maxmem / 1048576,
-          ostype: g.type === 'qemu' ? 'l26' : 'debian',
-          arch: 'amd64',
-        },
-        notes: 'Managed in the demo lab. Check service health before maintenance.',
-        addresses:
-          g.status === 'running'
-            ? [{ name: g.type === 'qemu' ? 'ens18' : 'eth0', address: '192.0.2.' + g.vmid }]
-            : [],
-        snapshots: demoRecoverySnapshots(g),
-        digest: 'sample',
-      });
-    return samples.get(g.vmid);
-  }
+  const admin = () => enabled('userAdminEnabled') && isOwner({ user, config });
+  const canPassword = (u) =>
+    enabled('userAdminEnabled') &&
+    (admin() || u.userid === user()) &&
+    /^[a-zA-Z0-9_][\w.+-]*@pve$/.test(u.userid) &&
+    u.userid.toLowerCase() !== 'root@pve';
 
   function users(el) {
     const reuse = usersView === el && el.querySelector('.mg-accounts');
     usersView = el;
     if (!reuse) {
       el.innerHTML = `<section class="card mg-accounts"><div class="panelhead">
-        <h2>Proxmox accounts</h2><div class="controls">${command('reload', i('RefreshCw', 15) + 'Refresh')}${command('switch', i('LogIn', 16) + 'Switch account')}</div>
+        <h2>Proxmox accounts</h2><div class="controls">${command('reload', i('RefreshCw', 15) + 'Refresh')}${command('switch', i('LogIn', 16) + 'Switch account')}${admin() ? command('add', i('Plus', 15) + 'Add user', 'primary') : ''}</div>
         </div><div class="mg-list">${empty('Loading accounts…')}</div></section>`;
       on(el, 'reload', () => users(el));
       on(el, 'switch', switchAccount);
+      on(el, 'add', () => accountForm());
     }
     if (roster && !reuse) showAccounts();
     const token = ++latest;
-    if (demo) {
-      roster ??= [
-        {
-          userid: user(),
-          firstname: 'Alex',
-          lastname: 'Demo',
-          email: 'demo@example.com',
-          comment: 'Lab administrator',
-          groups: ['admins'],
-        },
-        {
-          userid: 'operator@pve',
-          firstname: 'Jules',
-          lastname: 'Rios',
-          email: 'jules@example.com',
-          groups: ['ops'],
-        },
-        { userid: 'backup@pve', comment: 'Backup service', groups: ['backup'] },
-        { userid: 'training@pve', enable: 0, comment: 'Training lab', groups: ['ops'] },
-      ];
-      showAccounts();
-      return;
-    }
+
     const reload = el.querySelector('[data-mg=reload]');
     reload.disabled = true;
     return api('users')
@@ -117,7 +80,7 @@ export function createManagement({
   }
 
   const realm = (u) => u.userid.split('@').at(-1);
-  const allowedAccess = (u) => isOwner({ demo, user, config }) || user() === u.userid;
+  const allowedAccess = (u) => isOwner({ user, config }) || user() === u.userid;
   const expiresSoon = (u) =>
     state(u) === 'Enabled' && Number(u.expire) > 0 && u.expire * 1000 - Date.now() <= 30 * 86400000;
   const names = (u) => [u.firstname, u.lastname].filter(Boolean).join(' ');
@@ -126,8 +89,13 @@ export function createManagement({
   function showAccounts() {
     if (!usersView?.isConnected) return;
     const list = usersView.querySelector('.mg-list');
+    const currentRealm = user().split('@').at(-1);
     const rows = [...roster].sort(
-      (a, b) => Number(b.userid === user()) - Number(a.userid === user()) || a.userid.localeCompare(b.userid),
+      (a, b) =>
+        Number(realm(b) === currentRealm) - Number(realm(a) === currentRealm) ||
+        realm(a).localeCompare(realm(b)) ||
+        Number(b.userid === user()) - Number(a.userid === user()) ||
+        a.userid.localeCompare(b.userid),
     );
     const states = ['Enabled', 'Disabled', 'Expired', 'Expires in 30 days'];
     const realms = [...new Set(rows.map(realm))].sort();
@@ -140,7 +108,9 @@ export function createManagement({
       <div class="mg-filters"><label class="filter">${i('Search', 16)}<input data-filter="search" type="search" placeholder="Name, email or group" aria-label="Search accounts" autocomplete="off"></label>
         ${pickMenu('state', 'All states', states)}${pickMenu('realm', 'All realms', realms)}${groups.length ? pickMenu('group', 'All groups', groups) : ''}
         ${command('reset', 'Clear filters', 'textbtn')}</div>
-      <div class="mg-summary" role="status"></div><div class="mg-people"></div>`;
+      <div class="mg-summary" role="status"></div>
+      ${!enabled('userAdminEnabled') && isOwner({ user, config }) ? '<p class="mg-account-note">To add users or manage passwords, enable ENABLE_USER_ADMIN in the Atlas installation.</p>' : ''}
+      <div class="mg-people"></div>`;
     const [query, status, domain, group] = list.querySelectorAll('[data-filter]');
     for (const field of list.querySelectorAll('[data-filter]')) {
       field.value = before[field.dataset.filter] || '';
@@ -162,11 +132,15 @@ export function createManagement({
         ' of ' +
         rows.length +
         ' visible accounts' +
-        (demo || rows.some((u) => u.editable) ? '' : ' · Profiles read only');
+        (rows.some((u) => u.editable) ? '' : ' · Profiles read only');
       list.querySelector('.mg-people').innerHTML =
         visible
           .map(
-            (u, index) => `<div class="mg-person">
+            (
+              u,
+              index,
+            ) => `${!index || realm(visible[index - 1]) !== realm(u) ? `<div class="mg-realm"><strong>${esc({ pam: 'Linux PAM', pve: 'Proxmox VE' }[realm(u)] || realm(u))}</strong><span>@${esc(realm(u))}</span></div>` : ''}
+        <div class="mg-person">
         <button class="mg-row" data-mg-user="${index}" type="button" aria-label="Open profile for ${esc(u.userid)}">
           <span class="avatar">${esc(u.userid[0].toUpperCase())}</span>
           <span><strong>${esc(u.userid)}</strong><small>${u.userid === user() ? 'You · ' : ''}${esc(names(u) || u.comment || 'No display name')}</small></span>
@@ -174,14 +148,16 @@ export function createManagement({
           <span><span class="status ${state(u) === 'Enabled' ? 'ok' : ''}"><b></b>${state(u)}</span>
           ${u.expire > 0 ? `<small class="${expiresSoon(u) ? 'mg-soon' : ''}">${esc(new Date(u.expire * 1000).toLocaleDateString())}</small>` : ''}</span>
           ${i('ChevronRight', 16)}</button>
-          ${allowedAccess(u) ? `<button type="button" class="thin" data-mg-access="${index}" aria-label="Inspect access for ${esc(u.userid)}">${i('ShieldCheck', 15)}Access</button>` : ''}
+          ${canPassword(u) ? `<button type="button" class="thin" data-mg-password="${index}" aria-label="Change password for ${esc(u.userid)}" title="Change password">${i('LockKeyhole', 15)}<span>Password</span></button>` : ''}
+          ${allowedAccess(u) ? `<button type="button" class="thin" data-mg-access="${index}" aria-label="Inspect access for ${esc(u.userid)}" title="Access and roles">${i('ShieldCheck', 15)}<span>Access</span></button>` : ''}
         </div>`,
           )
           .join('') || empty(rows.length ? 'No accounts match the filters.' : 'No accounts are visible.');
       list.querySelector('.mg-people').onclick = (e) => {
-        const b = e.target.closest('[data-mg-user],[data-mg-access]');
+        const b = e.target.closest('[data-mg-user],[data-mg-access],[data-mg-password]');
         if (!b) return;
         if (b.hasAttribute('data-mg-user')) profile(visible[Number(b.dataset.mgUser)]);
+        else if (b.hasAttribute('data-mg-password')) accountForm(visible[Number(b.dataset.mgPassword)]);
         else inspectAccess(visible[Number(b.dataset.mgAccess)]);
       };
     }
@@ -200,22 +176,197 @@ export function createManagement({
     draw();
   }
 
-  function demoAccess(u) {
-    const admin = u.userid === user();
-    const role = admin ? 'Administrator' : u.userid === 'backup@pve' ? 'PVEVMBackup' : 'PVEAuditor';
-    return {
-      groups: u.groups,
-      assignments: [{ path: '/', group: u.groups?.[0], propagate: true, role }],
-      scopes: [
-        {
-          path: '/',
-          privileges: admin
-            ? ['VM.Audit', 'VM.Console', 'VM.Config.CPU', 'VM.PowerMgmt', 'User.Modify', 'Sys.Audit']
-            : role === 'PVEVMBackup'
-              ? ['VM.Audit', 'VM.Backup']
-              : ['VM.Audit', 'Sys.Audit'],
-        },
-      ],
+  async function accountForm(targetUser) {
+    const reset = Boolean(targetUser);
+    if (reset ? !canPassword(targetUser) : !admin()) return;
+    const session = generation;
+    let groups = [];
+    if (!reset) {
+      modal('Add user', '<p class="mg-loading" role="status">Loading available groups…</p>');
+      const loading = overlay.querySelector('.mg-loading');
+      try {
+        groups = (await api('user-options')).groups;
+      } catch (err) {
+        if (valid(loading) && session === generation) loading.textContent = err.message;
+        return;
+      }
+      if (!valid(loading) || session !== generation) return;
+    }
+    const self = reset && user() === targetUser.userid;
+    const verify = reset && user() !== 'root@pam';
+    const title = reset ? (self ? 'Change your password' : 'Reset password') : 'Add user';
+    modal(
+      title,
+      `<form class="mg-edit mg-account" method="dialog" autocomplete="off">
+        
+        <fieldset>
+          ${
+            reset
+              ? `<strong>${esc(targetUser.userid)}</strong>`
+              : `<label>Sign-in method<div class="select"><select name="realm">
+                <option value="pve">Proxmox VE · @pve</option>
+                <option value="pam">Existing Linux login · @pam</option>
+              </select>${i('ChevronDown', 14)}</div></label>
+              <label>Username<input name="login" required maxlength="60" placeholder="Name without @realm" autocapitalize="none" spellcheck="false"></label>
+              <small data-id></small>
+              <div data-pam hidden>
+                <p>Register an existing Linux login with Proxmox. The login and password must already work on each node where this person signs in. Atlas leaves host accounts and passwords unchanged.</p>
+                <label class="mg-check"><input type="checkbox" name="pamExists">The Linux account already exists</label>
+              </div>`
+          }
+          <div data-credentials>
+            ${verify ? `<label>Your current password · ${esc(user())}<input type="password" data-current required maxlength="64" autocomplete="current-password"></label>` : ''}
+            <label>New password<input type="password" data-new required minlength="15" maxlength="64" autocomplete="new-password" aria-describedby="mg-strength"></label>
+            <small id="mg-strength">Use a unique passphrase of 15–64 characters with at least five different characters.</small>
+            <label>Confirm new password<input type="password" data-confirm required maxlength="64" autocomplete="new-password"></label>
+          </div>
+          ${
+            reset
+              ? ''
+              : `<details class="mg-details">
+            <summary>Profile and contact details</summary>
+            ${Object.entries(fields)
+              .map(
+                ([key, label]) =>
+                  `<label>${label}<input name="${key}" type="${key === 'email' ? 'email' : 'text'}" maxlength="${key === 'comment' ? 512 : 128}"></label>`,
+              )
+              .join('')}
+          </details>
+          <details class="mg-details">
+            <summary>Groups <span data-group-count>None selected</span></summary>
+            <p>Selected groups can grant access immediately, including administrator permissions. Leave unchecked to create the account without group membership.</p>
+            <div class="mg-group-choices">
+            ${groups.map((group) => `<label class="mg-check"><input type="checkbox" name="group" value="${esc(group)}">${esc(group)}</label>`).join('') || '<small>No groups are available.</small>'}
+            </div>
+          </details>`
+          }
+          <div class="power">${command('cancel', 'Cancel')}<button class="primary">Review</button></div>
+        </fieldset>
+        <div class="mg-review" hidden></div><p role="alert"></p>
+      </form>`,
+    );
+    const form = overlay.querySelector('.mg-account');
+    const find = (selector) => form.querySelector(selector);
+    const edit = find('fieldset'),
+      review = find('.mg-review'),
+      error = find('[role=alert]');
+    const secrets = [...form.querySelectorAll('input[type=password]')];
+    const clear = () => secrets.forEach((input) => (input.value = ''));
+    const back = () => {
+      edit.hidden = false;
+      review.hidden = true;
+      error.textContent = '';
+    };
+    overlay.addEventListener('close', clear, { once: true });
+    on(form, 'cancel', () => {
+      clear();
+      overlay.close();
+    });
+    const id = () =>
+      reset ? targetUser.userid : form.elements.login.value.trim() + '@' + form.elements.realm.value;
+    const selected = () => [...form.querySelectorAll('[name=group]:checked')].map((input) => input.value);
+    if (!reset) {
+      const sync = () => {
+        const pam = form.elements.realm.value === 'pam';
+        find('[data-pam]').hidden = !pam;
+        form.elements.pamExists.required = pam;
+        find('[data-credentials]').hidden = pam;
+        for (const input of secrets) input.disabled = pam;
+        if (pam) clear();
+        else form.elements.pamExists.checked = false;
+        find('[data-id]').textContent = form.elements.login.value.trim() ? 'Sign-in ID · ' + id() : '';
+        find('[data-group-count]').textContent = selected().length
+          ? selected().length + ' selected'
+          : 'None selected';
+      };
+      form.elements.realm.onchange = form.elements.login.oninput = sync;
+      for (const box of form.querySelectorAll('[name=group]')) box.onchange = sync;
+      sync();
+      form.elements.login.focus();
+    } else secrets[0].focus();
+
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (edit.hidden || !valid(form) || session !== generation) return;
+      const userid = id();
+      const pam = userid.endsWith('@pam');
+      const reject = (message) => {
+        error.textContent = message;
+      };
+      if (!/^[a-zA-Z0-9_][\w.+-]*@(pve|pam)$/.test(userid) || userid.length > 64 || /^root@/i.test(userid))
+        return reject('Choose a valid non-root username without the realm suffix.');
+      if (!reset && roster?.some((u) => u.userid === userid)) return reject('This account already exists.');
+      if (!pam) {
+        if (new Set(find('[data-new]').value).size < 5 || [...find('[data-new]').value].length < 15)
+          return reject('Use 15–64 characters with at least five different characters.');
+        if (find('[data-new]').value !== find('[data-confirm]').value)
+          return reject('The new passwords do not match.');
+        if (verify && find('[data-current]').value === find('[data-new]').value)
+          return reject('Choose a different new password.');
+      }
+      const data = { userid };
+      const rows = [
+        ['Account', userid],
+        ['Password', pam ? 'Unchanged on Linux' : reset ? 'Replace in Proxmox VE' : 'Set in Proxmox VE'],
+      ];
+      if (!reset) {
+        data.groups = selected();
+        if (pam) data.pamExists = form.elements.pamExists.checked;
+        rows.push(['Groups', data.groups.join(', ') || 'None']);
+        for (const [key, label] of Object.entries(fields)) {
+          const value = form.elements[key].value.trim();
+          if (value) {
+            data[key] = value;
+            rows.push([label, value]);
+          }
+        }
+      }
+      error.textContent = '';
+      edit.hidden = true;
+      review.hidden = false;
+      const note = reset
+        ? (self ? 'Your other Atlas sessions will close.' : 'This user’s Atlas sessions will close.') +
+          ' The new password replaces the previous one.'
+        : data.groups.length
+          ? 'Check the groups carefully. Their permissions apply immediately.'
+          : 'No groups will be assigned. Review access after creation.';
+      review.innerHTML = `${meta(rows)}<p>${esc(note)}</p><div class="power">${command('back', 'Back')}${command('confirm', reset ? title : pam ? 'Register user' : 'Create user', 'primary')}</div>`;
+      on(review, 'back', back);
+      find('[data-mg=back]').focus();
+      on(review, 'confirm', async () => {
+        if (!valid(form) || session !== generation || review.hidden) return;
+        review.querySelectorAll('button').forEach((b) => (b.disabled = true));
+        try {
+          {
+            const change = api(
+              reset ? 'password' : 'create-user',
+              pam
+                ? data
+                : {
+                    ...data,
+                    password: find('[data-new]').value,
+                    confirmPassword: find('[data-confirm]').value,
+                    ...(verify ? { currentPassword: find('[data-current]').value } : {}),
+                  },
+            );
+            clear();
+            await change;
+          }
+          if (session !== generation) return;
+          if (valid(form)) overlay.close();
+          toast(reset ? 'Password changed' : 'Added ' + userid);
+          if (!reset && usersView?.isConnected) {
+            usersView.querySelectorAll('[data-filter]').forEach((input) => (input.value = ''));
+            users(usersView);
+          }
+        } catch (err) {
+          if (!valid(form) || session !== generation) return;
+          back();
+          error.textContent = err.message;
+        } finally {
+          clear();
+        }
+      });
     };
   }
 
@@ -232,7 +383,7 @@ export function createManagement({
       result = panel.querySelector('[data-permissions]');
     on(panel, 'profile', () => profile(u));
     try {
-      const data = demo ? demoAccess(u) : await api('access', { userid: u.userid });
+      const data = await api('access', { userid: u.userid });
       if (!valid(panel) || session !== generation) return;
       const assigned = data.assignments,
         groups = data.groups || u.groups;
@@ -283,17 +434,12 @@ export function createManagement({
     modal(
       'Switch account?',
       `<p>Sign out of ${esc(user())} and return to the Proxmox sign-in screen. Active consoles and file sessions will close. Unsaved edits will be lost and unfinished uploads may be interrupted.</p>
-      ${demo ? '<p>This is a simulation. Your demo session will stay open.</p>' : ''}
+      
       <div class="power">${command('cancel', 'Cancel')}${command('signout', 'Sign out and switch', 'primary')}</div><p role="alert"></p>`,
     );
     const form = overlay.querySelector('.modalbody');
     on(form, 'cancel', () => overlay.close());
     on(form, 'signout', async (e) => {
-      if (demo) {
-        overlay.close();
-        toast('Simulated sign-out. Demo session retained.');
-        return;
-      }
       e.currentTarget.disabled = true;
       try {
         await request('/api/logout', {});
@@ -333,7 +479,7 @@ export function createManagement({
       }
       set.hidden = true;
       review.hidden = false;
-      review.innerHTML = `<p>${esc(plan.prompt)}${demo ? ' Only demo data will change.' : ''}</p>
+      review.innerHTML = `<p>${esc(plan.prompt)}</p>
         ${meta(plan.rows)}<div class="power">${command('back', 'Back')}${command('save', plan.action, 'primary')}</div>`;
       on(review, 'back', () => {
         set.hidden = false;
@@ -367,7 +513,8 @@ export function createManagement({
     ];
     if (u.groups) identity.push(['Groups', u.groups.join(', ') || 'None']);
     const heading = meta(identity);
-    const actions = `<div class="controls mg-profile-extras">${command('copyId', i('Copy', 14) + 'Copy user ID')}${allowedAccess(u) ? command('permissions', i('ShieldCheck', 14) + 'Access') : ''}</div>`;
+    const actions = `<div class="controls mg-profile-extras">${command('copyId', i('Copy', 14) + 'Copy user ID')}${allowedAccess(u) ? command('permissions', i('ShieldCheck', 14) + 'Access') : ''}${canPassword(u) ? command('password', i('LockKeyhole', 14) + 'Password') : ''}</div>
+      ${realm(u) === 'pam' ? '<p class="mg-account-note">Manage this Linux password on each Proxmox node.</p>' : ''}`;
     const bind = () => {
       on(overlay, 'copyId', async () => {
         try {
@@ -377,19 +524,18 @@ export function createManagement({
           toast('Select the user ID in the title to copy it.');
         }
       });
-      on(overlay, 'permissions', async () => {
+      const leaveProfile = (action) => {
         const f = overlay.querySelector('form.mg-edit');
         if (f && entries.some(([k]) => f.elements[k].value !== (u[k] || ''))) {
-          toast('Save or discard your profile changes before inspecting access.');
+          toast('Save or discard your profile changes first.');
           return;
         }
-        inspectAccess(u);
-      });
+        action(u);
+      };
+      on(overlay, 'permissions', () => leaveProfile(inspectAccess));
+      on(overlay, 'password', () => leaveProfile(accountForm));
     };
-    if (
-      !enabled('profileEnabled') ||
-      (!demo && (!u.editable || (u.userid === 'root@pam' && user() !== 'root@pam')))
-    ) {
+    if (!enabled('profileEnabled') || !u.editable || (u.userid === 'root@pam' && user() !== 'root@pam')) {
       modal(esc(u.userid), actions + meta([...identity, ...entries.map(([k, label]) => [label, u[k] || '—'])]));
       bind();
       return;
@@ -416,7 +562,7 @@ export function createManagement({
           rows: changed.map(([k, label]) => [label, data[k] || 'Clear field']),
           action: 'Save profile',
           done: 'Profile updated',
-          save: () => (demo ? Object.assign(u, patch) : api('profile', { userid: u.userid, ...patch })),
+          save: () => api('profile', { userid: u.userid, ...patch }),
           after: () => {
             overlay.close();
             if (usersView?.isConnected) users(usersView);
@@ -435,7 +581,7 @@ export function createManagement({
     const box = overlay.querySelector('.mg-info');
     let info;
     try {
-      info = demo ? sample(g) : await api('inspect', target(g));
+      info = await api('inspect', target(g));
     } catch (err) {
       if (valid(box)) {
         box.innerHTML = empty(err.message) + command('again', 'Try again');
@@ -456,10 +602,10 @@ export function createManagement({
       ['Memory', bytes(g.maxmem)],
     ];
     if (h.ostype) specs.push(['OS type', h.ostype]);
-    if (vm && !demo && digest) specs.push(['QEMU agent', info.agent ? 'Enabled' : 'Disabled']);
+    if (vm && digest) specs.push(['QEMU agent', info.agent ? 'Enabled' : 'Disabled']);
     box.innerHTML =
       `<div class="mg-head">${command('return', i('Monitor', 15) + 'Overview', 'textbtn')}
-      <small>${demo ? 'Sample data' : esc(g.status)}</small></div>` +
+      <small>${esc(g.status)}</small></div>` +
       meta(specs) +
       section(
         'IP addresses',
@@ -500,7 +646,7 @@ export function createManagement({
             rows: [['Notes', description || 'Clear notes']],
             action: 'Save notes',
             done: 'Notes saved',
-            save: () => (demo ? (info.notes = description) : api('notes', { ...target(g), digest, description })),
+            save: () => api('notes', { ...target(g), digest, description }),
             after: back,
           };
         },
@@ -526,19 +672,11 @@ export function createManagement({
               ['Description', description || '—'],
             ],
             action: 'Create snapshot',
-            done: demo ? 'Demo snapshot created' : 'Snapshot requested. Check Task history for completion.',
-            save: () =>
-              demo
-                ? snapshots.unshift({
-                    name: snapname,
-                    description,
-                    ready: true,
-                    snaptime: Math.floor(Date.now() / 1000),
-                  })
-                : api('snapshot', { ...target(g), snapname, description }),
+            done: 'Snapshot requested. Check Task history for completion.',
+            save: () => api('snapshot', { ...target(g), snapname, description }),
             after: () => {
               back();
-              if (!demo) refresh();
+              refresh();
             },
           };
         },
@@ -552,7 +690,6 @@ export function createManagement({
     latest++;
     roster = null;
     usersView = null;
-    samples.clear();
   }
   return { users, inspect, destroy };
 }
