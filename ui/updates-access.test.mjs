@@ -177,6 +177,44 @@ test('a ready host scans the selected filter and only exposes eligible guests to
   assert.equal(find('[data-hr=checkAll]'), null);
 });
 
+test('an empty machine search hides stale actions and cancels a deferred check', async () => {
+  const f = fixture();
+  const delay = Promise.withResolvers();
+  f.verify = () => delay.promise;
+  await f.open();
+  await click('[data-check-id="101"]');
+  const search = find('.hr-target-controls input');
+  search.value = 'no matching machine';
+  search.dispatchEvent(new Event('input', { bubbles: true }));
+  assert.deepEqual(targets(), []);
+  delay.resolve({ connected: true });
+  await settle();
+  assert.deepEqual(f.checks, []);
+  assert.ok(!find('[data-hr=checkOne], [data-hr=inspect], [data-hr=terminal], .hr-commands'));
+  await click('[data-hr=clearMachineFilters]');
+  assert.deepEqual(targets(), [0, 101, 103]);
+  assert.ok(find('[data-hr=checkOne]'));
+});
+
+test('Not checked follows the remaining targets without automatically scanning them', async () => {
+  const f = fixture();
+  await f.open();
+  const scope = find('#updateScope');
+  scope.value = 'unchecked';
+  flushSync(() => scope.dispatchEvent(new Event('change', { bubbles: true })));
+  await click('[data-hr=checkOne]');
+  assert.deepEqual(targets(), [101, 103]);
+  assert.equal(find('[data-check-id="101"]').getAttribute('aria-pressed'), 'true');
+  assert.match(find('.hr-update-main h2').textContent, /web/);
+  assert.deepEqual(f.checks.map(g => g.vmid), [undefined]);
+  await click('[data-hr=checkAll]');
+  assert.deepEqual(f.checks.map(g => g.vmid), [undefined, 101, 103]);
+  assert.deepEqual(targets(), []);
+  assert.ok(!find('[data-hr=checkOne]'));
+  await click('[data-hr=clearMachineFilters]');
+  assert.equal(checked(), '3 / 3');
+});
+
 test('host verification can be retried, with only the last selection checked when verification finishes', async () => {
   const f = fixture();
   f.verify = () => { throw Error('Host unavailable'); };
@@ -218,6 +256,28 @@ test('a lost host session stops the queue and hides cached results until reconne
   await click('[data-hr=checkRemaining]');
   assert.deepEqual(f.checks.slice(-2).map(g => g.vmid), [101, 103]);
   assert.equal(checked(), '3 / 3');
+});
+
+test('losing host access under a result filter keeps the exact reconnect target available', async () => {
+  const f = fixture();
+  await f.open();
+  await click('[data-hr=checkAll]');
+  await click('[data-scope=security]');
+  assert.deepEqual(targets(), [101]);
+  f.read = () => {
+    f.connected = false;
+    throw Error('Connection closed');
+  };
+  await click('[data-hr=checkOne]');
+  assert.equal(state(), 'connect');
+  assert.equal(find('#updateScope').value, 'all');
+  assert.match(find('.hr-update-main h2').textContent, /web/);
+  await click('[data-hr=connectNode]');
+  f.read = null;
+  f.connected = true;
+  f.connections[0].ready();
+  await settle();
+  assert.deepEqual(f.checks.at(-1), { type: 'lxc', node: 'west', vmid: 101 });
 });
 
 test('an individual package error leaves the queue running when the host is still connected', async () => {

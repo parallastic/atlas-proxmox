@@ -834,7 +834,7 @@ function createTools(helpers) {
     terminalFolder = null;
     if (!folder || home === folder) return list(home);
     try {
-      await list(folder);
+      await list(folder, undefined, home);
     } catch (error) {
       if (gen !== version) return;
       await list(home);
@@ -1154,13 +1154,14 @@ function createTools(helpers) {
   }
   async function reopenHost(data = {}) {
     const gen = version;
+    let home;
     if (!online(current.node) || !running().some(g =>
         g.vmid === current.vmid && g.node === current.node && g.type === current.type))
       throw Error('This machine moved or stopped. Save a local copy of any edits.');
     try {
       // The server closed only this container's channel. Reopen it before
       // allowing any new saves, and never retry an interrupted write.
-      await remote('connect', data);
+      ({ cwd: home } = await remote('connect', data));
     } catch (err) {
       if (gen === version) promptReconnect();
       throw err;
@@ -1175,6 +1176,21 @@ function createTools(helpers) {
       try {
         info = await remote('list', { path: cwd });
       } catch (error) {
+        // The channel may be healthy even though the previous folder is gone.
+        // Keep open editors intact and never replay a transfer in another folder.
+        if (gen === version && restoring && !reopen && !doc && home && home !== cwd &&
+            [403, 404].includes(error.status)) {
+          const previous = cwd;
+          try {
+            await list(home);
+            if (gen === version)
+              $('[data-part=fileError]').textContent =
+                `Reconnected, but couldn’t reopen ${previous}. ${error.message} Opened ${home}. Check the destination before retrying.`;
+            return;
+          } catch (fallback) {
+            error = fallback;
+          }
+        }
         if (gen === version && restoring && !reopen) promptReconnect(restoring);
         throw error;
       }
@@ -1318,7 +1334,7 @@ function createTools(helpers) {
     if (backend === 'vm' && /^[a-z]:(?:[\\/]|$)/i.test(path)) path = '/' + path.replaceAll('\\', '/');
     return path;
   }
-  async function list(path, index) {
+  async function list(path, index, home) {
     const gen = version;
     if ((await dirty()) || gen !== version) return;
     path = normalizePath(path);
@@ -1338,6 +1354,7 @@ function createTools(helpers) {
     cwd = info.cwd;
     listing = info.entries;
     await view.visit(cwd, index, {
+      home,
       account: config().persistWorkspace === false ? null : helpers.user?.(),
       node: current.node,
       type: current.type,

@@ -521,6 +521,13 @@ function Updates({ model }) {
       matches(reports[idx], id) && label(g).toLowerCase().includes(term) ? [idx] : []);
   }
   const visible = matching(scope, query);
+  // A completed check can remove the selected machine from a status filter.
+  // Follow the next visible row without starting another check.
+  const displayed = visible.includes(selected) ? selected : visible[0];
+  useLayoutEffect(() => {
+    if (displayed === undefined) deferred.current = null;
+    else if (displayed !== selected) choose(displayed, false);
+  }, [displayed, selected]);
   const remaining = visible.filter(idx => !reports[idx]);
   const status = progress.text ||
     (visible.length < machines.length ? 'Showing ' + visible.length + ' of ' + machines.length + ' · ' : '') +
@@ -532,7 +539,11 @@ function Updates({ model }) {
     job.current = { stop: false };
     try {
       const state = await model.scan(indices, job.current, setProgress);
-      if (active() && state) setAccess(state);
+      if (active() && state) {
+        // Report-based filters cannot match while results are unavailable.
+        setScope('all');
+        setAccess(state);
+      }
     } finally {
       job.current = null;
       if (active()) setProgress({});
@@ -552,8 +563,6 @@ function Updates({ model }) {
   function narrow(id, text) {
     setScope(id);
     setQuery(text);
-    const indices = matching(id, text);
-    if (indices.length && !indices.includes(selected)) choose(indices[0], false);
   }
   return h('section', { className: 'card hr-section hr-plan hr-updates',
     onClickCapture: e => {
@@ -577,8 +586,13 @@ function Updates({ model }) {
     h('div', { className: 'hr-summary hr-check-status', role: 'status' },
       ready ? status : machines.length + (machines.length === 1 ? ' host' : ' machines') + ' on ' + node + ' · Package checks require host access.'),
     h('div', { className: 'hr-update-grid' },
-      h(Targets, { model, reports, visible, selected, pending, scope, query, narrow, choose }),
-      h(Details, { model, selected, pending, access, verify, connect, report: reports[selected], filters, setFilters, check: () => run([selected]) })));
+      h(Targets, { model, reports, visible, selected: displayed, pending, scope, query, narrow, choose }),
+      displayed === undefined
+        ? h('div', { className: 'hr-update-main' }, h('div', { className: 'hr-empty' },
+          h('p', null, 'No machines match these filters.'),
+          action('clearMachineFilters', 'Clear filters', () => narrow('all', ''))))
+        : h(Details, { model, selected: displayed, pending, access, verify, connect, report: reports[displayed],
+          filters, setFilters, check: () => run([displayed]) })));
 }
 
 export function mountUpdates(element, model) {

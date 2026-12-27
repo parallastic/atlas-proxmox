@@ -25,7 +25,7 @@ function pane(t, config = {}, ids = []) {
     request: async (path, body) => {
       state.requests.push([path, body.vmid]);
       if (path === '/api/sftp/targets') return { hosts: state.hosts, ids };
-      if (path === '/api/sftp/connect') return { cwd: '/' };
+      if (path === '/api/sftp/connect') return { cwd: state.home || '/' };
       if (path === '/api/sftp/list') {
         (state.folders ??= []).push(body.path);
         if (body.path === '/missing') throw Error('Folder unavailable.');
@@ -173,7 +173,9 @@ test('a mapped container protected for read-only access still opens through the 
 test('the console folder button follows a current directory on first connection and on an open panel', async t => {
   const { tools, ct, state, find } = pane(t, { configuredNodes: ['beta'] });
   state.hosts = [{ node: 'beta', session: true, containers: [101] }];
+  state.home = '/root';
   await tools.pick(ct, [], '/etc/atlas projects');
+  assert.match(find('.ex-places [data-folder="/root"]')?.textContent || '', /Home/);
   await tools.pick(ct, [], '/var/log');
   assert.deepEqual(state.folders, ['/etc/atlas projects', '/var/log']);
   assert.equal(find('[data-part=browse] input').value, '/var/log');

@@ -332,7 +332,7 @@ test('installer prefers loopback, registers the service container and rejects ma
 
 test('PVE file setup reads the local public fingerprint and uses a trusted helper in the selected LXC', () => {
   const root = new URL('../', import.meta.url);
-  const probe = (mode, id = '119') => spawnSync('/bin/bash', ['-c', `
+  const probe = (mode, id = '119', input = '') => spawnSync('/bin/bash', ['-c', `
     set -euo pipefail
     source ./scripts/setup-proxmox.sh
     fail() { echo "$*" >&2; exit 1; }
@@ -373,12 +373,19 @@ test('PVE file setup reads the local public fingerprint and uses a trusted helpe
       esac
     }
     [[ "$MODE" != badkey && "$MODE" != standalone ]] || ask() { answer=1; }
+    [[ "$MODE" != interactive ]] || ask() { IFS= read -r answer || exit 4; }
     atlas_host_access "$ID"
-  `], { cwd: root, env: { PATH: '/usr/bin:/bin', MODE: mode, ID: id }, encoding: 'utf8', timeout: 5000 });
+  `], { cwd: root, env: { PATH: '/usr/bin:/bin', MODE: mode, ID: id }, input, encoding: 'utf8', timeout: 5000 });
   const local = probe('1');
   assert.equal(local.status, 0, local.stderr);
   assert.equal(local.stdout, '119\npve\nSHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n100 media\n119 atlas\n200 -\n');
   assert.equal(probe('2').stdout, 'remote\n');
+  const retry = probe('interactive', '', 'typo\n100\n119\n3\n2\n');
+  assert.equal(retry.status, 0, retry.stderr);
+  assert.match(retry.stdout, /remote\n$/);
+  const cancel = probe('interactive', '119', '3\nq\n');
+  assert.equal(cancel.status, 0, cancel.stderr);
+  assert.equal(cancel.stdout, '');
   const standalone = probe('standalone');
   assert.equal(standalone.status, 0, standalone.stderr);
   assert.equal(standalone.stdout, local.stdout);

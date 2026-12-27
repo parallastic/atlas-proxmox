@@ -181,6 +181,28 @@ test('one Overview inventory with console shortcuts and no duplicate page or nod
   expectFleet(101, 103);
 });
 
+test('narrow layout keeps node readings and actions available in the comparison table', async () => {
+  await signIn(2);
+  const cells = all('[data-node-card] td');
+  assert.ok(cells.length);
+  // JSDOM does not evaluate viewport queries. Check the responsive hide
+  // rules against the actual cells, including the mobile stacked layout.
+  const style = document.createElement('style');
+  style.textContent = readFileSync(new URL('../public/styles.css', import.meta.url), 'utf8');
+  document.head.append(style);
+  try {
+    for (const block of style.sheet.cssRules) {
+      if (!block.conditionText?.includes('max-width')) continue;
+      for (const rule of block.cssRules) {
+        if (rule.style?.display !== 'none') continue;
+        assert.ok(!cells.some(cell => cell.matches(rule.selectorText)), rule.selectorText);
+      }
+    }
+  } finally {
+    style.remove();
+  }
+});
+
 test('Overview sorts and searches all hosts by node, type, state, ID and IP', async () => {
   await signIn(2);
   expectPanel();

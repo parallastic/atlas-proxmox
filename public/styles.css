@@ -1362,9 +1362,6 @@ dd {
   .select svg {
     right: 6px;
   }
-  :where(table:not(.fleet-table)) :is(td, th):is(:nth-child(3), :nth-child(7)) {
-    display: none;
-  }
   .sync {
     font-size: 0;
     gap: 0;
@@ -1524,9 +1521,6 @@ dd {
   }
   .filter input {
     width: 70px;
-  }
-  :where(table:not(.fleet-table)) :is(td, th):is(:nth-child(2), :nth-child(6)) {
-    display: none;
   }
   td,
   th {

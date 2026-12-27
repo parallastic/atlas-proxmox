@@ -587,6 +587,38 @@ test('only a closed shared channel on a safe read reopens automatically, ordinar
   assert.equal(server.calls.filter(c => c.route.endsWith('/connect')).length, 2);
 });
 
+test('a reconnected pane can leave a missing or inaccessible destination without replaying the copy', async () => {
+  const first = await signIn(true);
+  const vm = await add('workstation');
+  const other = await add('mirror');
+  const respond = server.respond;
+  for (const status of [404, 403]) {
+    await click('[data-f=open][title=docs]', other);
+    loseConnection('explorer-2', 'write', 'SFTP_INTERRUPTED', 504);
+    await drop(row(vm, '104.txt'), $('.filelist', other));
+    await click('.atlas-ask[open] .primary');
+    let denied = 0;
+    server.respond = async (route, body) => {
+      if (route === '/api/sftp/list' && body.pane === 'explorer-2' && body.path === '/docs') {
+        denied++;
+        return Response.json({ error: status === 404 ? 'File path not found.' : 'The filesystem denied access to this folder.' }, { status });
+      }
+      return respond(route, body);
+    };
+    await click('[data-f=reopen]', other);
+    assert.equal(denied, 1);
+    assert.equal(path(other), '/');
+    assert.match($('[data-part=fileError]', other).textContent, /\/docs/);
+    assert.ok($('[data-part=fileReopen]', other).hidden);
+    assert.ok($('.ex-transfer [data-f=paste]', other));
+    assert.ok(row(vm, '104.txt') && row(first, '101.txt'));
+    assert.ok(!server.files.get('lxc:102').has('/104.txt'));
+    assert.equal($('.atlas-ask[open]'), null);
+    server.respond = respond;
+  }
+  assert.equal(server.calls.filter(c => c.route.endsWith('/write')).length, 2);
+});
+
 test('cross-host drag confirms a copy, preserves originals, and refuses duplicates or read-only destinations', async () => {
   const first = await signIn(true);
   const other = await add('mirror');

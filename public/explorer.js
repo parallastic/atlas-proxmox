@@ -119,7 +119,7 @@ export function directoryState(getStore = () => localStorage) {
         }
       }
       const changed = paths[at] !== path;
-      if (!state.home) state.home = path;
+      if (!state.home) state.home = context?.home || path;
       if (index !== undefined && paths[index] === path) at = index;
       else if (changed) {
         paths.splice(at + 1);

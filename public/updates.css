@@ -25,7 +25,8 @@
     .hr-updates {
       display: flex;
       flex-direction: column;
-      min-height: 26rem;
+      /* Keep two rows visible on short desktops. The lists scroll independently. */
+      min-height: 21rem;
     }
     .hr-updates > :not(.hr-update-grid),
     .hr-update-main > :not(.hr-scroll),

@@ -21,7 +21,7 @@ atlas_unicast() {
 # Set the network arguments in atlas_create_lxc's local scope. Keep DHCP
 # unchanged, including Proxmox's default DNS configuration.
 atlas_lxc_network() {
-  local ip prefix value hostmask network broadcast gw
+  local ip prefix value hostmask network broadcast gw resolver
   atlas_option 1 'DHCP' 'Get an address automatically'
   atlas_option 2 'Static IPv4' 'Set an address, gateway and DNS server'
   while true; do
@@ -65,6 +65,11 @@ atlas_lxc_network() {
   while true; do
     ask 'DNS server IPv4 (use a resolver reachable from the LXC)'
     if atlas_unicast "$answer" && [[ $answer != "$ip" ]]; then
+      resolver=$(atlas_ip_number "$answer")
+      if (( resolver == network || resolver == broadcast )); then
+        atlas_text 'The subnet and broadcast addresses cannot be DNS servers. Enter a resolver address.'
+        continue
+      fi
       dns=$answer
       dns_args=(--nameserver "$dns")
       return

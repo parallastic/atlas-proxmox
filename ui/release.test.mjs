@@ -108,6 +108,27 @@ test('ambiguous, stale and malformed inventory cannot select a shell target', as
   }
 });
 
+test('refreshing a report retains only a still-valid explicit target in the open dialog', async t => {
+  const f = fixture(t);
+  delete f.config.atlasServiceIds;
+  f.report = { ...report, manual: false };
+  await f.show();
+  const picker = f.$('[data-ar-target]');
+  picker.value = String(lxc.vmid);
+  picker.dispatchEvent(new window.Event('change'));
+  assert.equal(f.command(), command);
+  await f.$('[data-ar-refresh]').onclick();
+  assert.equal(f.command(), command);
+  assert.equal(f.$('[data-ar-target]').value, String(lxc.vmid));
+  f.guests = [{ ...lxc, node: 'south' }];
+  await f.$('[data-ar-refresh]').onclick();
+  assert.equal(f.command(), direct);
+  assert.equal(f.$('[data-ar-shell]'), null);
+  f.guests = [lxc];
+  await f.$('[data-ar-refresh]').onclick();
+  assert.equal(f.command(), direct);
+});
+
 test('explicit native and standalone targets use the validated report, never a guessed shell', async t => {
   const f = fixture(t);
   for (const [mode, helper] of [['native', 3], ['lxc', 2], ['lxc', 3]]) {

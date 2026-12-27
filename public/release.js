@@ -169,7 +169,11 @@ export function createReleaseNotice(h, desk, version) {
     const open = () => current(run) && body.isConnected && overlay.open;
     function draw(info) {
       if (!open()) return;
-      details(run, body, info);
+      // Revalidate the choice against the latest inventory on every refresh.
+      // Keep it in this dialog only, never across a migration or a new dialog.
+      const option = body.querySelector('[data-ar-target]')?.selectedOptions[0];
+      const selected = option?.value ? { node: option.dataset.node, vmid: Number(option.value) } : undefined;
+      details(run, body, info, selected);
       refresh.hidden = false;
       refresh.disabled = false;
       refresh.innerHTML = i('RefreshCw', 15) + (info.manual ? ' Check now' : ' Refresh status');
@@ -259,7 +263,7 @@ export function createReleaseNotice(h, desk, version) {
     const picker = choices.length ? `<label class="setting">Atlas container (optional)
       <span class="select"><select data-ar-target aria-label="Atlas container">
         <option value="">Run inside Atlas</option>
-        ${choices.map(g => `<option value="${g.vmid}" ${vmid === g.vmid ? 'selected' : ''}>${esc(g.name || 'Container')} · LXC ${g.vmid} · ${esc(g.node)}</option>`).join('')}
+        ${choices.map(g => `<option value="${g.vmid}" data-node="${esc(g.node)}" ${vmid === g.vmid ? 'selected' : ''}>${esc(g.name || 'Container')} · LXC ${g.vmid} · ${esc(g.node)}</option>`).join('')}
       </select>${i('ChevronDown', 14)}</span></label>` : '';
     const canOpen = () => node && h.canHostShell(node) && desk.slots() < 12;
     const target = node

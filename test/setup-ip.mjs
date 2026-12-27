@@ -133,6 +133,12 @@ test('new LXC permits boundary prefixes and a resolver outside the local subnet'
   }
 });
 
+test('static DNS cannot be the local network or broadcast address, including on a /23', t => {
+  created(run(t, ['7', '2', cidr, gateway, '10.2.3.0', '10.2.3.255', dns]), tagged, dns);
+  created(run(t, ['', '2', '10.2.2.5/23', gateway, '10.2.2.0', '10.2.3.255', '10.2.3.0']),
+    'name=eth0,bridge=vmbr0,ip=10.2.2.5/23,gw=10.2.3.1', '10.2.3.0');
+});
+
 test('new LXC rejects the local Proxmox server address', t => {
   const result = run(t, ['7', '2', '10.2.3.22/24', cidr, gateway, dns]);
   created(result, tagged, dns);

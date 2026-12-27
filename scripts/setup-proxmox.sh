@@ -112,25 +112,34 @@ atlas_send_lxc() (
 
 # Read the public key on the trusted host. Nothing from the container runs on PVE.
 atlas_host_access() (
-  local id=${1:-} list node key guests
+  local id=${1:-} list node key guests native=no
+  local -a cmd
   atlas_title 'File access and sign-in'
   list=$(pct list) || fail 'Could not list local containers.'
-  if [[ -z $id ]]; then
-    printf '%s\n' "$list"
-    ask 'Which container runs Atlas? Enter its ID or Q to cancel'
-    [[ ${answer,,} != q ]] || return 0
-    id=$answer
-  fi
-  [[ $id =~ ^[1-9][0-9]{2,8}$ ]] && [[ $(pct status "$id") == 'status: running' ]] ||
-    fail 'Choose the running Atlas LXC on this node.'
-  local -a cmd=(pct exec "$id" --keep-env 0 --)
+  if [[ -z $id ]]; then printf '%s\n' "$list"; fi
+  while true; do
+    if [[ -z $id ]]; then
+      ask 'Which container runs Atlas? Enter its ID or Q to cancel'
+      case ${answer,,} in n|no|q|quit|cancel) return 0 ;; esac
+      id=$answer
+    fi
+    if [[ $id =~ ^[1-9][0-9]{2,8}$ && $(pct status "$id") == 'status: running' ]]; then
+      cmd=(pct exec "$id" --keep-env 0 --)
+      if "${cmd[@]}" test -f /opt/atlas/.atlas-native-v1; then native=yes; break; fi
+      if "${cmd[@]}" test -f /opt/atlas/server.mjs; then break; fi
+    fi
+    # Only interactive choices can be retried. Never target another CT in
+    # place of one supplied explicitly on the command line.
+    [[ -z ${1:-} ]] || fail 'Choose the running Atlas LXC on this node.'
+    atlas_text 'Choose the running Atlas LXC on this node.'
+    id=''
+  done
   local helper=/opt/atlas/current/scripts/setup-host.py
-  if "${cmd[@]}" test -f /opt/atlas/.atlas-native-v1; then
+  if [[ $native == yes ]]; then
     "${cmd[@]}" test -f "$helper" || fail 'Update the native Atlas installation to 4.9.3 or later first.'
   else
     # A standalone upgrade intentionally installs runtime files only. Stage just
     # the reviewed helper from this checkout for the duration of the wizard.
-    "${cmd[@]}" test -f /opt/atlas/server.mjs || fail 'Choose the Atlas service container.'
     [[ -f scripts/setup-host.py && ! -L scripts/setup-host.py ]] || fail 'Missing trusted file setup helper.'
     local token work
     token=$(< /proc/sys/kernel/random/uuid)
@@ -146,8 +155,15 @@ atlas_host_access() (
   node=$(hostname -s)
   [[ $node =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$ ]] || fail 'Check the Proxmox node name.'
   atlas_text "Atlas LXC $id  ·  $node"
-  ask "Set up [1] $node or [2] another node? [1]"
-  case ${answer,,} in
+  while true; do
+    ask "Set up [1] $node or [2] another node? [1]"
+    case ${answer,,} in
+      ''|1|2) break ;;
+      n|no|q|quit|cancel) return 0 ;;
+      *) atlas_text 'Choose 1 for this host, 2 for another node or Q to cancel.' ;;
+    esac
+  done
+  case $answer in
     ''|1)
       key=$(ssh-keygen -E sha256 -lf /etc/ssh/ssh_host_ed25519_key.pub | awk 'NR==1 {print $2}') ||
         fail 'Could not read this node’s public Ed25519 host key.'
@@ -156,8 +172,6 @@ atlas_host_access() (
       [[ ${#guests} -le 65536 ]] || fail 'Inventory too large. Use the setup helper inside Atlas.'
       "${cmd[@]}" /usr/bin/python3 -ISB "$helper" access "$id" "$node" "$key" "$guests" ;;
     2) "${cmd[@]}" /usr/bin/python3 -ISB "$helper" access remote ;;
-    q) return 0 ;;
-    *) fail 'Choose 1 for this host or 2 for another node.' ;;
   esac
 )
 
