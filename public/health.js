@@ -1,9 +1,10 @@
+import { ask } from './dialogs.js';
+import { sampleMachineSettings } from './machine.js';
 const GiB = 1024 ** 3;
 const now = () => Math.floor(Date.now() / 1000);
 const stamp = (t) => (t ? new Date(t * 1000).toLocaleString() : '—');
 const machine = (g) => (g.type === 'qemu' ? 'VM ' : 'LXC ') + g.vmid;
 const name = (g) => g.name || machine(g);
-const sortBoot = (g) => (!g.boot ? 3 : !g.boot.on ? 2 : g.boot.parsed?.startupOrder == null ? 1 : 0);
 const clip = (str, max) => (str.length > max ? str.slice(0, max) + '…' : str);
 const formatLevel = (warning) => (warning ? 'Warning' : 'Error');
 const severity = (warning) => (warning ? 'amber' : 'red');
@@ -22,10 +23,7 @@ function samples(page, h, scope) {
         ...g,
         boot: {
           on: g.machineSettings?.onboot ?? g.status === 'running',
-          parsed: g.machineSettings || {
-            startupOrder: { 103: 1, 113: 2, 110: 2, 100: 3, 104: 3 }[g.vmid],
-            startupDelay: g.vmid === 103 ? 15 : null,
-          },
+          parsed: sampleMachineSettings(g, h.bytes).values,
         },
       })),
     };
@@ -165,23 +163,433 @@ function overview(data, h) {
  </div>${pct >= 85 ? note(h, 'Low root disk space. Available space excludes reserved blocks. ' + action('space', 'Find large folders')) : ''}
  ${schedules?.length ? `<details class="card hr-jobs"><summary>Backup schedules · ${schedules.length}</summary>${schedules.map((s) => `<div class="hr-row"><strong>${esc(s.schedule) || 'Custom schedule'}</strong><span>${esc(s.scope)}</span><span>${esc(s.storage)}</span><span>${!s.enabled ? 'Disabled' : s.next ? 'Next ' + esc(stamp(s.next)) : 'Enabled'}</span></div>`).join('')}</details>` : ''}`;
 }
-function machinesView(root, page, h, data, reload) {
-  const { i, esc, bytes, select } = h,
-    boot = page === 'startup',
-    all = data.machines;
-  const allowed = (g) => h.canMachine(g.vmid, 'edit');
-  if (boot)
-    all.sort(
-      (a, b) =>
-        sortBoot(a) - sortBoot(b) ||
-        (a.boot?.parsed?.startupOrder ?? Infinity) - (b.boot?.parsed?.startupOrder ?? Infinity) ||
-        a.vmid - b.vmid,
+const bootFields = {
+  onboot: 'Start at boot',
+  startupOrder: 'Order',
+  startupDelay: 'Delay',
+  shutdownTimeout: 'Stop timeout',
+};
+const valueLabel = (k, v) =>
+  k === 'onboot'
+    ? v
+      ? 'On'
+      : 'Off'
+    : v == null
+      ? k === 'startupOrder'
+        ? 'Last'
+        : 'Default'
+      : String(v) + (k === 'startupOrder' ? '' : 's');
+function startupView(root, h, data, reload, active) {
+  const { i, esc, select, config, demo } = h,
+    node = h.currentNode();
+  const items = data.machines.map((g) => {
+    const boot = g.boot;
+    const fixed = !boot
+      ? 'Unavailable'
+      : boot.ha
+        ? 'HA managed'
+        : !boot.parsed
+          ? 'Custom settings'
+          : config().protectedIds?.includes(+g.vmid)
+            ? 'Protected'
+            : boot.locked
+              ? 'Locked'
+              : !h.canMachine(g.vmid, 'edit') || (!demo && !boot.digest)
+                ? 'Read only'
+                : '';
+    const saved = {
+      onboot: !!boot?.on,
+      startupOrder: boot?.parsed?.startupOrder ?? null,
+      startupDelay: boot?.parsed?.startupDelay ?? null,
+      shutdownTimeout: boot?.parsed?.shutdownTimeout ?? null,
+    };
+    return { g, fixed, saved, draft: { ...saved } };
+  });
+  const keyOf = ({ g, draft }) =>
+    !g.boot
+      ? 'unknown'
+      : g.boot.ha
+        ? 'ha'
+        : !draft.onboot
+          ? 'manual'
+          : !g.boot.parsed
+            ? 'custom'
+            : (draft.startupOrder ?? 'last');
+  const rank = (k) => ({ last: 1, manual: 2, ha: 3, custom: 4, unknown: 5 })[k] ?? 0;
+  const compare = (a, b) =>
+    rank(keyOf(a)) - rank(keyOf(b)) ||
+    (a.draft.onboot && b.draft.onboot
+      ? (a.draft.startupOrder ?? Infinity) - (b.draft.startupOrder ?? Infinity)
+      : 0) ||
+    a.g.vmid - b.g.vmid;
+  const title = (k) =>
+    ({
+      last: 'Last · no order',
+      manual: 'Manual start',
+      unknown: 'Unavailable',
+      ha: 'High availability',
+      custom: 'Custom settings',
+    })[k] ?? 'Priority ' + k;
+  const changed = ({ saved, draft }) => Object.keys(bootFields).filter((k) => saved[k] !== draft[k]);
+  const pending = () => items.filter((r) => changed(r).length);
+  const byId = (id) => items.find((r) => r.g.vmid === Number(id));
+  const editable = items.some((r) => !r.fixed);
+  // A refresh can replace the entire report. Keep only the draft startup
+  // fields in this signed-in tab, never restore them to a changed machine.
+  const plans = h.startupDrafts;
+  const stored = plans?.get(node);
+  if (stored?.sending) {
+    root.innerHTML = note(h, 'A save is in progress on this node. ' + action('reload', 'Check again'));
+    root.querySelector('button').onclick = () => reload();
+    return;
+  }
+  let stale = 0;
+  for (const change of stored?.changes || []) {
+    const r = byId(change.vmid);
+    if (
+      !r ||
+      r.fixed ||
+      r.g.type !== change.type ||
+      change.digest !== r.g.boot.digest ||
+      Object.keys(bootFields).some((k) => change.saved[k] !== r.saved[k])
+    ) {
+      stale++;
+      continue;
+    }
+    r.draft = { ...change.draft };
+  }
+  root.innerHTML = `<section class="card hr-section hr-plan">
+    <div class="panelhead"><div class="controls"><h2>Boot order</h2><span class="hr-host">${esc(node)}</span></div>
+    <div class="controls">${find(h, 'Machine or ID')}${select('reportFilter', 'All machines', { auto: 'Start at boot', manual: 'Manual start', changed: 'Pending changes', ha: 'High availability', unknown: 'Unavailable' }, 'all')}${refresh(h)}</div></div>
+    <div class="hr-counts"></div>
+    ${stale ? note(h, '<span class="hr-amber">Skipped ' + stale + ' stale or unavailable draft' + (stale === 1 ? '' : 's') + '. Check the current settings before editing.</span>') : ''}
+    ${note(h, 'Lower numbers start first. Ties follow ascending machine ID. Unnumbered machines start last. Shutdown reverses this order. HA follows its own policy.' + (editable ? ' Drag a grip to a priority group or use the arrows. Delay is the wait after that machine starts.' : ''))}
+    <div class="hr-list hr-boot"></div></section>
+    <div class="hr-apply card" hidden><span role="status"></span><div class="controls">${action('discard', 'Reset')}<button type="button" class="primary" data-hr="review">Review changes</button></div></div>`;
+  const el = (s) => root.querySelector(s),
+    input = el('input'),
+    filter = el('select'),
+    list = el('.hr-list'),
+    bar = el('.hr-apply'),
+    status = el('[role=status]');
+  let busy = false,
+    dragging;
+  function summary() {
+    const changedRows = pending();
+    const n = changedRows.length;
+    if (active() && !busy) {
+      if (n)
+        plans?.set(node, {
+          changes: changedRows.map(({ g, saved, draft }) => ({
+            vmid: g.vmid,
+            type: g.type,
+            digest: g.boot.digest,
+            saved: { ...saved },
+            draft: { ...draft },
+          })),
+        });
+      else plans?.delete(node);
+    }
+    bar.hidden = !n;
+    status.textContent = n + ' machine' + (n === 1 ? '' : 's') + ' changed · Unsaved draft for ' + node;
+    const auto = items.filter((r) => rank(keyOf(r)) < 2);
+    const delay = auto.reduce((n, r) => n + (r.draft.startupDelay ?? 0), 0);
+    el('.hr-counts').innerHTML = [
+      ['Start at boot', auto.length],
+      ['Manual', items.filter((r) => keyOf(r) === 'manual').length],
+      ['Priorities', new Set(auto.map(keyOf)).size],
+      ['Configured delays', delay + 's'],
+    ]
+      .map(([label, count]) => `<span><b>${count}</b>${label}</span>`)
+      .join('');
+  }
+  function draw(focus, key) {
+    if (!active()) return;
+    const q = input.value.toLowerCase().trim();
+    const groups = new Map();
+    for (const r of [...items].sort(compare)) {
+      const { g, draft } = r,
+        k = keyOf(r);
+      if (![name(g), machine(g), g.vmid, title(k)].join(' ').toLowerCase().includes(q)) continue;
+      if (
+        !{
+          all: true,
+          auto: draft.onboot && !g.boot?.ha,
+          manual: k === 'manual',
+          ha: k === 'ha',
+          changed: changed(r).length,
+          unknown: k === 'unknown',
+        }[filter.value]
+      )
+        continue;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(r);
+    }
+    list.innerHTML =
+      [...groups.entries()]
+        .map(
+          ([k, rows]) => `<section class="hr-priority" data-tier="${k}">
+      <div class="hr-row hr-band"><strong>${title(k)} <span>${rows.length}</span></strong><span>At boot</span><span>Order</span><span>Delay (s)</span><span>Stop timeout (s)</span><span>Settings</span></div>
+      ${rows.map(row).join('')}</section>`,
+        )
+        .join('') || empty('No matching machines.');
+    summary();
+    if (focus) list.querySelector(`[data-vmid="${focus}"] [data-boot="${key}"]`)?.focus({ preventScroll: false });
+  }
+  function row(r) {
+    const { g, draft: d, fixed } = r;
+    const control = (key, label, html, extra = '') =>
+      `<button type="button" class="ib" data-boot="${key}" title="${label}" aria-label="${label} · ${esc(name(g))}" ${extra}>${html}</button>`;
+    const field = (key) =>
+      `<span data-label="${bootFields[key]}${key === 'startupOrder' ? '' : ' (s)'}">${fixed ? (!g.boot?.parsed ? '—' : valueLabel(key, d[key])) : `<input type="number" min="0" max="2147483647" step="1" inputmode="numeric" aria-label="${bootFields[key]} · ${esc(name(g))}" data-field="${key}" value="${d[key] ?? ''}" placeholder="${valueLabel(key, null)}"><span class="hr-print-value">${valueLabel(key, d[key])}</span>`}</span>`;
+    const grip = control(
+      'grip',
+      'Drag to a priority or press ↑ / ↓',
+      '<span aria-hidden="true">⠿</span>',
+      'draggable="true"',
     );
-  const filters = boot
-    ? { auto: 'Start at boot', manual: 'Manual start', unknown: 'Unavailable' }
-    : { missing: 'No visible backup', old: 'Over 7 days old', found: 'Backup found' };
-  root.innerHTML = `${boot ? '' : overview(data, h)}<section class="card hr-section">
- <div class="panelhead"><div class="controls">${boot ? '<h2>Boot order</h2>' : action('backup', 'Backups', 'aria-pressed="true"') + action('access', 'VM access', 'aria-pressed="false"')}</div>
+    const controls =
+      control('earlier', 'Earlier priority', i('ArrowUp', 14), d.startupOrder === 0 ? 'disabled' : '') +
+      control('later', 'Later priority', i('ArrowDown', 14), d.startupOrder == null ? 'disabled' : '');
+    const toggle = control(
+      'toggle',
+      d.onboot ? 'Disable automatic startup' : 'Enable automatic startup',
+      d.onboot ? 'Auto' : 'Manual',
+      'aria-pressed="' + d.onboot + '"',
+    );
+    return `<div class="hr-row${changed(r).length ? ' hr-dirty' : ''}" data-vmid="${g.vmid}">
+      <div class="hr-identity">${fixed ? i('LockKeyhole', 15) : grip}${machineName(g, h)}${!fixed && d.onboot ? controls : ''}</div>
+      <span data-label="At boot">${fixed ? `<span class="hr-readonly">${g.boot ? (d.onboot ? 'Auto' : 'Manual') : '—'}<small>${fixed}</small></span>` : toggle}</span>
+      ${field('startupOrder')}${field('startupDelay')}${field('shutdownTimeout')}
+      ${changed(r).length ? control('undo', 'Undo pending changes', i('RotateCw', 14) + 'Undo') : h.canMachine(g.vmid, 'edit') ? action('edit', i('SlidersHorizontal', 14) + 'Edit', 'data-id="' + g.vmid + '" aria-label="Edit ' + esc(name(g)) + '"') : '<span></span>'}
+    </div>`;
+  }
+  function move(r, dir, focus) {
+    if (!r || r.fixed || !r.draft.onboot || busy) return;
+    const current = r.draft.startupOrder ?? Infinity;
+    const ranks = items.filter((item) => typeof keyOf(item) === 'number').map(keyOf);
+    const lower = ranks.filter((k) => k < current),
+      higher = ranks.filter((k) => k > current);
+    r.draft.startupOrder =
+      dir < 0
+        ? lower.length
+          ? Math.max(...lower)
+          : current === Infinity
+            ? 1
+            : Math.max(0, current - 1)
+        : higher.length
+          ? Math.min(...higher)
+          : null;
+    draw(r.g.vmid, focus);
+  }
+  const identify = (e) => byId(e.target.closest('[data-vmid]')?.dataset.vmid);
+  list.onkeydown = (e) => {
+    if (e.target.dataset.boot === 'grip' && ['ArrowUp', 'ArrowDown'].includes(e.key)) {
+      e.preventDefault();
+      move(identify(e), e.key === 'ArrowUp' ? -1 : 1, 'grip');
+    }
+    if (e.target.dataset.field && e.key === 'Enter') e.target.blur();
+  };
+  list.oninput = list.onchange = (e) => {
+    const r = identify(e),
+      key = e.target.dataset.field;
+    if (!r || r.fixed || busy || !Object.hasOwn(bootFields, key)) return;
+    if (!e.target.validity.valid) {
+      if (e.type === 'input') return;
+      e.target.value = r.saved[key] ?? '';
+      h.toast('Invalid number. The saved value was restored.');
+    }
+    r.draft[key] = e.target.value === '' ? null : e.target.valueAsNumber;
+    e.target.nextElementSibling.textContent = valueLabel(key, r.draft[key]);
+    const line = e.target.closest('[data-vmid]');
+    const dirty = !!changed(r).length;
+    if (line.classList.toggle('hr-dirty', dirty) !== !!line.querySelector('[data-boot=undo]')) {
+      const t = document.createElement('template');
+      t.innerHTML = row(r);
+      line.lastElementChild.replaceWith(t.content.firstElementChild.lastElementChild);
+    }
+    summary();
+    // Keep focus and selection intact when tabbing between time fields.
+    if (key === 'startupOrder' && e.type === 'change') {
+      const source = e.target;
+      // Let the browser transfer focus first, then restore the same field after reordering.
+      setTimeout(() => {
+        if (!active() || busy || !source.isConnected) return;
+        const next = document.activeElement;
+        const row = next?.closest('.hr-boot [data-vmid]');
+        const field = next?.dataset.field;
+        draw();
+        if (row && field)
+          list
+            .querySelector(`[data-vmid="${row.dataset.vmid}"] [data-field="${field}"]`)
+            ?.focus({ preventScroll: true });
+      }, 0);
+    }
+  };
+  input.oninput = filter.onchange = () => draw();
+  list.ondragstart = (e) => {
+    if (!e.target.closest('[data-boot=grip]') || busy) return;
+    dragging = identify(e);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(dragging.g.vmid));
+  };
+  function clearDrop() {
+    list.querySelector('.hr-drop')?.classList.remove('hr-drop');
+  }
+  list.ondragover = (e) => {
+    if (!dragging || busy) return;
+    const group = e.target.closest('[data-tier]');
+    clearDrop();
+    if (!group || !/^(?:manual|last|[0-9]+)$/.test(group.dataset.tier)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    group.classList.add('hr-drop');
+  };
+  list.ondragend = () => {
+    dragging = null;
+    clearDrop();
+  };
+  list.ondrop = (e) => {
+    const to = e.target.closest('.hr-drop')?.dataset.tier;
+    if (!to || !dragging || dragging.fixed || busy) return;
+    e.preventDefault();
+    dragging.draft.onboot = to !== 'manual';
+    if (dragging.draft.onboot) dragging.draft.startupOrder = to === 'last' ? null : Number(to);
+    const { vmid } = dragging.g;
+    dragging = null;
+    draw(vmid, 'grip');
+  };
+  async function review() {
+    const plan = pending().sort(compare);
+    if (list.querySelector('[data-field]:invalid'))
+      return h.toast('Check the invalid time or order before saving.');
+    if (!plan.length || busy) return;
+    const lines = plan.map(
+      (r) =>
+        name(r.g) +
+        ' · ' +
+        machine(r.g) +
+        '\n' +
+        changed(r)
+          .map((k) => bootFields[k] + ' ' + valueLabel(k, r.saved[k]) + ' → ' + valueLabel(k, r.draft[k]))
+          .join('   '),
+    );
+    const yes = await ask(
+      'Save on ' +
+        node +
+        '? ' +
+        (demo
+          ? 'Only demo data will change.'
+          : 'Changes take effect at the next boot. Running machines stay up. Saves stop on the first error and earlier changes remain.') +
+        '\n\n' +
+        lines.join('\n\n'),
+      { title: 'Review startup changes', confirmLabel: 'Save changes', cancelLabel: 'Keep editing' },
+    );
+    if (!yes || !active() || busy) return;
+    busy = true;
+    const sending = plans?.get(node);
+    if (sending) sending.sending = true;
+    function finish() {
+      if (!sending || plans.get(node) !== sending) return;
+      sending.sending = false;
+      if (!sending.changes.length) plans.delete(node);
+    }
+    root.querySelectorAll('button,select,input').forEach((b) => (b.disabled = true));
+    let saved = 0;
+    for (const r of plan) {
+      if (!active()) {
+        finish();
+        h.toast(saved + ' of ' + plan.length + ' startup changes saved. Reload Startup to verify.');
+        return;
+      }
+      const { g, draft } = r;
+      status.textContent = 'Saving ' + name(g) + ' · ' + (saved + 1) + ' of ' + plan.length;
+      try {
+        if (demo) {
+          const live = h.guests().find((m) => m.node === node && m.vmid === g.vmid && m.type === g.type);
+          const machineSettings = { ...sampleMachineSettings(live, h.bytes).values, ...draft };
+          h.updateDemoMachine(g.vmid, { machineSettings });
+          live.machineSettings = machineSettings;
+        } else {
+          const changes = Object.fromEntries(changed(r).map((k) => [k, draft[k]]));
+          const result = await h.request('/api/machine/save', {
+            node,
+            type: g.type,
+            vmid: g.vmid,
+            digest: g.boot.digest,
+            changes,
+          });
+          if (!result?.ok) throw Error('Save was not confirmed. Check Proxmox before retrying.');
+        }
+        saved++;
+        if (sending) sending.changes = sending.changes.filter((c) => c.vmid !== g.vmid);
+        if (active()) {
+          const row = list.querySelector('[data-vmid="' + g.vmid + '"]');
+          row?.classList.remove('hr-dirty');
+          row?.classList.add('hr-saved');
+          const undo = row?.querySelector('[data-boot=undo]');
+          if (undo) undo.textContent = 'Saved';
+        }
+      } catch (err) {
+        finish();
+        if (!active()) return;
+        status.textContent =
+          saved + ' of ' + plan.length + ' confirmed. Stopped at ' + name(g) + ' (' + g.vmid + '). ' + err.message;
+        status.classList.add('hr-red');
+        bar.querySelector('.controls').innerHTML = action('reload', 'Reload from ' + esc(node));
+        return;
+      }
+    }
+    finish();
+    h.toast('Startup saved for ' + saved + (saved === 1 ? ' machine' : ' machines'));
+    if (active()) return reload();
+  }
+  root.onclick = async (e) => {
+    const b = e.target.closest('button');
+    if (!b || b.disabled || !active()) return;
+    const act = b.dataset.hr,
+      key = b.dataset.boot;
+    if (act === 'reload') return reload();
+    if (busy) return;
+    if (act === 'review') return review();
+    if (act === 'refresh' || act === 'discard') {
+      if (
+        pending().length &&
+        !(await ask('Discard pending startup changes on ' + node + '?', { confirmLabel: 'Discard changes' }))
+      )
+        return;
+      if (!active()) return;
+      if (act === 'refresh') {
+        plans?.delete(node);
+        return reload();
+      }
+      for (const r of items) r.draft = { ...r.saved };
+      return draw();
+    }
+    if (act === 'edit' || b.dataset.detail) {
+      if (pending().length) return h.toast('Save or reset the startup plan before opening machine settings.');
+      return h.openMachine(b.dataset.id || b.dataset.detail, act === 'edit' ? 'edit' : 'details');
+    }
+    const r = identify(e);
+    if (!r || r.fixed) return;
+    if (key === 'toggle') {
+      r.draft.onboot = !r.draft.onboot;
+      draw(r.g.vmid, key);
+    }
+    if (key === 'undo') {
+      r.draft = { ...r.saved };
+      draw(r.g.vmid, 'toggle');
+    }
+    if (key === 'earlier' || key === 'later') move(r, key === 'earlier' ? -1 : 1, 'grip');
+  };
+  draw();
+}
+function machinesView(root, h, data, reload) {
+  const { i, esc, bytes, select } = h,
+    all = data.machines;
+  const filters = { missing: 'No visible backup', old: 'Over 7 days old', found: 'Backup found' };
+  root.innerHTML = `${overview(data, h)}<section class="card hr-section">
+ <div class="panelhead"><div class="controls">${action('backup', 'Backups', 'aria-pressed="true"') + action('access', 'VM access', 'aria-pressed="false"')}</div>
  <div class="controls">${find(h, 'Machine or ID')}${select('reportFilter', 'All machines', filters, 'all')}${refresh(h)}</div></div>
  <div class="hr-explain"></div><div class="hr-list"></div></section>`;
   const input = root.querySelector('input'),
@@ -199,51 +607,29 @@ function machinesView(root, page, h, data, reload) {
           missing: !g.backup,
           old: g.backup && now() - g.backup.time > 604800,
           found: g.backup,
-          auto: g.boot?.on,
-          manual: g.boot?.on === false,
-          unknown: !g.boot,
         }[filter.value],
       );
     });
-    const titles = boot
-      ? ['Machine', 'At boot', 'Order', 'Delay', 'Stop timeout', '']
-      : access
-        ? ['Virtual machine', 'Agent', 'VNC clipboard', 'File access', '']
-        : ['Machine', 'Latest visible backup', 'Storage', 'Size', ''];
+    const titles = access
+      ? ['Virtual machine', 'Agent', 'VNC clipboard', 'File access', '']
+      : ['Machine', 'Latest visible backup', 'Storage', 'Size', ''];
     root.querySelector('.hr-explain').innerHTML = note(
       h,
-      boot
-        ? 'Lower numbers start first. Unnumbered machines start last. Shutdown reverses the order. HA-managed machines follow their HA policy.'
-        : access
-          ? 'Settings only. VM file browsing needs a running QEMU agent and guest tools. Clipboard sync needs a compatible guest agent.'
-          : (data.partial ? 'Some stores could not be checked. ' : '') +
+      access
+        ? 'Settings only. VM file browsing needs a running QEMU agent and guest tools. Clipboard sync needs a compatible guest agent.'
+        : (data.partial ? 'Some stores could not be checked. ' : '') +
             'Latest matching machine ID on visible stores only. Restore has not been tested.',
     );
-    list.className = 'hr-list ' + (boot ? 'hr-boot' : access ? 'hr-access' : 'hr-backup');
+    list.className = 'hr-list ' + (access ? 'hr-access' : 'hr-backup');
     list.innerHTML =
       `<div class="hr-row hr-columns">${titles.map((t) => '<span>' + t + '</span>').join('')}</div>` +
       (rows
         .map((g) => {
           const a = g.access,
-            p = g.boot?.parsed,
             b = g.backup;
-          const edit = allowed(g)
-            ? action(
-                'edit',
-                i('SlidersHorizontal', 15) + 'Edit',
-                'data-id="' + g.vmid + '" aria-label="Edit ' + esc(name(g)) + '"',
-              )
-            : '';
           const cell = (idx, html) => `<span data-label="${titles[idx]}">${html}</span>`;
           let content = '';
-          if (boot)
-            content =
-              cell(1, !g.boot ? 'Unavailable' : g.boot.on ? '<b class="hr-green">Yes</b>' : 'Manual') +
-              cell(2, !g.boot?.on ? '—' : p ? (p.startupOrder ?? 'Last') : 'Custom') +
-              cell(3, p?.startupDelay != null ? p.startupDelay + 's' : p ? 'Default' : '—') +
-              cell(4, p?.shutdownTimeout != null ? p.shutdownTimeout + 's' : p ? 'Default' : '—') +
-              edit;
-          else if (access) {
+          if (access) {
             const ways = [];
             if (a?.direct) ways.push('SFTP');
             if (a?.agent && h.config().vmExplorerEnabled) ways.push('Browse VM');
@@ -580,7 +966,8 @@ export async function showReport(el, page, h, scope, setScope) {
         : await request('/api/' + page, { node });
     if (!active()) return;
     if (page === 'errors') errorsView(el, h, data, guest, reload);
-    else machinesView(el, page, h, data, reload);
+    else if (page === 'startup') startupView(el, h, data, reload, active);
+    else machinesView(el, h, data, reload);
   } catch (e) {
     if (!active()) return;
     el.innerHTML = note(h, esc(e.message) + ' ' + action('retry', 'Retry'));
@@ -616,19 +1003,23 @@ export function showSpace(g, h) {
   const { esc, i, modal, overlay, bytes, request, demo } = h;
   modal(
     'Folder sizes',
-    `<div class="hr hr-space"><div class="sub">${esc(g.type === 'node' ? g.node + ' · Host' : name(g) + ' · ' + machine(g))}</div><section></section></div>`,
+    `<div class="hr hr-space"><div class="sub">${esc(g.type === 'node' ? g.node + ' · Host' : name(g) + ' · ' + machine(g) + ' · ' + g.node)}</div><section></section></div>`,
     'drawer',
   );
   const root = overlay.querySelector('.hr-space section');
   const seen = new Map();
   const active = () => root.isConnected && overlay.open;
-  async function open(path, force = false) {
+  let wake;
+  function open(path, force = false) {
     if (!active()) return;
+    clearTimeout(wake);
     const parent = path.split('/').slice(0, -1).join('/') || '/';
     const bar = `<div class="hr-path">${action('up', i('ArrowUp', 15), 'title="Parent folder" aria-label="Parent folder" ' + (path === '/' ? 'disabled' : ''))}<code>${esc(path)}</code>${action('copy', i('Copy', 15), 'title="Copy path" aria-label="Copy path"')}</div>`;
     const key = (root.key = Symbol());
-    root.innerHTML =
-      bar + '<div class="hr-placeholder" role="status">Measuring this folder at low priority…</div>';
+    const current = () => active() && root.key === key;
+    root.innerHTML = bar + '<div data-progress></div><div data-results></div>';
+    const progress = root.querySelector('[data-progress]'),
+      results = root.querySelector('[data-results]');
     let items = [];
     root.onclick = (e) => {
       const b = e.target.closest('button');
@@ -641,34 +1032,108 @@ export function showSpace(g, h) {
       const target = (path === '/' ? '' : path) + '/' + entry.name;
       return entry.directory ? open(target) : copy(target, h, root);
     };
-    try {
-      const data =
-        !force && seen.has(path)
-          ? seen.get(path)
-          : demo
-            ? demoSpace(path)
-            : await request('/api/space', { ...h.target(g), path });
-      if (!active() || root.key !== key) return;
-      seen.set(path, data);
-      items = data.items;
-      const max = Number(data.total) || Math.max(...items.map((x) => x.size), 1);
-      root.innerHTML =
-        bar +
-        `<div class="panelhead"><div><strong>${bytes(data.total)}</strong><small>Largest items · up to 60</small></div>${refresh(h)}</div>` +
-        (data.partial ? note(h, 'This scan was incomplete. Some folders could not be measured.') : '') +
-        (items
-          .map(
-            (item, j) =>
-              `<button type="button" class="hr-item" data-slot="${j}" title="${item.directory ? 'Measure folder' : 'Copy file path'}">${i(item.directory ? 'Folder' : 'File', 16)}<span>${esc(item.name)}<span class="meter"><b style="background:var(--blue);width:${Math.min(100, (item.size * 100) / max)}%"></b></span></span>${bytes(item.size)}${i(item.directory ? 'ChevronRight' : 'Copy', 14)}</button>`,
-          )
-          .join('') || empty('No measurable items.')) +
+    function render(data) {
+      const pending = (data.pending || []).map((name) => ({ name, directory: true, size: null }));
+      const measured = data.items;
+      const max = Number(data.total) || Math.max(...measured.map((x) => x.size), 1);
+      const age = data.measuredAt ? new Date(data.measuredAt).toLocaleTimeString() : '';
+      const header = data.waiting
+        ? 'Waiting for another scan'
+        : data.running
+          ? 'Measuring…'
+          : data.total === null
+            ? 'Partial results'
+            : (data.partial ? '≥ ' : '') + bytes(data.total);
+      const hint = data.running
+        ? data.waiting
+          ? 'The scan will start automatically.'
+          : (data.measured || 0) + ' items measured · ' + Math.floor((data.elapsed || 0) / 1000) + 's'
+        : 'Largest items by allocated space' + (age ? ' · ' + esc(age) : '');
+      progress.innerHTML =
+        `<div class="panelhead"><div role="status"><strong>${header}</strong><small>${hint}</small></div>${data.running ? '' : refresh(h)}</div>` +
+        (data.running
+          ? ''
+          : data.timedOut
+            ? note(
+                h,
+                pending.length
+                  ? 'Scan limit reached. Select an unmeasured folder to check it separately.'
+                  : 'Scan limit reached. Some items may be missing.',
+              )
+            : data.partial
+              ? note(h, 'Incomplete scan. Some entries could not be measured.')
+              : '');
+      const next = measured.concat(pending);
+      // Preserve the focused row during progress updates. Pending folders are
+      // usable immediately, even when a large sibling takes the whole budget.
+      const focused = results.contains(document.activeElement)
+        ? items[document.activeElement.dataset.slot]?.name
+        : null;
+      const html =
+        next
+          .map((item, j) => {
+            const meter =
+              item.size === null
+                ? ''
+                : `<span class="meter"><b style="background:var(--blue);width:${Math.min(100, (item.size * 100) / max)}%"></b></span>`;
+            const label = item.size === null ? (data.running ? 'Pending' : 'Unmeasured') : bytes(item.size);
+            return `<button type="button" class="hr-item" data-slot="${j}" title="${item.directory ? 'Measure folder' : 'Copy file path'}">${i(item.directory ? 'Folder' : 'File', 16)}<span>${esc(item.name)}${meter}</span>${label}${i(item.directory ? 'ChevronRight' : 'Copy', 14)}</button>`;
+          })
+          .join('') ||
+        (data.running
+          ? '<div class="hr-placeholder">Reading folder entries…</div>'
+          : empty('No measurable items.'));
+      items = next;
+      const display =
+        html +
         note(
           h,
-          'Select a folder to measure its contents or a file to copy its path. A scan stays on one filesystem. Results are kept while this panel is open.',
+          'Select a folder to inspect it or a file to copy its path. Separate mounts are excluded. Refresh checks the current folder again.',
         );
-    } catch (e) {
-      if (active() && root.key === key) root.innerHTML = bar + note(h, esc(e.message) + ' ' + refresh(h));
+      if (display === results.last) return;
+      results.innerHTML = results.last = display;
+      if (focused)
+        results
+          .querySelector('[data-slot="' + items.findIndex((item) => item.name === focused) + '"]')
+          ?.focus({ preventScroll: true });
     }
+    const recent = seen.get(path);
+    if (recent) {
+      render(recent);
+      if (!force && Date.now() - recent.received < 15000) return;
+    }
+    progress.innerHTML = '<div class="hr-placeholder" role="status">Reading folder entries…</div>';
+    async function read(restart = false) {
+      if (!current()) return;
+      if (document.hidden && !demo) {
+        wake = setTimeout(() => read(restart), 1000);
+        return;
+      }
+      try {
+        const data = demo
+          ? demoSpace(path)
+          : await request('/api/space', {
+              ...h.target(g),
+              path,
+              watch: true,
+              ...(restart ? { refresh: true } : {}),
+            });
+        if (!current()) return;
+        render(data);
+        if (data.running) {
+          wake = setTimeout(
+            () => read(restart && data.waiting),
+            data.waiting ? 900 : data.elapsed < 1000 ? 340 : 850,
+          );
+          return;
+        }
+        if (seen.size >= 16) seen.delete(seen.keys().next().value);
+        seen.set(path, { ...data, received: Date.now() });
+      } catch (error) {
+        if (current()) progress.innerHTML = note(h, esc(error.message) + ' ' + refresh(h));
+      }
+    }
+    void read(force);
   }
   open('/');
 }
@@ -706,6 +1171,23 @@ function packageSample(g) {
     historyCount: 1,
   };
 }
+function verification(r) {
+  const list = [];
+  if (!r.metadata || r.metadataState === 'missing')
+    list.push('No reliable APT index timestamp. Check the package lists and machine clock.');
+  else if (r.metadataState === 'stale' || now() - r.metadata > 172800)
+    list.push(
+      'The APT index is ' +
+        Math.max(48, Math.floor((now() - r.metadata) / 3600)) +
+        ' hours old. Refresh package lists on this machine.',
+    );
+  if (now() - r.checked > 86400)
+    list.push('This check is more than 24 hours old. Choose Check now for a new reading.');
+  if (r.issues?.length) list.push(...r.issues);
+  if (!list.length && !r.verified)
+    list.push('APT could not verify the local package versions. Check the machine’s package database.');
+  return list;
+}
 function updatePage(root, h, active) {
   const { i, esc, currentNode, demo, request, target } = h;
   const node = currentNode();
@@ -733,9 +1215,25 @@ function updatePage(root, h, active) {
  <div class="panelhead"><h2></h2>${action('checkOne', 'Check now')}</div>
  <div class="hr-info"></div>
  <div class="hr-toolbar">${action('available', 'Available', 'aria-pressed="true"')}${action('installed', 'Installed', 'aria-pressed="false"')}${action('history', 'Update history', 'aria-pressed="false"')}${find(h, 'Search packages')}${action('copyPkgs', i('Copy', 14) + 'Copy')}</div>
- <div class="hr-versions"></div>
+ <div class="hr-scroll"><div class="hr-versions" tabindex="0" aria-label="Package list"></div>
+ <input type="range" class="hr-jump" min="0" max="10000" value="0" aria-label="Scroll through packages" hidden></div>
  </div></div></section>`;
   const search = $('input');
+  const jump = $('.hr-jump'),
+    list = $('.hr-versions');
+  // Linux overlay scrollbars can be very thin and disappear when idle.
+  function syncScroll() {
+    const span = list.scrollHeight - list.clientHeight;
+    jump.hidden = span <= 1;
+    jump.value = span > 0 ? Math.round((10000 * list.scrollTop) / span) : 0;
+    jump.setAttribute('aria-valuetext', Math.round(jump.value / 100) + '%');
+  }
+  list.onscroll = syncScroll;
+  jump.oninput = () => {
+    list.scrollTop = (jump.value / 10000) * (list.scrollHeight - list.clientHeight);
+    syncScroll();
+  };
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncScroll).observe(list);
   const stale = (r) => r.metadataState !== 'fresh' || now() - r.metadata > 172800 || now() - r.checked > 86400;
   const count = (r) => (r?.packageCount === 1 ? '1 available' : r?.packageCount + ' available');
   function draw() {
@@ -761,7 +1259,7 @@ function updatePage(root, h, active) {
                 : stale(result) || !result.verified
                   ? 'Needs verification'
                   : count(result);
-        return `<button type="button" class="hr-check" data-machine="${idx}" aria-pressed="${selected === idx}">${i(g.vmid ? 'Box' : 'Server', 15)}<span>${esc(label(g))}<small class="${result && (result.error || !result.verified || stale(result) || result.packageCount) ? 'hr-amber' : ''}">${desc}</small></span></button>`;
+        return `<button type="button" class="hr-check" data-machine="${idx}" data-check-id="${g.vmid || 0}" aria-pressed="${selected === idx}">${i(g.vmid ? 'Box' : 'Server', 15)}<span>${esc(label(g))}<small class="${result && (result.error || !result.verified || stale(result) || result.packageCount) ? 'hr-amber' : ''}">${desc}</small></span></button>`;
       })
       .join('');
     $('.hr-update-main h2').textContent = label(current);
@@ -776,17 +1274,37 @@ function updatePage(root, h, active) {
         )
       : `<div class="hr-meta"><strong>${r.metadataState === 'missing' ? 'Package index missing' : r.packageCount ? count(r) + (stale(r) || !r.verified ? ' in cached lists' : '') : stale(r) || !r.verified ? 'Update status uncertain' : 'No newer versions in local lists'}</strong>
  <small>Checked ${esc(stamp(r.checked))} · Index ${esc(stamp(r.metadata))}</small></div>
- ${stale(r) || !r.verified ? note(h, 'The index is older than 48 hours, the check is over a day old, or some versions could not be verified. Refresh package lists on this machine before relying on the results.') : ''}`;
+ ${
+   stale(r) || !r.verified
+     ? '<div class="hr-why"><strong>Needs verification</strong><ul>' +
+       verification(r)
+         .map((v) => '<li>' + esc(v) + '</li>')
+         .join('') +
+       '</ul></div>'
+     : ''
+ }`;
     const history = mode === 'history',
       installed = mode === 'installed';
     for (const tab of ['available', 'installed', 'history'])
       $('[data-hr="' + tab + '"]').setAttribute('aria-pressed', String(mode === tab));
-    $('.hr-update-main .hr-toolbar').hidden = !valid;
+    $('[data-hr="installed"]').textContent = 'Installed' + (valid ? ' · ' + (r.inventory || []).length : '');
+    $('[data-hr="copyPkgs"]').disabled = !valid;
+    search.disabled = !valid;
     const section = $('.hr-versions');
     if (!valid) {
+      section.report = null;
       section.replaceChildren();
+      jump.hidden = true;
       return;
     }
+    if (section.report === r && section.mode === mode && section.query === search.value) {
+      $('[data-hr="copyPkgs"]').disabled = !shown.length;
+      return;
+    }
+    section.mode = mode;
+    section.report = r;
+    section.query = search.value;
+    section.scrollTop = 0;
     const data = installed ? r.inventory || [] : history ? r.history : r.packages;
     section.classList.toggle('hr-installed', installed);
     const titles = installed
@@ -812,7 +1330,7 @@ function updatePage(root, h, active) {
     section.innerHTML =
       `<div class="hr-row hr-columns">${titles.map((v) => '<span>' + v + '</span>').join('')}</div>` +
       (shown
-        .slice(0, installed ? 100 : 200)
+        .slice(0, installed ? shown.length : 200)
         .map(
           (row) =>
             `<div class="hr-row">${row.map((v, j) => `<span data-label="${titles[j]}">${esc(v)}</span>`).join('')}</div>`,
@@ -831,10 +1349,10 @@ function updatePage(root, h, active) {
         ? note(
             h,
             'Showing ' +
-              Math.min(100, shown.length) +
-              ' of ' +
               shown.length +
-              ' matches. Search by package name or version. ' +
+              ' of ' +
+              data.length +
+              ' installed packages. Search by name or version. ' +
               (r.installedCount > data.length
                 ? 'Inventory limited to ' + data.length + ' of ' + r.installedCount + ' installed packages.'
                 : ''),
@@ -848,6 +1366,7 @@ function updatePage(root, h, active) {
           : r.packageCount > data.length
             ? note(h, 'Showing ' + data.length + ' of ' + r.packageCount + ' candidates.')
             : '');
+    syncScroll();
   }
   async function run(targets) {
     if (pending != null) return;
@@ -871,13 +1390,18 @@ function updatePage(root, h, active) {
     progress = '';
     draw();
   }
-  search.oninput = draw;
+  search.oninput = () => {
+    $('.hr-versions').scrollTop = 0;
+    draw();
+  };
   root.onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
     if (b.dataset.machine != null) {
       selected = Number(b.dataset.machine);
       search.value = '';
+      if (mode === 'installed' && !lastUpdates.has(key(machines[selected])) && pending == null)
+        return run([selected]);
       draw();
       return;
     }
@@ -892,6 +1416,9 @@ function updatePage(root, h, active) {
     }
     if (['installed', 'history', 'available'].includes(a)) {
       mode = a;
+      $('.hr-versions').scrollTop = 0;
+      search.value = '';
+      if (!lastUpdates.get(key(machines[selected])) && pending == null) return run([selected]);
       draw();
       return;
     }
@@ -906,7 +1433,7 @@ function updatePage(root, h, active) {
           stamp(data.checked) +
           ' · Index ' +
           stamp(data.metadata) +
-          (stale(data) || !data.verified ? ' (unverified)' : '') +
+          (stale(data) || !data.verified ? ' (unverified)\n' + verification(data).join('\n') : '') +
           '\n' +
           shown.map((row) => row.join('\t')).join('\n'),
         h,

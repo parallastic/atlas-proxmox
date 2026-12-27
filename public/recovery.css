@@ -1,0 +1,122 @@
+dialog.rc-dialog {
+  width: min(580px, 95vw);
+}
+.rc-body {
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+.rc-id,
+.rc-buttons,
+.rc-item,
+.rc-danger h3,
+.rc-ok {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.rc-id,
+.rc-item {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  padding: 14px 0;
+}
+.rc-id {
+  flex-wrap: wrap;
+}
+.rc-id span,
+.rc-item small {
+  color: var(--dim);
+  display: block;
+}
+.rc-buttons {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin-top: 17px;
+}
+.rc-buttons:empty {
+  display: none;
+}
+.rc-item > div {
+  min-width: 0;
+}
+.rc-item > button,
+.rc-danger h3 svg,
+.rc-ok svg {
+  flex: none;
+}
+.rc-item p {
+  white-space: pre-wrap;
+  margin: 5px 0 0;
+}
+.rc-field {
+  display: block;
+  margin: 16px 0;
+}
+.rc-field input,
+.rc-field textarea,
+.rc-field .select {
+  display: block;
+  width: 100%;
+  font: inherit;
+  margin-top: 7px;
+  resize: vertical;
+}
+.rc-field input,
+.rc-field textarea {
+  padding: 10px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.rc-field .select {
+  display: flex;
+  align-items: center;
+}
+.rc-field select {
+  width: 100%;
+  text-overflow: ellipsis;
+}
+.rc-field strong {
+  user-select: all;
+  color: var(--fg);
+  font-family: monospace;
+}
+.rc-body input[type='checkbox'] {
+  accent-color: var(--orange);
+  vertical-align: middle;
+}
+.rc-safety,
+.rc-danger {
+  padding: 16px;
+  border-radius: 10px;
+  margin-top: 15px;
+  border: 1px solid var(--line);
+}
+.rc-safety {
+  background: var(--soft);
+}
+.rc-safety label {
+  display: block;
+  margin-top: 14px;
+}
+.rc-danger {
+  background: color-mix(in srgb, var(--red) 7%, var(--card));
+  border-color: color-mix(in srgb, var(--red) 50%, var(--line));
+}
+.rc-danger h3,
+.rc-danger > strong {
+  margin: 0;
+  font-size: 1.12rem;
+  color: var(--red);
+}
+.rc-danger p {
+  color: var(--fg);
+  line-height: 1.55;
+}
+.rc-danger p:last-child {
+  margin-bottom: 0;
+}
+.rc-body .rc-ok {
+  color: var(--green);
+}

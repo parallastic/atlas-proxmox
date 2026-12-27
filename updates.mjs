@@ -2,10 +2,16 @@
 // in memory and disable bytecode files, including when running as host root.
 export const packageProbe = String.raw`
 import json, os, re, stat, subprocess
-import apt, apt_pkg
+try:
+    import apt, apt_pkg
+except ImportError:
+    apt = None
+issues = []
+if not apt:
+    issues.append(["","bindings"])
 
-apt_pkg.config.set("Dir::Cache::pkgcache", "")
-apt_pkg.config.set("Dir::Cache::srcpkgcache", "")
+if apt: apt_pkg.config.set("Dir::Cache::pkgcache", "")
+if apt: apt_pkg.config.set("Dir::Cache::srcpkgcache", "")
 
 def metadata_time():
     try:
@@ -22,10 +28,14 @@ def package_rows():
     fmt = "\t".join("$" + "{" + field + "}" for field in fields) + "\n"
     output = subprocess.check_output(["/usr/bin/dpkg-query","-W","-f=" + fmt],
         env={"LC_ALL":"C","PATH":"/usr/bin:/bin"}, text=True, timeout=4)
-    cache = apt.Cache(memonly=True) if metadata else None
+    try:
+        cache = apt.Cache(memonly=True) if metadata and apt else None
+    except (SystemError, ValueError, OSError):
+        issues.append(["","cache"])
+        cache = None
     inventory = []
     rows = []
-    partial = False
+    partial = bool(issues)
     count = 0
     for line in output.splitlines():
         name, arch, version, status, want = line.split("\t")
@@ -40,18 +50,24 @@ def package_rows():
             item = cache[name if arch == "all" else key]
             old, new = item.installed, item.candidate
             if not old or old.architecture != arch or old.version != version:
+                issues.append([key,"version"])
                 partial = True
                 continue
             if not new or apt_pkg.version_compare(new.version, version) <= 0:
                 continue
             if new.architecture != arch or not new.downloadable:
+                issues.append([key,"candidate"])
                 partial = True
                 continue
+            if not any(o.trusted for o in new.origins):
+                issues.append([key,"origin"])
+                partial = True
             security = any(o.trusted and o.origin in ("Debian", "Ubuntu") and
                 (o.label == "Debian-Security" or (o.archive or "").endswith("-security"))
                 for o in new.origins)
             rows.append(dict(name=key,installed=version,candidate=new.version,security=security,held=want=="hold"))
         except (KeyError, SystemError, ValueError):
+            issues.append([key,"lookup"])
             partial = True
     rows.sort(key=lambda item: (not item["security"], item["name"]))
     return rows, partial or not count, inventory
@@ -79,7 +95,7 @@ def upgrades():
 metadata = metadata_time()
 rows, partial, inventory = package_rows()
 history, available, truncated = upgrades()
-print(json.dumps(dict(metadata=metadata,inventory=inventory[:3000],installedCount=len(inventory),packages=rows[:200],packageCount=len(rows),
+print(json.dumps(dict(metadata=metadata,inventory=inventory,issues=issues[:100],issueCount=len(issues),installedCount=len(inventory),packages=rows[:200],packageCount=len(rows),
     partial=partial,history=history[:50],historyCount=len(history),
     historyAvailable=available,historyTruncated=truncated or len(history)>50),separators=(",",":")))
 `;
@@ -120,7 +136,8 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
   const inventory = [];
   if (data.inventory !== undefined) {
     check(
-      Array.isArray(data.inventory) && validCount(data.installedCount, data.inventory.length, 3000),
+      Array.isArray(data.inventory) &&
+        validCount(data.installedCount, data.inventory.length, Number.MAX_SAFE_INTEGER),
       502,
       invalid,
     );
@@ -163,6 +180,27 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
     const { name, date, from, to } = row;
     history.push({ name, date, from, to });
   }
+  const reasons = {
+    bindings: 'python3-apt is missing. Installed versions come from dpkg only.',
+    cache: 'APT could not read its package cache.',
+    version: 'The installed version or architecture differs between dpkg and APT.',
+    origin: 'APT could not confirm a trusted repository for this update. Verify the configured source.',
+    candidate: 'The upgrade is unavailable or targets a different architecture.',
+    lookup: 'APT could not match this installed package.',
+  };
+  const issues = [];
+  for (const item of Array.isArray(data.issues) ? data.issues.slice(0, 100) : []) {
+    if (Array.isArray(item) && (!item[0] || pkg(item[0])) && Object.hasOwn(reasons, item[1]))
+      issues.push((item[0] ? item[0] + ' · ' : '') + reasons[item[1]]);
+  }
+  if (Number.isSafeInteger(data.issueCount) && data.issueCount > issues.length)
+    issues.push(data.issueCount - issues.length + ' more packages could not be verified.');
+  if (data.installedCount === 0) issues.push('dpkg did not return any installed packages.');
+  if (inventory.length < data.installedCount)
+    issues.push('Some installed package names or versions were unreadable.');
+  if (incomplete && !issues.length)
+    issues.push('The package manager returned inconsistent versions. Check the local package database.');
+  if (issues.length) incomplete = true;
   const verified = metadataState === 'fresh' && !incomplete;
   return {
     checked,
@@ -171,6 +209,7 @@ export function updateReport(data, check, checked = Math.floor(Date.now() / 1000
     metadata,
     metadataState,
     verified,
+    issues,
     partial: !verified || data.packageCount > packages.length,
     packages,
     packageCount: data.packageCount,

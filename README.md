@@ -4,9 +4,11 @@ Atlas runs on its own address alongside Proxmox VE. Use your Proxmox account to 
 
 For an existing installation, see [Feature settings](#feature-settings) and [Automatic host sign-in](#automatic-host-sign-in). For a fresh install, start with [Install on your own network](#install-on-your-own-network).
 
-## Version 4.1.0
+## Version 4.2.0
 
-Look in **Preferences** for the running version. This release keeps the integrated consoles, live CPU and RAM, startup settings, storage breakdowns, services, logs, APT checks and file editor. It adds paired file and error panes, keyboard and drag reordering, focus outlines, editable paths, confirmed file deletion, per-container host file permissions and the private installer and updater below.
+Check the version next to the Atlas logo. Click CPU, memory, root disk or running machines in **Overview** for details. In **Preferences**, choose **Sidebar pages → Customize** to show or hide shortcuts. **Live · 1 second** requests visible readings once per second. Proxmox can report the same reading several times. Folder scans and package queries run only on request.
+
+**Cluster**, **Network**, **Node services** and **Firewall** show the selected cluster or node as permitted. Use the original Proxmox interface to change firewall, network, high availability or replication settings. **Users** includes account filters and access information. Right-click a machine for actions available to your account and that machine.
 
 ## Install on your own network
 
@@ -75,7 +77,7 @@ Open **Consoles → Add console** and select a running container or VM. On a wid
 
 Drag a console title or its dotted grip to another console or panel. Its companion moves with it. With the grip focused, use the arrow keys to move it one place or Home and End to move to the top or bottom. The blue border shows the active pane.
 
-Each title bar shows **CPU** and **RAM** usage for that machine. All panes share one request every five seconds while the console page is visible. A dash means the reading is unavailable. Hover over the title to check the machine type, ID, node and console mode.
+Each title bar shows **CPU** and **RAM** usage for that machine. All panes share one request every five seconds (every second in Live mode) while the console page is visible. A dash means the reading is unavailable. Hover over the title to check the machine type, ID, node and console mode.
 
 By default, moving the mouse over a pane gives that console keyboard focus. Check the machine name before typing. Turn off **Keyboard follows pointer** in **Console settings** for click-to-focus. On a touchscreen, tap inside the console. **Save layout** remembers console order, machine IDs and which side panels are open. With workspace persistence disabled, use Restore before reloading or signing out. **Restore layout** reconnects available machines from an empty workspace. Passwords and screen contents are excluded.
 
@@ -153,7 +155,7 @@ These reports are available to `root@pam`. Open them when you need a fresh snaps
 
 | Page | What to check |
 | --- | --- |
-| **Startup** | Review the boot order, startup delay and shutdown timeout for both VMs and containers. When machine editing is enabled, select **Edit** on a row to change its startup behavior. |
+| **Startup** | Review the boot order, startup delay and shutdown timeout for both VMs and containers. With editing enabled, drag or use the arrows to change priority. Adjust automatic start and delays inline, then review before saving. Changes are submitted in order. If one fails, check the applied changes before retrying. |
 | **Health & backups** | Check available space on the host root filesystem, the latest visible backup by machine ID, the stores Atlas checked and scheduled backup jobs. A partial result means a store or some records could not be read. An empty result only covers the stores checked. Test restores separately. |
 | **Error logs** | Inspect up to 200 recent warnings and errors from the host journal and up to 100 Proxmox tasks with errors or warnings. Expand a task and choose **View task output**. Some sources may be unavailable on your node. |
 
@@ -167,7 +169,7 @@ The **Host and tasks** view also lists up to 100 recent Atlas API failure record
 
 Open **Updates** as `root@pam` and select **Check now** for one machine or **Check all** to check the host and running LXCs in sequence. The check requires automatic host access and uses the mapped container list. It stops scheduling more work when you leave the page. Results stay in memory for this tab until sign-out or reload.
 
-Atlas uses local APT indexes and `dpkg-query` on Debian or Ubuntu machines with `python3-apt`. It checks installed versions and architecture against the package cache. **Installed** searches up to 3,000 installed packages. **Available** lists up to 200 newer candidates with security origin and held status where reported. An available candidate may still be held back by dependencies or policy. **Update history** shows up to 50 recent upgrades from the last 512 KiB of the current dpkg log in the machine’s local time.
+Atlas uses local APT indexes and `dpkg-query` on Debian or Ubuntu machines with `python3-apt`. It checks installed versions and architecture against the package cache. **Installed** shows the full dpkg inventory with versions and architecture in a scrollable, searchable list. Reports exceeding the transport limit fail visibly. **Needs verification** explains missing or old metadata, missing tools and version mismatches. When available it names up to 100 affected packages and counts any others. **Available** lists up to 200 newer candidates with security origin and held status where reported. An available candidate may still be held back by dependencies or policy. **Update history** shows up to 50 recent upgrades from the last 512 KiB of the current dpkg log in the machine’s local time.
 
 A local index can lag the repository. Atlas estimates its age from the APT lists directory. A missing index, an index older than 48 hours, a check over a day old or an inconsistent version reading is flagged for verification. Refresh package lists separately when needed. Atlas does not download or install packages during a check. VM operating systems, Docker images and applications installed outside APT are outside this report.
 
@@ -183,9 +185,21 @@ Running services require [automatic host sign-in](#automatic-host-sign-in), a ru
 
 In **Storage**, `root@pam` can inspect physical drives, health, partitions, mounted filesystems and LVM thin pools where the host reports them. Choose a storage name to open its files. Select a drive’s machine count to inspect the containers and VMs using that drive. Choose **All drives** to clear the filter. Expand **Containers & VMs** to search by name, ID or storage and sort by mapped or allocated space.
 
-**Allocated** is the configured virtual disk size. **Mapped** estimates the blocks in use. Clones and snapshots can share blocks. Check space inside the machine separately. Physical usage includes only measured filesystems and thin pool data. Shared filesystems count once, and some layouts cannot be attributed to one drive. Atlas supplements Proxmox data with read-only `lsblk` and `lvs` queries on the automatic host connection. A missing connection or incomplete host data can leave a partial report. A dash means unknown and **≥** indicates a lower bound.
+**Allocated** is the configured virtual disk size. **Mapped** estimates blocks mapped in thin storage. Deleted files can leave blocks mapped. Clones and snapshots can share blocks. The usage bar for a running container shows its root filesystem reading from Proxmox. Reserved space means this percentage can differ from the one reported by df. A VM or a second disk may have no filesystem reading. Physical usage includes only measured filesystems and thin pool data. Shared filesystems count once, and some layouts cannot be attributed to one drive. Atlas supplements Proxmox data with read-only `lsblk` and `lvs` queries on the automatic host connection. A missing connection or incomplete host data can leave a partial report. A dash means unknown and **≥** indicates a lower bound.
 
-Choose **Host folders**, **Top folders** beside a running LXC or **Folder sizes** in its details to find large items. Each request runs a low-priority, time-limited `du` scan on one filesystem via the automatic host connection. Atlas shows up to 60 large items. Select a folder to measure it, or a file to copy its path. A partial scan can miss items. Results stay available while the panel is open, and **Refresh** measures the current folder again. Atlas runs no background scans.
+Choose **Host folders**, **Top folders** beside a running LXC or **Folder sizes** in its details to find large items. Each request runs a low-priority, time-limited `du` scan on one filesystem via the automatic host connection. Atlas shows up to 60 large items. Select a folder to measure it, or a file to copy its path. A partial scan can miss items. Entries appear as they are measured. Atlas reuses recent results for the same connection. **Refresh** measures the current folder again. Atlas runs no background scans.
+
+### Grow storage
+
+Right-click a storage name on a physical drive or a storage card. Choose **Capacity** to review the backing volume. Growth requires a connected host and a supported active local directory backed by a mounted ext4 filesystem on a linear LVM volume. Growth can affect every path on that filesystem, including the host root. Atlas reserves at least 8 GiB of free volume group space.
+
+For a machine, right-click and choose **Grow disk**. Check the disk, storage, increase and resulting size. The storage must have enough free space to leave an 8 GiB reserve. The OS inside a VM may still need partition or filesystem expansion. These operations require typed confirmation, cannot shrink a disk and are not reversible in Atlas. Make a verified backup first. If interrupted, verify the actual sizes before retrying.
+
+### Snapshots and backups
+
+Right-click an eligible machine and choose **Take snapshot**, **Back up** or **Snapshots & restore**. Choose an active backup destination on this node. Atlas requests a snapshot-mode backup without pruning. Check available space and task results. A snapshot can share storage with the original, so keep independent backups.
+
+**Restoring a snapshot can stop the machine and permanently discard newer disk and configuration changes.** Review the selected snapshot and external mounts. A snapshot with saved memory can resume a VM. By default, take a safety snapshot and wait for it to complete before confirming the restore. Some storage backends cannot roll back past a newer snapshot. Do not remove recovery points just to proceed. Atlas also allows explicitly skipping the safety snapshot. Read the warning and type the requested phrase only after checking your backup and the exact machine.
 
 ## Run the dashboard
 
@@ -245,7 +259,10 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_POWER` | 0 | Start, graceful shutdown and restart for containers and VMs. Allows `root@pam` to hard reset a running VM. |
 | `ENABLE_NODE_RESTART` | 0 | Restart a Proxmox node. Requires `ENABLE_POWER=1`, `root@pam` and typed confirmation. |
 | `ENABLE_MACHINE_SETTINGS` | 0 | Allow `root@pam` to review and edit supported machine settings. Includes descriptions independently of the notes switch. |
-| `ENABLE_SNAPSHOT` | 0 | Create snapshots where supported. Use Proxmox for rollback and deletion. |
+| `ENABLE_SNAPSHOT` | 0 | Create snapshots where supported. Delete snapshots in Proxmox. |
+| `ENABLE_BACKUP` | 0 | Allow `root@pam` to run a backup to an active backup store. |
+| `ENABLE_ROLLBACK` | 0 | Enable snapshot restore for `root@pam`. Requires both `ENABLE_SNAPSHOT=1` and `ENABLE_POWER=1`. |
+| `ENABLE_STORAGE_GROW` | 0 | Allow `root@pam` to grow supported volumes and eligible machine disks. Machine disks also require `ENABLE_MACHINE_SETTINGS=1`. |
 | `ENABLE_NOTES` | 0 | Enable description editing in **Snapshots & notes**, up to 8,000 characters. |
 | `ENABLE_PROFILE` | 0 | Edit first name, last name, email and comment for permitted users. Password, role and account status changes stay in Proxmox. |
 | `ENABLE_UPLOAD` | 0 | Send supported files to compatible Proxmox storage. |
@@ -255,7 +272,7 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_VM_EXPLORER` | 0 | Allow **Browse VM** for `root@pam` on eligible VMs using fixed programs through QEMU agent execution. |
 | `SFTP_TARGETS_FILE` | Unset | Path to the private JSON map of verified SSH destinations and permitted containers. |
 | `FILE_SESSION_NODE` | Unset | Reuse a verified `root@pam` login for one pinned API node and its mapped LXCs. Requires the matching host entry in `SFTP_TARGETS_FILE`. |
-| `PROTECTED_IDS` | Empty | Comma-separated IDs excluded from power controls, snapshot creation, direct SFTP, VM agent files and disc operations. A mapped container can still be read through **Via host**. |
+| `PROTECTED_IDS` | Empty | Comma-separated IDs excluded from power controls, snapshot creation, rollback, backup, disk growth, direct SFTP, VM agent files and disc operations. A mapped container can still be read through **Via host**. |
 
 **Protection applies to individual machines.** With machine settings enabled, a protected VM allows edits to its name, tags and description. A protected LXC also allows increases to existing numeric settings for cores, memory and swap. An unlimited core count stays unlimited. Console access and notes remain available when enabled and authorized. A node restart still interrupts protected machines. These controls cannot limit an administrator with host file access or access to the original interface. Use Proxmox permissions and OS accounts to limit access.
 
@@ -329,6 +346,12 @@ Set `FILE_SESSION_NODE=pve` to use the `node:pve` entry above. The entry’s `ho
 After Proxmox verifies `root@pam` and any required authenticator code, Atlas checks `Sys.Console` and uses the submitted password once to open a root SSH connection to the verified host. The SSH account must accept the same password. Atlas keeps the connection in memory for that session. It does not save the password on the session, generate login accounts or reuse it on any VM, LXC or other node. An SSH failure leaves the rest of the dashboard available.
 
 **Host files** and **Via host** reuse that connection. After an idle file channel closes, a folder listing or file read can reopen it automatically. Atlas never retries a write automatically. If the host connection itself closes, save your work elsewhere and sign out of Atlas, then sign back in. Verify the SSH address, host fingerprint, account policy and container mapping if the problem persists.
+
+### Additional nodes in the same cluster
+
+One Proxmox API endpoint provides the cluster inventory. For optional host access, first set up the primary node with `bash setup-files.sh`. Run `bash setup-node.sh` once per additional node from the same Compose directory. The helper uses Python 3, flock and Docker Compose. Follow its instructions to check the node name, public SSH fingerprint and allowed LXC IDs from a trusted shell. Each host must already permit root password SSH from Atlas on port 22. Leave this integration off for hosts where that is inappropriate.
+
+Sign in as `root@pam`, choose **Cluster → Host access** for that node and enter its own host password for this session. The primary password is never forwarded to another node. After a migration, review the private target map and file permissions for both nodes. This setup covers one cluster per Atlas instance.
 
 ### Optional VM agent access
 

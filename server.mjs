@@ -1,3 +1,6 @@
+import { createDiskGrowth } from './disk-growth.mjs';
+import { createOperations } from './operations.mjs';
+import { createRecovery } from './recovery.mjs';
 import { createHealth } from './health.mjs';
 import { createMachineSettings, readStartup } from './machine.mjs';
 import { createStorage } from './storage.mjs';
@@ -22,6 +25,8 @@ const assets = new Map([
     'editor.css',
     'folders.css',
     'health.css',
+    'operations.css',
+    'recovery.css',
     'file-permissions.css',
     'motion.css',
     'machine.css',
@@ -40,6 +45,9 @@ const assets = new Map([
     'dialogs.js',
     'services.js',
     'health.js',
+    'operations.js',
+    'disk-growth.js',
+    'recovery.js',
     'file-permissions.js',
     'panels.js',
     'machine.js',
@@ -259,6 +267,9 @@ export function createAtlas(env = process.env) {
   const vmFiles = createVmFiles(options);
   const machineSettings = createMachineSettings(options);
   const storage = createStorage({ ...options, files });
+  const recovery = createRecovery(options);
+  const diskGrowth = createDiskGrowth(options);
+  const operations = createOperations({ ...options, files });
   const health = createHealth({ ...options, files });
   // Only active requests use slots. There is no background service discovery.
   const scans = new WeakMap();
@@ -304,6 +315,10 @@ export function createAtlas(env = process.env) {
     machineSettingsEnabled: env.ENABLE_MACHINE_SETTINGS === '1',
     vmExplorerEnabled: env.ENABLE_VM_EXPLORER === '1',
     sftpEnabled: files.enabled,
+    backupEnabled: env.ENABLE_BACKUP === '1',
+    rollbackEnabled: env.ENABLE_ROLLBACK === '1' && env.ENABLE_SNAPSHOT === '1' && config.powerEnabled,
+    growEnabled: env.ENABLE_STORAGE_GROW === '1',
+    configuredNodes: files.configuredNodes,
     filePermissionsEnabled: files.policyEnabled,
     fileSessionEnabled: files.sessionEnabled,
     uploadEnabled: transfers.enabled,
@@ -346,7 +361,12 @@ export function createAtlas(env = process.env) {
     if (route === 'GET /api/config') {
       // The login screen only needs to know how to present the OTP form.
       // Keep machine IDs and the original management URL behind sign-in.
-      return getSession(req) ? config : { atlas: true, fileSessionEnabled: config.fileSessionEnabled };
+      const viewer = getSession(req);
+      return viewer
+        ? viewer.username === 'root@pam'
+          ? config
+          : { ...config, configuredNodes: [] }
+        : { atlas: true, fileSessionEnabled: config.fileSessionEnabled };
     }
 
     const id = getId(req);
@@ -442,6 +462,10 @@ export function createAtlas(env = process.env) {
     try {
       if (method === 'POST' && path === '/api/file-access')
         return await files.access(session, await jsonBody(req));
+      if (route === 'POST /api/disk-growth') return await diskGrowth(session, await jsonBody(req));
+      if (route === 'POST /api/recovery') return await recovery(session, await jsonBody(req));
+      if (route === 'POST /api/operations') return await operations(session, await jsonBody(req));
+      if (route === 'POST /api/host-session') return await files.hostSession(session, await jsonBody(req));
       if (path.startsWith('/api/upload/')) return await transfers.handle(req, session, path, query);
       if (method === 'POST' && path.startsWith('/api/machine/'))
         return await machineSettings(session, path, await jsonBody(req, 65536));

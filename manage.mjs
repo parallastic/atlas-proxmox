@@ -2,6 +2,14 @@ import { posix, win32 } from 'node:path';
 
 const name = (v) => typeof v === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,100}$/.test(v) && !v.includes('..');
 const text = (v, n) => typeof v === 'string' && v.length <= n && !v.includes('\0');
+const groupNames = (value) =>
+  [
+    ...new Set(
+      (Array.isArray(value) ? value : typeof value === 'string' ? value.split(/[,;\s]+/) : []).filter(
+        (g) => typeof g === 'string' && g.length > 0 && g.length <= 128,
+      ),
+    ),
+  ].sort();
 const userFields = ['firstname', 'lastname', 'email', 'comment'];
 const pick = (obj, keys) => Object.fromEntries(keys.filter((k) => Object.hasOwn(obj, k)).map((k) => [k, obj[k]]));
 const opticalKey = /^(?:ide[0-3]|sata[0-5]|scsi(?:[0-9]|[12][0-9]|30))$/;
@@ -40,7 +48,8 @@ function management({ pve, Problem, check, only, guestPath, config, hash }) {
     const enabled = (flag) => check(flag, 403, 'This feature is disabled on this installation.');
     if (path === '/api/manage/users') {
       only(body, []);
-      const users = await get('/access/users');
+      const full = session.username === 'root@pam';
+      const users = await get(full ? '/access/users?full=1' : '/access/users');
       // PVE requires User.Modify at the parent path for a metadata-only change
       // that omits groups. Never rewrite membership as part of a profile edit.
       let canEdit = false;
@@ -54,8 +63,60 @@ function management({ pve, Problem, check, only, guestPath, config, hash }) {
       }
       return users.map((u) => ({
         ...pick(u, ['userid', 'enable', 'expire', ...userFields]),
+        ...(full ? { groups: groupNames(u.groups) } : {}),
         editable: canEdit && (u.userid !== 'root@pam' || session.username === 'root@pam'),
       }));
+    }
+    if (path === '/api/manage/access') {
+      only(body, ['userid']);
+      const { userid } = body;
+      const root = session.username === 'root@pam';
+      check(typeof userid === 'string' && /^[^@!\s/\x00-\x1f]{1,128}@[\w.-]{1,64}$/.test(userid));
+      check(root || session.username === userid, 403, 'Only the host administrator can inspect another account.');
+      // Ask Proxmox for the final permissions. ACL entries alone cannot tell us
+      // how inheritance, explicit user rules and NoAccess combine on a path.
+      const permissions = await get('/access/permissions?userid=' + encodeURIComponent(userid));
+      check(
+        permissions && typeof permissions === 'object' && !Array.isArray(permissions),
+        502,
+        'No privilege report from Proxmox.',
+      );
+      const scopes = Object.entries(permissions).filter(
+        ([key, value]) => key.startsWith('/') && value && typeof value === 'object',
+      );
+      const result = {
+        partial: scopes.length > 500,
+        scopes: scopes.slice(0, 500).map(([path, rights]) => ({
+          path,
+          privileges: Object.keys(rights)
+            .filter((r) => /^[a-zA-Z][a-zA-Z0-9.]+$/.test(r))
+            .sort(),
+        })),
+      };
+      if (root) {
+        try {
+          const profile = await get('/access/users/' + encodeURIComponent(userid));
+          const groups = groupNames(profile.groups);
+          const acl = await get('/access/acl');
+          const assignments = acl.filter((a) =>
+            a.type === 'user'
+              ? a.ugid === userid
+              : a.type === 'group' && groups.includes(String(a.ugid).replace(/^@/, '')),
+          );
+          result.groups = groups;
+          result.partial ||= assignments.length > 500;
+          result.assignments = assignments.slice(0, 500).map((a) => ({
+            role: a.roleid,
+            path: a.path,
+            group: a.type === 'group' ? String(a.ugid).replace(/^@/, '') : null,
+            propagate: Number(a.propagate) === 1,
+          }));
+        } catch (err) {
+          if (err.status === 401) throw err;
+          result.rolesUnavailable = true;
+        }
+      }
+      return result;
     }
     if (path === '/api/manage/tasklog') {
       only(body, ['node', 'upid', 'start']);
@@ -80,6 +141,11 @@ function management({ pve, Problem, check, only, guestPath, config, hash }) {
       enabled(config.profileEnabled);
       only(body, ['userid', ...userFields]);
       check(typeof body.userid === 'string' && /^[\w.+-]{1,128}@[\w.-]{1,64}$/.test(body.userid));
+      check(
+        body.userid !== 'root@pam' || session.username === 'root@pam',
+        403,
+        'Only the host administrator may update this profile.',
+      );
       const changes = pick(body, userFields);
       check(
         Object.keys(changes).length &&

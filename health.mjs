@@ -36,7 +36,7 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
   const failures = [];
   function record(path, status) {
     if (
-      !/^\/api\/(?:manage|storage|updates|space|services|node|power|upload|sftp|vmfiles|terminal|console|machine|resources|metrics|tasks|status|history|health|startup|interfaces|errors)(?:\/[a-z-]{1,20})?$/.test(
+      !/^\/api\/(?:manage|recovery|operations|disk-growth|file-access|host-session|storage|updates|space|services|node|power|upload|sftp|vmfiles|terminal|console|machine|resources|metrics|tasks|status|history|health|startup|interfaces|errors)(?:\/[a-z-]{1,20})?$/.test(
         path,
       )
     )
@@ -178,6 +178,9 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
         )
         .map((g) => ({ type: g.type, vmid: Number(g.vmid), name: str(g.name), status: str(g.status) }))
         .sort((a, b) => a.vmid - b.vmid);
+      const ha = new Set(
+        inventory.filter((item) => item?.node === node && item.hastate).map((item) => Number(item.vmid)),
+      );
       let next = 0;
       const deadline = Date.now() + 14000;
       async function worker() {
@@ -188,7 +191,19 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
           if (!cfg || typeof cfg !== 'object' || Number(cfg.template)) continue;
           if (action === 'startup') {
             const parsed = readStartup(cfg.startup);
-            g.boot = { on: Number(cfg.onboot) === 1, parsed };
+            g.boot = { on: ['on', 'yes', 'true', '1'].includes(String(cfg.onboot)), parsed };
+            if (cfg.lock) g.boot.locked = true;
+            if (ha.has(g.vmid)) g.boot.ha = true;
+            if (
+              config.machineSettingsEnabled &&
+              !g.boot.locked &&
+              !g.boot.ha &&
+              parsed &&
+              !config.protectedIds.includes(g.vmid) &&
+              typeof cfg.digest === 'string' &&
+              /^[a-f0-9]{40}$/i.test(cfg.digest)
+            )
+              g.boot.digest = cfg.digest;
           } else {
             g.access = {
               agent: /(?:^|,)(?:enabled=)?1(?:,|$)/.test(String(cfg.agent)),

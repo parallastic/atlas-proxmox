@@ -20,6 +20,7 @@ export function createWorkspace({
   user,
   openFiles,
   openErrors,
+  metricsInterval = () => 5000,
   canClosePanel = () => true,
   consoleChanged = () => {},
   consoleSelected = () => {},
@@ -147,7 +148,6 @@ export function createWorkspace({
     reading(t.ram, Number.isFinite(g?.mem) && Number.isFinite(g.maxmem) && g.maxmem > 0 ? g.mem / g.maxmem : null);
   }
 
-  const pollMs = 5000;
   const visible = () => desk?.isConnected && !desk.hidden && !document.hidden && tiles.size && user();
   function stopMonitor() {
     if (!monitor) return;
@@ -158,8 +158,10 @@ export function createWorkspace({
 
   function syncMonitor() {
     if (!visible()) return stopMonitor();
-    if (monitor) return;
-    const run = (monitor = { account: user() });
+    const pollMs = metricsInterval();
+    if (monitor?.period === pollMs) return;
+    if (monitor) stopMonitor();
+    const run = (monitor = { account: user(), period: pollMs });
     // A single cluster snapshot feeds every open tile, including layouts
     // restored together. Discard late responses from an old page or account.
     async function poll() {

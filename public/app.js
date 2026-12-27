@@ -1,3 +1,6 @@
+import { showDiskGrowth } from './disk-growth.js';
+import { canRecover, showRecovery, clearRecoveryDemo } from './recovery.js';
+import { showOperations, showMetric, showCapacity, connectHost } from './operations.js';
 import { showFilePermissions } from './file-permissions.js';
 import { createPanels } from './panels.js';
 import { editMachine, machineBusy, machineDirty, canLeaveMachine } from './machine.js';
@@ -65,7 +68,7 @@ function save(k, v) {
     localStorage.setItem('atlas.' + k, JSON.stringify(v));
   } catch {}
 }
-const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas</span>`;
+const brand = `<span class="brand"><img src="./logo.svg" alt="">Atlas<small class="atlas-version">v4.2.0</small></span>`;
 const pages = {
   overview: ['LayoutDashboard', 'Overview'],
   guests: ['Boxes', 'Containers & VMs'],
@@ -79,6 +82,10 @@ const pages = {
   updates: ['ArrowDownToLine', 'Updates'],
   tasks: ['History', 'Task history'],
   users: ['UserRound', 'Users'],
+  cluster: ['Server', 'Cluster'],
+  network: ['Network', 'Network'],
+  firewall: ['ShieldCheck', 'Firewall'],
+  system: ['ServerCog', 'Node services'],
 };
 const periods = { hour: '1H', day: '24H', week: '7D', month: '30D', year: '1Y' };
 const actions = {
@@ -154,6 +161,11 @@ const guestsById = (id) => resources.find((g) => g.vmid === Number(id));
 const stores = () => scoped().filter((r) => r.type === 'storage');
 const taskList = () => tasks.filter((t) => !t.node || t.node === currentNode);
 const reports = ['health', 'startup', 'errors', 'updates'];
+const opsPages = ['cluster', 'network', 'firewall', 'system'];
+let hiddenPages = new Set(),
+  hostRevision = 0;
+const sidebarKey = () => 'sidebar.' + (demo ? 'demo' : user);
+const pageAllowed = (key) => key in pages && (canReport() || (!reports.includes(key) && !opsPages.includes(key)));
 let logScope = null;
 const canReport = () => demo || user === 'root@pam';
 function setCapacity(rows) {
@@ -167,7 +179,22 @@ function setCapacity(rows) {
   }
 }
 const helpers = {
+  startupDrafts: new Map(),
   setCapacity,
+  nodes,
+  uptime,
+  fmtPct,
+  pct,
+  facts,
+  stateBadge,
+  displayName,
+  metricsInterval: () => (interval === 1 ? 1000 : 5000),
+  hostRevision: () => hostRevision,
+  hostConnected: () => {
+    hostRevision++;
+    clearStorage();
+    clearUpdates();
+  },
   taskName,
   age,
   openErrors(g, options) {
@@ -249,6 +276,7 @@ const desk = createWorkspace(helpers),
   });
 let tools = mainTools;
 function destroyFiles() {
+  helpers.startupDrafts.clear();
   panels.destroy();
   mainTools.destroy();
   clearStorage();
@@ -694,6 +722,8 @@ function login(error = '', two = false) {
 }
 function start(username) {
   user = username;
+  const hidden = read(sidebarKey(), []);
+  hiddenPages = new Set(Array.isArray(hidden) ? hidden : []);
   beginHistory();
   pinned = config.persistWorkspace === false ? [] : read(pinKey(), demo ? [100, 101, 103] : []);
   if (!Array.isArray(pinned)) pinned = [];
@@ -716,7 +746,7 @@ function shell() {
   $('aside').innerHTML =
     `<div class="sidehead">${brand}${demo ? '<span class="demotag">Demo</span>' : ''}${ib('nav', 'X', 'Close menu', 'mobile')}</div>
     <nav><h3>Workspace</h3>${Object.entries(pages)
-      .filter(([v]) => !reports.includes(v) || canReport())
+      .filter(([v]) => pageAllowed(v) && !hiddenPages.has(v))
       .map(([v, [ico, title]]) =>
         btn(
           'page',
@@ -780,11 +810,120 @@ document.addEventListener('visibilitychange', () => {
 });
 function schedule() {
   clearInterval(timer);
-  if ([10, 30, 60, 120].includes(interval))
+  if ([1, 5, 10, 30, 60, 120].includes(interval))
     timer = setInterval(() => {
-      if (user && periodicPage() && !document.hidden && !busy && !document.querySelector('dialog[open]'))
-        refresh();
+      if (
+        user &&
+        periodicPage() &&
+        !document.hidden &&
+        !busy &&
+        !document.querySelector('dialog[open]') &&
+        !document.querySelector('.atlas-context') &&
+        !document.querySelector('.select.open')
+      ) {
+        if (interval === 1) liveTick();
+        else refresh();
+      }
     }, 1000 * interval);
+}
+// Update data cells in place. Keep selectors, scroll positions, open menus
+// and canvas connections intact. RRD samples have a slower source cadence.
+let nextLive = 0;
+async function liveTick() {
+  if (Date.now() < nextLive) return;
+  if (page === 'overview' && Date.now() - chartTime >= 60000) return refresh();
+  const token = seq,
+    view = page,
+    node = currentNode;
+  busy = true;
+  try {
+    if (view === 'tasks') {
+      const updates = await request('/api/tasks');
+      if (
+        token !== seq ||
+        page !== 'tasks' ||
+        node !== currentNode ||
+        document.hidden ||
+        document.querySelector('dialog[open]')
+      )
+        return;
+      const old = $('#main .log');
+      if (!old || old.contains(document.activeElement)) return;
+      const next = updates.sort((a, b) => b.starttime - a.starttime);
+      if (JSON.stringify(tasks) !== JSON.stringify(next) || taskError) {
+        tasks = next;
+        taskError = '';
+        old.outerHTML = taskPage();
+      }
+      taskTime = Date.now();
+      const time = $('.sync time');
+      if (time) time.textContent = 'Updated ' + new Date(taskTime).toLocaleTimeString();
+      return;
+    }
+    const fetchTasks = page === 'overview' && Date.now() - taskTime >= 10000;
+    const [data, jobs] = await Promise.all([
+      request('/api/resources'),
+      fetchTasks ? request('/api/tasks').catch(() => null) : null,
+    ]);
+    if (
+      seq !== token ||
+      node !== currentNode ||
+      view !== page ||
+      document.hidden ||
+      document.querySelector('dialog[open]')
+    )
+      return;
+    const same = JSON.stringify(nodes().map((n) => [n.node, n.status]));
+    resources = data;
+    refreshed = Date.now();
+    const n = nodes().find((n) => n.node === node);
+    if (!n || same !== JSON.stringify(nodes().map((n) => [n.node, n.status]))) return refresh();
+    if (jobs) {
+      tasks = jobs.sort((a, b) => b.starttime - a.starttime);
+      taskTime = Date.now();
+      taskError = '';
+      const recentList = $('#main .grid > :last-child');
+      if (recentList) recentList.outerHTML = recent();
+    }
+    if (view === 'overview') {
+      const metricRoot = $('#main .metrics');
+      if (metricRoot) {
+        const temp = document.createElement('template');
+        temp.innerHTML = metrics(n);
+        Array.from(metricRoot.children).forEach((c, i) => {
+          const fresh = temp.content.firstElementChild.children[i];
+          if (fresh && c.innerHTML !== fresh.innerHTML) c.innerHTML = fresh.innerHTML;
+        });
+      }
+    }
+    const table = $('#main .guests tbody');
+    if (table && !table.contains(document.activeElement)) {
+      const list = document.createElement('tbody');
+      list.innerHTML = rows();
+      if (table.rows.length !== list.rows.length) table.innerHTML = list.innerHTML;
+      else
+        Array.from(table.rows).forEach((r, k) => {
+          const row = list.rows[k];
+          if (r.dataset.id !== row.dataset.id) r.replaceWith(row);
+          else
+            Array.from(r.cells).forEach((cell, j) => {
+              if (row.cells[j] && cell.innerHTML !== row.cells[j].innerHTML)
+                cell.innerHTML = row.cells[j].innerHTML;
+            });
+        });
+      $('#main .total').textContent = listed().length;
+    }
+    const count = $('aside [data-page=guests] small');
+    if (count) count.textContent = guests().length;
+    const time = $('.sync time');
+    if (time) time.textContent = 'Updated ' + new Date(refreshed).toLocaleTimeString();
+  } catch {
+    nextLive = Date.now() + 5000;
+    const time = $('.sync time');
+    if (time && token === seq) time.textContent = 'Stale · retrying';
+  } finally {
+    if (token === seq) busy = false;
+  }
 }
 function target(g) {
   return { node: g.node, type: g.type, ...(g.vmid ? { vmid: g.vmid } : {}) };
@@ -889,7 +1028,9 @@ function render(keepReport = false) {
     $('#main').dataset.node === currentNode &&
     ((reports.includes(page) && $('#report-' + page)) ||
       (page === 'services' && $('#services')) ||
-      (page === 'storage' && $('#diskMap')))
+      (page === 'storage' && $('#diskMap')) ||
+      (opsPages.includes(page) && $('#operations')) ||
+      (page === 'users' && $('#users')))
   )
     return;
   const main = $('#main'),
@@ -905,9 +1046,9 @@ function render(keepReport = false) {
   const n = nodes().find((r) => r.node === currentNode);
   $('#main').innerHTML = `<div class="title"><div><h1>${pages[page][1]}</h1>
     <div class="sub">${n ? `${stateBadge(n.status)}<span>·</span>Uptime ${uptime(n.uptime)}` : esc(currentNode)}${demo ? `<span>·</span><span class="preview">Sample data</span>` : ''}</div></div>
-    <div class="sync">${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}
-    ${btn('settings', i('SlidersHorizontal', 15) + (periodicPage() && interval ? interval + 's' : 'Manual'), 'thin', 'aria-label="Refresh preferences"')}</div></div>
-    ${page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && canReport() ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
+    <div class="sync"><time>${refreshed ? 'Updated ' + new Date(refreshed).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : ''}</time>
+    ${btn('settings', i('SlidersHorizontal', 15) + (periodicPage() && interval ? (interval === 1 ? 'Live · 1s' : interval + 's') : 'Manual'), 'thin', 'aria-label="Refresh preferences"')}</div></div>
+    ${page === 'overview' ? `${n ? metrics(n) : ''}<div class="grid">${chartPanel(historyData, historyError)}${recent()}</div>${guestTable()}` : opsPages.includes(page) ? '<div id="operations"></div>' : page === 'guests' ? guestTable() : page === 'storage' ? storagePage() + '<div id="uploads"></div>' : reports.includes(page) && canReport() ? '<div id="report-' + page + '"></div>' : page === 'services' ? '<div id="services"></div>' : page === 'users' ? '<div id="users"></div>' : taskPage()}`;
   if (reports.includes(page) && canReport()) {
     if (logScope?.node !== currentNode) logScope = null;
     showReport($('#report-' + page), page, helpers, logScope, (g) => {
@@ -922,7 +1063,8 @@ function render(keepReport = false) {
     showServices($('#services'), helpers, serviceFocus);
     serviceFocus = null;
   }
-  if (page === 'users') tools.users($('#users'));
+  if (opsPages.includes(page)) showOperations($('#operations'), page, helpers);
+  if (page === 'users') mainTools.users($('#users'));
   if (search && $('#filter')) {
     $('#filter').focus({ preventScroll: true });
     $('#filter').setSelectionRange(pos, pos);
@@ -945,12 +1087,12 @@ function smallChart(values, color) {
   return `<svg class="spark" viewBox="0 0 106 45" preserveAspectRatio="none" aria-hidden="true" style="color:var(--${color})"><defs><linearGradient id="${color}mini" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity=".31"/><stop offset="1" stop-color="currentColor" stop-opacity="0"/></linearGradient></defs><path d="${line} L106,45 H0Z" fill="url(#${color}mini)"/><path d="${line}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
 }
 function metrics(n) {
-  const gs = guests(),
+  const gs = guests().filter((g) => !g.template),
     run = gs.filter((g) => g.status === 'running').length;
   const used = n.disk,
     max = n.maxdisk;
   const metric = (ico, title, value, detail, color, viz) =>
-    `<article class="card metric" style="--color:var(--${color})"><div>${i(ico, 17)}${title}</div><strong>${value}</strong><small>${detail}</small>${viz}</article>`;
+    `<button type="button" data-action="metric" data-metric="${ico}" class="card metric" style="--color:var(--${color})"><div>${i(ico, 17)}${title}</div><strong>${value}</strong><small>${detail}</small>${viz}</button>`;
   return `<div class="metrics">
     ${metric('Cpu', 'CPU usage', fmtPct(n.cpu * 100), `${n.maxcpu || '—'} logical CPUs`, 'orange', smallChart(historyData.map((d) => d.cpu).filter(Number.isFinite), 'orange'))}
     ${metric('MemoryStick', 'Memory', fmtPct(pct(n.mem, n.maxmem)), `${bytes(n.mem)} / ${bytes(n.maxmem)}`, 'purple', smallChart(historyData.map((d) => pct(d.memused, d.memtotal)).filter(Number.isFinite), 'purple'))}
@@ -1118,13 +1260,13 @@ function storagePage() {
         (
           s,
           index,
-        ) => `<section class="card"><div class="panelhead">${i('Database')}<h2>${esc(s.storage)}</h2>${stateBadge(s.status)}</div><strong>${fmtPct(pct(s.disk, s.maxdisk))}</strong>
+        ) => `<section class="card" data-volume="${esc(s.storage)}"><div class="panelhead">${i('Database')}<h2>${esc(s.storage)}</h2>${stateBadge(s.status)}</div><strong>${fmtPct(pct(s.disk, s.maxdisk))}</strong>
   ${meter(pct(s.disk, s.maxdisk), 'blue')}<div class="sub">${bytes(s.disk)} used of ${bytes(s.maxdisk)} · <span data-capacity="${index}">${Number.isFinite(s.avail) ? bytes(s.avail) + ' available' : bytes(s.maxdisk - s.disk) + ' unallocated'}</span></div>
   ${facts([
     ['Backend', s.plugintype],
     ['Scope', s.shared ? 'Shared' : 'Local'],
     ['Content', s.content?.split(',').join(', ')],
-  ])}</section>`,
+  ])}${canReport() ? btn('capacity', i('HardDrive', 14) + 'Capacity', 'thin', 'data-volume-id="' + esc(s.storage) + '"') : ''}</section>`,
       )
       .join('') || empty('No visible storage')
   }</div>`;
@@ -1219,16 +1361,37 @@ function search() {
   f.oninput();
   f.focus();
 }
+function sidebarSettings() {
+  modal(
+    'Sidebar pages',
+    `<p>Choose shortcuts for this browser. Hiding a page keeps its permissions and data intact.</p>
+  <div class="op-choices">${Object.entries(pages)
+    .filter(([k]) => pageAllowed(k))
+    .map(
+      ([k, [ico, title]]) =>
+        `<label>${i(ico, 16)}${title}<input type="checkbox" data-visibility="${k}" ${hiddenPages.has(k) ? '' : 'checked'}></label>`,
+    )
+    .join('')}</div>
+  <div class="setting">${btn('settings', 'Back to preferences', 'thin')}${btn('showPages', 'Show all', 'thin')}</div>`,
+  );
+}
+function togglePin(id) {
+  pinned = pinned.includes(id) ? pinned.filter((v) => v !== id) : [...pinned, id];
+  if (config.persistWorkspace !== false) save(pinKey(), pinned);
+  shell();
+  render(true);
+}
 function settings() {
   modal(
     'Preferences',
-    `<div class="setting">Refresh interval${select('interval', 'Manual', { 10: '10 seconds', 30: '30 seconds', 60: '1 minute', 120: '2 minutes' }, interval || 'all')}</div>
-    <p>Overview, Containers &amp; VMs and Task history refresh while visible. Console meters update every five seconds. Storage and Services refresh on demand.</p>
+    `<div class="setting">Refresh interval${select('interval', 'Manual', { 1: 'Live · 1 second', 5: '5 seconds', 10: '10 seconds', 30: '30 seconds', 60: '1 minute', 120: '2 minutes' }, interval || 'all')}</div>
+    <p>Live checks visible metrics every second. Proxmox may report the same reading more than once. Console meters otherwise refresh every five seconds. Storage and Services refresh on demand.</p>
     <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
+    <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
     <div class="setting">Power controls<span>${demo ? 'Simulated' : config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>
     ${canReport() && (demo || config.filePermissionsEnabled) ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
     <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
-    ${demo ? `<div class="setting">Sample data${btn('reset', 'Reset demo', 'thin')}</div>` : ''}<p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.1.0</p>`,
+    ${demo ? `<div class="setting">Sample data${btn('reset', 'Reset demo', 'thin')}</div>` : ''}<p>Press Ctrl K or ⌘ K to find a container or VM on any node.</p><p class="version">Atlas 4.2.0</p>`,
   );
 }
 function taskDetail(t) {
@@ -1300,7 +1463,16 @@ function taskDetail(t) {
 function canMachine(id, action) {
   const g = guestsById(id);
   if (!g || !user) return false;
-  if (action === 'details') return true;
+  if (['snapshot', 'backup', 'restore'].includes(action)) return canRecover(g, action, helpers);
+  if (action === 'checkUpdates' || action === 'folderSizes')
+    return canReport() && g.type === 'lxc' && !g.template && g.status === 'running';
+  if (action === 'grow')
+    return (
+      !g.template &&
+      !config.protectedIds.includes(+g.vmid) &&
+      (demo || (user === 'root@pam' && config.growEnabled && config.machineSettingsEnabled))
+    );
+  if (action === 'details' || action === 'pin') return true;
   if (action === 'errors') return canReport() && !g.template;
   if (g.template) return false;
   if (action === 'services') return g.type === 'lxc' && (demo || user === 'root@pam');
@@ -1319,6 +1491,29 @@ function canMachine(id, action) {
 async function openMachine(id, action) {
   if (!canMachine(id, action)) return;
   const g = guestsById(id);
+  if (['snapshot', 'backup', 'restore'].includes(action)) {
+    detailVersion++;
+    return showRecovery(g, action, helpers);
+  }
+  if (action === 'grow') {
+    detailVersion++;
+    return showDiskGrowth(g, helpers);
+  }
+  if (action === 'folderSizes') return helpers.examineSpace(g);
+  if (action === 'checkUpdates') {
+    if (overlay.open) overlay.close();
+    go('updates', { node: g.node });
+    const select = $('#report-updates [data-check-id="' + g.vmid + '"]');
+    if (select) {
+      select.click();
+      $('#report-updates [data-hr=checkOne]')?.click();
+    }
+    return;
+  }
+  if (action === 'pin') {
+    togglePin(g.vmid);
+    return;
+  }
   if (action === 'details') return showGuest(g);
   if (action === 'errors') return helpers.openErrors(g);
   if (action === 'services') {
@@ -1336,11 +1531,11 @@ async function openMachine(id, action) {
   }
   overlay.close();
   if (action === 'console') {
-    go('consoles', { tile: g.vmid });
+    go('consoles', { node: g.node, tile: g.vmid });
     desk.add(g);
   } else if (page === 'consoles' && desk.list().some((t) => t.vmid === g.vmid)) await helpers.openFiles(g);
   else {
-    go('files');
+    go('files', { node: g.node });
     await tools.pick(g);
   }
 }
@@ -1431,9 +1626,25 @@ async function showGuest(g, restored = false) {
       : s.value && !d.template && ['running', 'stopped'].includes(d.status)
         ? `<div class="power">${(d.status === 'running' ? ['reboot', 'shutdown'] : ['start']).map((a) => btn('power', i(actions[a][0], 15) + actions[a][1], 'thin', `data-power="${a}"`)).join('')}</div>`
         : '';
+  $('#detail').dataset.machineId = String(g.vmid);
   $('#detail').innerHTML = `${s.reason ? `<div class="warning">${esc(s.reason.message)}</div>` : ''}
     <div class="setting">${controls}${link('Open in Proxmox', 'textbtn', `/#v1:0:=${g.type}%2F${g.vmid}:4:5:::::::`)}</div>
-    <div class="guesttools">${g.status === 'running' && (demo || config.consoleEnabled) ? btn('console', i('SquareTerminal', 16) + 'Console', 'primary') : ''}${g.status === 'running' ? btn('files', i('FolderOpen', 15) + 'Files', 'thin') : ''}${canMachine(g.vmid, 'edit') ? btn('editMachine', i('SlidersHorizontal', 15) + 'Edit settings', 'thin') : ''}${canMachine(g.vmid, 'services') ? btn('machineServices', i('Activity', 15) + 'Services', 'thin') : ''}${btn('inspect', i('Archive', 15) + 'Snapshots & notes', 'thin')}</div>
+    <div class="guesttools">${g.status === 'running' && (demo || config.consoleEnabled) ? btn('console', i('SquareTerminal', 16) + 'Console', 'primary') : ''}${g.status === 'running' ? btn('files', i('FolderOpen', 15) + 'Files', 'thin') : ''}${canMachine(g.vmid, 'edit') ? btn('editMachine', i('SlidersHorizontal', 15) + 'Edit settings', 'thin') : ''}${canMachine(g.vmid, 'services') ? btn('machineServices', i('Activity', 15) + 'Services', 'thin') : ''}${btn('inspect', i('Archive', 15) + 'Snapshots & notes', 'thin')}${[
+      'snapshot',
+      'backup',
+      'restore',
+      'grow',
+    ]
+      .filter((k) => canMachine(g.vmid, k))
+      .map((k) =>
+        btn(
+          'recover',
+          { snapshot: 'Take snapshot', backup: 'Back up', restore: 'Restore snapshot', grow: 'Grow disk' }[k],
+          'thin',
+          'data-id="' + g.vmid + '" data-kind="' + k + '"',
+        ),
+      )
+      .join('')}</div>
     <div class="tags">${(g.tags || '')
       .split(/[;, ]/)
       .filter(Boolean)
@@ -1505,7 +1716,13 @@ overlay.oncancel = (e) => {
   }
 };
 window.addEventListener('beforeunload', (e) => {
-  if (machineDirty(overlay) || machineBusy(overlay)) {
+  if (
+    machineDirty(overlay) ||
+    machineBusy(overlay) ||
+    helpers.startupDrafts.size ||
+    mainTools.unsaved() ||
+    panels.unsaved()
+  ) {
     e.preventDefault();
     e.returnValue = true;
   }
@@ -1549,6 +1766,15 @@ document.addEventListener('input', (e) => {
 });
 document.addEventListener('change', (e) => {
   const { id, value } = e.target;
+  if (e.target.hasAttribute('data-visibility')) {
+    const key = e.target.dataset.visibility;
+    if (!pageAllowed(key)) return;
+    if (e.target.checked) hiddenPages.delete(key);
+    else hiddenPages.add(key);
+    save(sidebarKey(), [...hiddenPages]);
+    shell();
+    return;
+  }
   if (id === 'interval') {
     interval = Number(value) || 0;
     save('refresh', interval);
@@ -1632,21 +1858,43 @@ document.addEventListener('click', async (e) => {
     case 'refresh':
       await refresh(true);
       break;
+    case 'recover':
+      return openMachine(id, d.kind);
+    case 'capacity':
+      return showCapacity(
+        stores().find((s) => s.storage === d.volumeId),
+        helpers,
+      );
+    case 'metric':
+      return showMetric(d.metric, helpers);
+    case 'hostSession':
+      return connectHost(d.node, helpers);
+    case 'showPages':
+      hiddenPages.clear();
+      save(sidebarKey(), []);
+      shell();
+      sidebarSettings();
+      break;
+    case 'pages':
+      sidebarSettings();
+      break;
     case 'page':
+      if (!pageAllowed(d.page)) return;
+      if (overlay.open) overlay.close();
       if (d.page === 'errors') logScope = null;
       go(d.page);
       break;
     case 'console': {
       const g = detailGuest;
       overlay.close();
-      go('consoles', { tile: Number(g.vmid) });
+      go('consoles', { node: g.node, tile: Number(g.vmid) });
       desk.add(g);
       break;
     }
     case 'files': {
       const g = detailGuest;
       overlay.close();
-      go('files');
+      go('files', { node: g.node });
       tools.pick(g);
       break;
     }
@@ -1740,13 +1988,17 @@ document.addEventListener('click', async (e) => {
       mountFiles();
       desk.mount($('#desk'));
       delete helpers.fileClipboard.demoFilePermissions;
+      clearRecoveryDemo();
       resetDemo();
       overlay.close();
       await refresh();
       toast('Sample data restored');
       break;
     case 'logout':
-      if ((mainTools.unsaved() || panels.unsaved()) && !(await ask('Sign out and discard unsaved file changes?')))
+      if (
+        (mainTools.unsaved() || panels.unsaved() || helpers.startupDrafts.size) &&
+        !(await ask('Sign out and discard unsaved changes?'))
+      )
         break;
       if (demo) {
         location.assign('./');
@@ -1773,5 +2025,25 @@ async function init() {
   }
 }
 installDialogs();
-installContext({ openMachine, canMachine, canNode, restartNode });
+installContext({
+  toast,
+  openMachine,
+  canMachine,
+  canNode,
+  restartNode,
+  canReport,
+  isPinned: (id) => pinned.includes(id),
+  goNode: (name, view) => go(view, { node: name }),
+  connectNode: (name) => connectHost(name, helpers),
+  isMapped: (name) => config.configuredNodes?.includes(name),
+  hidePage: (key) => {
+    hiddenPages.add(key);
+    save(sidebarKey(), [...hiddenPages]);
+    shell();
+    toast('Page hidden · Customize in Preferences');
+  },
+  sidebarSettings,
+  showSpace: () => helpers.examineSpace({ type: 'node', node: currentNode }),
+  refresh,
+});
 init();

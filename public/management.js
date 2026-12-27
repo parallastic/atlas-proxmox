@@ -1,3 +1,5 @@
+import { demoRecoverySnapshots } from './recovery.js';
+
 export function createManagement({
   i,
   esc,
@@ -53,25 +55,23 @@ export function createManagement({
           g.status === 'running'
             ? [{ name: g.type === 'qemu' ? 'ens18' : 'eth0', address: '192.0.2.' + g.vmid }]
             : [],
-        snapshots: [
-          {
-            name: 'before_update',
-            description: 'Before the last package update',
-            snaptime: Math.floor(Date.now() / 1000) - 86400,
-          },
-        ],
+        snapshots: demoRecoverySnapshots(g),
         digest: 'sample',
       });
     return samples.get(g.vmid);
   }
 
   function users(el) {
+    const reuse = usersView === el && el.querySelector('.mg-accounts');
     usersView = el;
-    el.innerHTML = `<section class="card mg-accounts"><div class="panelhead">
-      <h2>Proxmox accounts</h2>${command('switch', i('LogIn', 16) + 'Switch account')}
-      </div><div class="mg-list">${empty('Loading accounts…')}</div></section>`;
-    on(el, 'switch', switchAccount);
-    if (roster) showAccounts();
+    if (!reuse) {
+      el.innerHTML = `<section class="card mg-accounts"><div class="panelhead">
+        <h2>Proxmox accounts</h2><div class="controls">${command('reload', i('RefreshCw', 15) + 'Refresh')}${command('switch', i('LogIn', 16) + 'Switch account')}</div>
+        </div><div class="mg-list">${empty('Loading accounts…')}</div></section>`;
+      on(el, 'reload', () => users(el));
+      on(el, 'switch', switchAccount);
+    }
+    if (roster && !reuse) showAccounts();
     const token = ++latest;
     if (demo) {
       roster ??= [
@@ -81,14 +81,23 @@ export function createManagement({
           lastname: 'Demo',
           email: 'demo@example.com',
           comment: 'Lab administrator',
+          groups: ['admins'],
         },
-        { userid: 'operator@pve', firstname: 'Jules', lastname: 'Rios', email: 'jules@example.com' },
-        { userid: 'backup@pve', comment: 'Backup service' },
-        { userid: 'training@pve', enable: 0, comment: 'Training lab' },
+        {
+          userid: 'operator@pve',
+          firstname: 'Jules',
+          lastname: 'Rios',
+          email: 'jules@example.com',
+          groups: ['ops'],
+        },
+        { userid: 'backup@pve', comment: 'Backup service', groups: ['backup'] },
+        { userid: 'training@pve', enable: 0, comment: 'Training lab', groups: ['ops'] },
       ];
       showAccounts();
       return;
     }
+    const reload = el.querySelector('[data-mg=reload]');
+    reload.disabled = true;
     return api('users')
       .then((rows) => {
         if (token !== latest || !el.isConnected) return;
@@ -100,34 +109,174 @@ export function createManagement({
         roster = null;
         el.querySelector('.mg-list').innerHTML = empty(error.message) + command('retry', 'Try again');
         on(el, 'retry', () => users(el));
+      })
+      .finally(() => {
+        if (token === latest) reload.disabled = false;
       });
   }
 
+  const realm = (u) => u.userid.split('@').at(-1);
+  const allowedAccess = (u) => demo || user() === 'root@pam' || user() === u.userid;
+  const expiresSoon = (u) =>
+    state(u) === 'Enabled' && Number(u.expire) > 0 && u.expire * 1000 - Date.now() <= 30 * 86400000;
+  const names = (u) => [u.firstname, u.lastname].filter(Boolean).join(' ');
+  const pickMenu = (key, title, values) =>
+    `<div class="select"><select aria-label="${title}" data-filter="${key}"><option value="">${title}</option>${values.map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}</select>${i('ChevronDown', 14)}</div>`;
   function showAccounts() {
     if (!usersView?.isConnected) return;
     const list = usersView.querySelector('.mg-list');
     const rows = [...roster].sort(
       (a, b) => Number(b.userid === user()) - Number(a.userid === user()) || a.userid.localeCompare(b.userid),
     );
-    const total = rows.filter((u) => state(u) === 'Enabled').length;
-    list.innerHTML =
-      `<div class="mg-summary">${total} enabled · ${rows.length} visible${demo || rows.some((u) => u.editable) ? '' : ' · Read only'}</div>` +
-      (rows
-        .map(
-          (u, index) => `<button class="mg-row" data-mg-user="${index}" type="button">
-        <span class="avatar">${esc(u.userid[0].toUpperCase())}</span>
-        <span><strong>${esc(u.userid)}</strong><small>${esc([u.firstname, u.lastname].filter(Boolean).join(' ') || u.comment || 'No display name')}</small></span>
-        <span class="mg-email">${esc(u.email || '—')}</span>
-        <span class="status ${state(u) === 'Enabled' ? 'ok' : ''}"><b></b>${state(u)}</span>${i('ChevronRight', 16)}
-      </button>`,
-        )
-        .join('') || empty('No accounts are visible.'));
-    list.onclick = (e) => {
-      const b = e.target.closest('[data-mg-user]');
-      if (b) profile(rows[Number(b.dataset.mgUser)]);
+    const states = ['Enabled', 'Disabled', 'Expired', 'Expires in 30 days'];
+    const realms = [...new Set(rows.map(realm))].sort();
+    const groups = [...new Set(rows.flatMap((u) => u.groups || []))].sort();
+    const matching = (u, status) => !status || (status === states[3] ? expiresSoon(u) : state(u) === status);
+    const before = Object.fromEntries(
+      [...list.querySelectorAll('[data-filter]')].map((f) => [f.dataset.filter, f.value]),
+    );
+    list.innerHTML = `<div class="mg-counts">${states.map((label) => `<button type="button" data-status="${label}" aria-pressed="false"><strong>${rows.filter((u) => matching(u, label)).length}</strong>${label}</button>`).join('')}</div>
+      <div class="mg-filters"><label class="filter">${i('Search', 16)}<input data-filter="search" type="search" placeholder="Name, email or group" aria-label="Search accounts" autocomplete="off"></label>
+        ${pickMenu('state', 'All states', states)}${pickMenu('realm', 'All realms', realms)}${groups.length ? pickMenu('group', 'All groups', groups) : ''}
+        ${command('reset', 'Clear filters', 'textbtn')}</div>
+      <div class="mg-summary" role="status"></div><div class="mg-people"></div>`;
+    const [query, status, domain, group] = list.querySelectorAll('[data-filter]');
+    for (const field of list.querySelectorAll('[data-filter]')) {
+      field.value = before[field.dataset.filter] || '';
+      if (field.tagName === 'SELECT' && field.selectedIndex < 0) field.selectedIndex = 0;
+    }
+    function draw() {
+      const term = query.value.toLowerCase().trim();
+      const visible = rows.filter(
+        (u) =>
+          matching(u, status.value) &&
+          (!domain.value || realm(u) === domain.value) &&
+          (!group?.value || u.groups?.includes(group.value)) &&
+          [u.userid, names(u), u.comment, u.email, ...(u.groups || [])].join(' ').toLowerCase().includes(term),
+      );
+      for (const b of list.querySelectorAll('[data-status]'))
+        b.setAttribute('aria-pressed', String(b.dataset.status === status.value));
+      list.querySelector('.mg-summary').textContent =
+        visible.length +
+        ' of ' +
+        rows.length +
+        ' visible accounts' +
+        (demo || rows.some((u) => u.editable) ? '' : ' · Profiles read only');
+      list.querySelector('.mg-people').innerHTML =
+        visible
+          .map(
+            (u, index) => `<div class="mg-person">
+        <button class="mg-row" data-mg-user="${index}" type="button" aria-label="Open profile for ${esc(u.userid)}">
+          <span class="avatar">${esc(u.userid[0].toUpperCase())}</span>
+          <span><strong>${esc(u.userid)}</strong><small>${u.userid === user() ? 'You · ' : ''}${esc(names(u) || u.comment || 'No display name')}</small></span>
+          <span class="mg-email">${esc(u.email || '—')}<small>${esc(u.groups?.join(' · ') || realm(u))}</small></span>
+          <span><span class="status ${state(u) === 'Enabled' ? 'ok' : ''}"><b></b>${state(u)}</span>
+          ${u.expire > 0 ? `<small class="${expiresSoon(u) ? 'mg-soon' : ''}">${esc(new Date(u.expire * 1000).toLocaleDateString())}</small>` : ''}</span>
+          ${i('ChevronRight', 16)}</button>
+          ${allowedAccess(u) ? `<button type="button" class="thin" data-mg-access="${index}" aria-label="Inspect access for ${esc(u.userid)}">${i('ShieldCheck', 15)}Access</button>` : ''}
+        </div>`,
+          )
+          .join('') || empty(rows.length ? 'No accounts match the filters.' : 'No accounts are visible.');
+      list.querySelector('.mg-people').onclick = (e) => {
+        const b = e.target.closest('[data-mg-user],[data-mg-access]');
+        if (!b) return;
+        if (b.hasAttribute('data-mg-user')) profile(visible[Number(b.dataset.mgUser)]);
+        else inspectAccess(visible[Number(b.dataset.mgAccess)]);
+      };
+    }
+    for (const b of list.querySelectorAll('[data-status]'))
+      b.onclick = () => {
+        status.value = status.value === b.dataset.status ? '' : b.dataset.status;
+        draw();
+      };
+    on(list, 'reset', () => {
+      for (const f of list.querySelectorAll('[data-filter]')) f.value = '';
+      draw();
+      query.focus();
+    });
+    query.oninput = status.onchange = domain.onchange = draw;
+    if (group) group.onchange = draw;
+    draw();
+  }
+
+  function demoAccess(u) {
+    const admin = u.userid === user();
+    const role = admin ? 'Administrator' : u.userid === 'backup@pve' ? 'PVEVMBackup' : 'PVEAuditor';
+    return {
+      groups: u.groups,
+      assignments: [{ path: '/', group: u.groups?.[0], propagate: true, role }],
+      scopes: [
+        {
+          path: '/',
+          privileges: admin
+            ? ['VM.Audit', 'VM.Console', 'VM.Config.CPU', 'VM.PowerMgmt', 'User.Modify', 'Sys.Audit']
+            : role === 'PVEVMBackup'
+              ? ['VM.Audit', 'VM.Backup']
+              : ['VM.Audit', 'Sys.Audit'],
+        },
+      ],
     };
   }
 
+  async function inspectAccess(u) {
+    if (!allowedAccess(u)) return;
+    const session = generation;
+    modal(
+      'Account access',
+      `<section class="mg-access"><div class="mg-head"><strong>${esc(u.userid)}</strong>${command('profile', 'Profile')}</div>
+      <p>${state(u)} · ${u.expire > 0 ? 'Expiration ' + esc(date(u.expire)) : 'No expiration'}</p>
+      <div data-permissions role="status">Reading permissions…</div></section>`,
+    );
+    const panel = overlay.querySelector('.mg-access'),
+      result = panel.querySelector('[data-permissions]');
+    on(panel, 'profile', () => profile(u));
+    try {
+      const data = demo ? demoAccess(u) : await api('access', { userid: u.userid });
+      if (!valid(panel) || session !== generation) return;
+      const assigned = data.assignments,
+        groups = data.groups || u.groups;
+      result.innerHTML = `<div class="mg-groups">${groups ? 'Groups · ' + esc(groups.join(', ') || 'None') : ''}</div>
+        ${data.partial ? '<p>Showing up to 500 entries per section.</p>' : ''}
+        ${data.rolesUnavailable ? '<p>Role assignments are unavailable. Effective privileges are shown below.</p>' : ''}
+        ${u.userid === 'root@pam' ? '<p>The built-in root account has full access regardless of explicit role assignments.</p>' : ''}
+        ${state(u) !== 'Enabled' ? '<p>Assigned privileges do not indicate that this account can sign in.</p>' : ''}
+        <label class="filter">${i('Search', 15)}<input type="search" placeholder="Search paths and privileges" aria-label="Search permissions"></label>
+        <section data-roles></section><section data-effective></section>`;
+      const input = result.querySelector('input');
+      function render() {
+        const query = input.value.trim().toLowerCase();
+        const match = (values) => values.join(' ').toLowerCase().includes(query);
+        if (assigned) {
+          const rows = assigned.filter((r) => match([r.path, r.role, r.group || 'Direct']));
+          result.querySelector('[data-roles]').innerHTML = section(
+            'Role assignments',
+            rows
+              .map(
+                (r) =>
+                  `<div class="mg-grant"><strong>${esc(r.role)}</strong> · ${esc(r.group ? 'Group ' + r.group : 'Direct')}<small>${esc(r.path)} · ${r.propagate ? 'Includes child paths' : 'This path only'}</small></div>`,
+              )
+              .join('') || '<p>No matching role assignments.</p>',
+          );
+        }
+        const scopes = data.scopes.filter((r) => match([r.path, ...r.privileges]));
+        result.querySelector('[data-effective]').innerHTML = section(
+          'Effective privileges',
+          scopes
+            .map(
+              (r) =>
+                `<details class="mg-grant"${query || scopes.length === 1 ? ' open' : ''}><summary>${esc(r.path)} · ${r.privileges.length}</summary><small>${esc(r.privileges.join(' · ') || 'None')}</small></details>`,
+            )
+            .join('') || '<p>No matching privileges reported.</p>',
+        );
+      }
+      input.oninput = render;
+      render();
+    } catch (err) {
+      if (!valid(panel) || session !== generation) return;
+      result.innerHTML = `<p>${esc(err.message)}</p>${command('retry', 'Retry')}`;
+      on(result, 'retry', () => inspectAccess(u));
+    }
+  }
   function switchAccount() {
     const session = generation;
     modal(
@@ -210,15 +359,35 @@ export function createManagement({
 
   function profile(u) {
     const entries = Object.entries(fields);
+    const identity = [
+      ['Status', state(u)],
+      ['Realm', realm(u)],
+      ['Expires', u.expire > 0 ? date(u.expire) : 'Never'],
+    ];
+    if (u.groups) identity.push(['Groups', u.groups.join(', ') || 'None']);
+    const heading = meta(identity);
+    const actions = `<div class="controls mg-profile-extras">${command('copyId', i('Copy', 14) + 'Copy user ID')}${allowedAccess(u) ? command('permissions', i('ShieldCheck', 14) + 'Access') : ''}</div>`;
+    const bind = () => {
+      on(overlay, 'copyId', async () => {
+        try {
+          await navigator.clipboard.writeText(u.userid);
+          toast('User ID copied');
+        } catch {
+          toast('Select the user ID in the title to copy it.');
+        }
+      });
+      on(overlay, 'permissions', async () => {
+        const f = overlay.querySelector('form.mg-edit');
+        if (f && entries.some(([k]) => f.elements[k].value !== (u[k] || ''))) {
+          toast('Save or discard your profile changes before inspecting access.');
+          return;
+        }
+        inspectAccess(u);
+      });
+    };
     if (!enabled('profileEnabled') || (!demo && !u.editable)) {
-      modal(
-        esc(u.userid),
-        meta([
-          ['Status', state(u)],
-          ['Expires', u.expire > 0 ? date(u.expire) : 'Never'],
-          ...entries.map(([k, label]) => [label, u[k] || '—']),
-        ]),
-      );
+      modal(esc(u.userid), actions + meta([...identity, ...entries.map(([k, label]) => [label, u[k] || '—'])]));
+      bind();
       return;
     }
     const inputs = entries
@@ -233,7 +402,7 @@ export function createManagement({
       .join('');
     edit(
       u.userid,
-      `<p>${state(u)} · ${u.expire > 0 ? 'Expires ' + esc(date(u.expire)) : 'No expiration'}</p>${inputs}`,
+      actions + heading + inputs,
       (data) => {
         const changed = entries.filter(([k]) => data[k] !== (u[k] || ''));
         if (!changed.length) throw Error('No profile changes to save.');
@@ -252,6 +421,7 @@ export function createManagement({
       },
       () => overlay.close(),
     );
+    bind();
   }
 
   async function inspect(g) {
@@ -355,7 +525,12 @@ export function createManagement({
             done: demo ? 'Demo snapshot created' : 'Snapshot requested. Check Task history for completion.',
             save: () =>
               demo
-                ? snapshots.unshift({ name: snapname, description, snaptime: Math.floor(Date.now() / 1000) })
+                ? snapshots.unshift({
+                    name: snapname,
+                    description,
+                    ready: true,
+                    snaptime: Math.floor(Date.now() / 1000),
+                  })
                 : api('snapshot', { ...target(g), snapname, description }),
             after: () => {
               back();

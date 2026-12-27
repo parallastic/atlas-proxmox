@@ -61,6 +61,8 @@ function createTools(helpers) {
   const windowsRoot = () =>
     backend === 'vm' && cwd === '/' && listing?.some((f) => /^[A-Za-z]:$/.test(f.name) && f.type === 'dir');
   const stamp = () =>
+    (helpers.hostRevision?.() || 0) +
+    '|' +
     guests()
       .map((g) => [g.node, g.vmid, g.status].join('/'))
       .sort()
@@ -168,6 +170,7 @@ function createTools(helpers) {
     demo,
     readOnly,
     canDelete,
+    machineRoot: () => (current.type === 'node' ? current.node : kind(current) + ' ' + current.vmid),
     part,
     suffix,
   });
@@ -568,6 +571,25 @@ function createTools(helpers) {
         !lock &&
         !e.target.closest('textarea,input:not([type=checkbox]),select,[contenteditable]')
       ) {
+        if (
+          e.key === 'Delete' &&
+          e.target.closest('.filelist') &&
+          !e.repeat &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.shiftKey
+        ) {
+          const row = e.target.closest('.filerow');
+          if (view.selected.size && [...view.selected].every((k) => canDelete(listing[k]))) {
+            e.preventDefault();
+            run(() => action('deleteSelected'));
+          } else if (!view.selected.size && row && canDelete(listing[row.dataset.key])) {
+            e.preventDefault();
+            run(() => action('delete', row.dataset));
+          }
+          return;
+        }
         if (e.key === 'Escape') {
           view.selected.clear();
           refreshSelection();
@@ -575,6 +597,11 @@ function createTools(helpers) {
         }
         if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
           const key = e.key.toLowerCase();
+          if (key === 'l' && e.target.closest('.filelist')) {
+            e.preventDefault();
+            address(true);
+            return;
+          }
           if (key === 'a') {
             e.preventDefault();
             if (!$('[data-part=exAll]').checked) $('[data-part=exAll]').click();
@@ -1238,6 +1265,18 @@ function createTools(helpers) {
     for (const input of root.querySelectorAll('[data-pick]')) {
       input.checked = view.selected.has(+input.dataset.pick);
       input.closest('.filerow').classList.toggle('picked', input.checked);
+    }
+    const trash = $('.ex-actions [data-f=trash]');
+    if (trash) {
+      const issue = !view.selected.size
+        ? 'Select files to delete'
+        : view.selected.size > 64
+          ? 'Choose up to 64 files'
+          : [...view.selected].some((k) => !canDelete(listing[k]))
+            ? 'Choose regular files only'
+            : '';
+      trash.disabled = !!issue || !!sending;
+      trash.title = issue || 'Delete selected files (Delete)';
     }
     if (!sending) {
       $('[data-part=exSelection]').innerHTML = explorer.selection(view, listing);
@@ -2118,6 +2157,7 @@ function createTools(helpers) {
         return refreshSelection();
       case 'delete':
         return deleteFiles([listing?.[d.key]]);
+      case 'trash':
       case 'deleteSelected':
         return deleteFiles(selection());
       case 'take':

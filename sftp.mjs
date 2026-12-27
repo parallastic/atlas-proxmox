@@ -4,7 +4,7 @@ import { createFileAccess } from './file-access.mjs';
 import { Client } from 'ssh2';
 import { SFTP } from 'ssh2/lib/protocol/SFTP.js';
 import { readProtected } from './lxc-read-only.mjs';
-import { scanFolder } from './space.mjs';
+import { createFolderReader } from './space.mjs';
 import { updateCommand, updateReport } from './updates.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -169,7 +169,9 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
   // Each completed Atlas login owns a transport. Only a file channel is
   // replaced when changing folders, opening a different machine or going idle.
   const hosts = new Map();
-  const sharedTarget = (target) => !!hostTarget && target.node === node;
+  const hostFor = (session, name) => hosts.get(session)?.get(name);
+  const sharedTarget = (target, session) =>
+    !!target.node && ((!!hostTarget && target.node === node) || !!hostFor(session, target.node));
   const reconnect = 'Host file access ended. Sign out of Atlas and sign back in.';
   // Fixed slots keep open channels bounded per login. Keep the legacy console
   // slot for older clients. Every slot shares the host transport and write locks.
@@ -190,9 +192,11 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     else link?.client.destroy();
   }
   function dropHost(session, record) {
-    if (hosts.get(session) !== record) return;
-    hosts.delete(session);
-    for (const links of channels.values()) if (links.get(session)?.shared) close(session, links);
+    if (hostFor(session, record.node) !== record) return;
+    hosts.get(session).delete(record.node);
+    if (!hosts.get(session).size) hosts.delete(session);
+    for (const links of channels.values())
+      if (links.get(session)?.shared && links.get(session).client === record.client) close(session, links);
     record.client.destroy();
   }
   function prune() {
@@ -200,7 +204,8 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     for (const links of channels.values())
       for (const [session, link] of links)
         if (!isActive(session) || now - link.last >= IDLE) close(session, links);
-    for (const [session, record] of hosts) if (!isActive(session)) dropHost(session, record);
+    for (const [session, records] of hosts)
+      if (!isActive(session)) for (const record of records.values()) dropHost(session, record);
     for (const [key, limit] of attempts) if (limit.until <= now) attempts.delete(key);
   }
 
@@ -244,7 +249,44 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
 
   // Only the completed, TLS-validated root@pam login can bootstrap this
   // connection. Never forward these credentials to an LXC, VM or other node.
-  async function signIn(session, password) {
+  function signIn(session, password) {
+    return connectNode(session, password, hostTarget);
+  }
+  async function hostSession(session, body) {
+    check(
+      isActive(session) && session.username === 'root@pam',
+      403,
+      'Only the host administrator can connect nodes.',
+    );
+    check(fields(body, ['node', 'password']) && typeof body.node === 'string');
+    const target = targets.get('node:' + body.node);
+    check(target && target.node === body.node, 403, 'Add this node to the local file map first.');
+    const list = await pve('/cluster/resources?type=node', session);
+    check(
+      list.some((n) => n.type === 'node' && n.node === body.node && n.status === 'online'),
+      409,
+      'This node is offline or no longer available.',
+    );
+    check(isActive(session) && (await permitted(session, '/nodes/' + body.node, 'Sys.Console')), 403);
+    if (body.password === undefined) return { connected: !!(await hostFor(session, body.node)?.ready) };
+    check(typeof body.password === 'string' && body.password.length > 0 && body.password.length <= 4096);
+    const limitKey = 'root@pam:node:' + body.node;
+    prune();
+    const limit = attempts.get(limitKey) || { count: 0, until: Date.now() + 60000 };
+    check(++limit.count <= 6, 429, 'Too many attempts. Wait a minute.');
+    attempts.set(limitKey, limit);
+    const pending = connectNode(session, body.password, target);
+    body.password = '';
+    check(
+      (await pending) && isActive(session),
+      403,
+      'Could not connect. Check the node password and pinned host identity.',
+    );
+    limit.count--;
+    return { connected: true };
+  }
+  async function connectNode(session, password, hostTarget) {
+    const node = hostTarget?.node;
     if (
       !hostTarget ||
       session?.username !== 'root@pam' ||
@@ -254,24 +296,25 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       password.startsWith('PVE:')
     )
       return false;
-    if (hosts.has(session)) return hosts.get(session).ready;
+    if (hostFor(session, node)) return hostFor(session, node).ready;
     const secret = Buffer.from(password);
     password = undefined;
     const client = new Client();
-    const record = { client };
+    const record = { client, node };
     const release = () => dropHost(session, record);
     client.on('error', release);
     client.once('close', release);
-    hosts.set(session, record);
+    if (!hosts.has(session)) hosts.set(session, new Map());
+    hosts.get(session).set(node, record);
     record.ready = (async () => {
       try {
         if (
           (await permitted(session, '/nodes/' + node, 'Sys.Console')) &&
           isActive(session) &&
-          hosts.get(session) === record
+          hostFor(session, record.node) === record
         ) {
           await authenticate(client, hostTarget, 'root', secret, true);
-          if (isActive(session) && hosts.get(session) === record) return true;
+          if (isActive(session) && hostFor(session, record.node) === record) return true;
         }
       } catch {
         // The rest of Atlas must remain available if the node cannot open files.
@@ -550,7 +593,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
         const pythonReadOnly = containers.filter((cid) => targets.get('lxc:' + cid).python);
         hosts.push({
           node,
-          ...(sharedTarget(target) ? { session: true } : {}),
+          ...(sharedTarget(target, session) ? { session: true } : {}),
           containers,
           readOnly: containers.filter((cid) => targets.get('lxc:' + cid).readOnly),
           ...(writableProtected.length ? { writableProtected } : {}),
@@ -601,8 +644,9 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       'Via host file access is read-only for this container.',
     );
     const connecting = action === 'connect';
-    const shared = sharedTarget(target);
-    const record = shared ? hosts.get(session) : null;
+    const shared =
+      sharedTarget(target, session) && (!connecting || body.password === undefined || target.node === node);
+    const record = shared ? hostFor(session, target.node) : null;
     let link = links.get(session);
     check(!link?.busy, 409, 'Another file operation is in progress.');
     if (connecting) {
@@ -661,7 +705,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       // Claim the slot before waiting for login so closing/reusing an opening
       // console cannot resurrect its pending connection.
       if (connecting && shared)
-        check((await record.ready) && active() && hosts.get(session) === record, 409, reconnect);
+        check((await record.ready) && active() && hostFor(session, record.node) === record, 409, reconnect);
       const guest = target.container || (!target.node && id);
       if (
         (target.node && !(await permitted(session, '/nodes/' + target.node, 'Sys.Console'))) ||
@@ -795,14 +839,14 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
   // Services and journal reads share the same authenticated, pinned host
   // connection. Only the integer from the configured map enters a command.
   async function containerAccess(session, requestedNode, id) {
+    const node = requestedNode;
     if (!Number.isSafeInteger(id)) return null;
     const target = targets.get('lxc:' + id);
-    const record = hosts.get(session);
+    const record = hostFor(session, node);
     if (
       !record ||
       session.username !== 'root@pam' ||
       !isActive(session) ||
-      node !== requestedNode ||
       !target ||
       target.node !== node ||
       target.container !== id ||
@@ -813,7 +857,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
       permitted(session, '/nodes/' + node, 'Sys.Console'),
       permitted(session, '/vms/' + id, 'VM.Console'),
     ]);
-    if (!rights.every(Boolean) || !isActive(session) || hosts.get(session) !== record) return null;
+    if (!rights.every(Boolean) || !isActive(session) || hostFor(session, record.node) !== record) return null;
     return { target, record };
   }
 
@@ -850,7 +894,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
         ' --output-fields=PRIORITY,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM,MESSAGE',
       journalRows,
     );
-    return isActive(session) && hosts.get(session) === record ? rows : null;
+    return isActive(session) && hostFor(session, record.node) === record ? rows : null;
   }
 
   async function runningServices(session, requestedNode, id) {
@@ -863,7 +907,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
         target.container +
         ' --clear-env -- /usr/bin/systemctl list-units --state=running --type=service --no-pager -o json',
     );
-    if (!isActive(session) || hosts.get(session) !== record) return null;
+    if (!isActive(session) || hostFor(session, record.node) !== record) return null;
     if (!Array.isArray(units)) return { status: 'unsupported', services: [] };
     const services = units
       .filter((u) => typeof u?.unit === 'string' && u.unit.endsWith('.service') && u.sub === 'running')
@@ -877,7 +921,9 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
   }
 
   async function inspectionTarget(session, body, record) {
-    const active = () => check(isActive(session) && hosts.get(session) === record, 409, reconnect);
+    const node = body.node,
+      hostTarget = targets.get('node:' + node);
+    const active = () => check(isActive(session) && hostFor(session, record.node) === record, 409, reconnect);
     let target = hostTarget;
     if (body.type === 'lxc') {
       const access = await containerAccess(session, node, body.vmid);
@@ -908,8 +954,15 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     const keys = container ? ['node', 'type', 'vmid'] : ['node', 'type'];
     check(fields(body, keys) && keys.every((key) => Object.hasOwn(body, key)));
     check(container ? Number.isSafeInteger(body.vmid) && vmid(body.vmid) : body.type === 'node');
-    check(hostTarget && body.node === node, 403, 'This host is not configured for package checks.');
-    const record = hosts.get(session);
+    const node = body.node;
+    check(
+      typeof node === 'string' &&
+        targets.has('node:' + node) &&
+        (hostFor(session, node) || node === env.FILE_SESSION_NODE),
+      403,
+      'This host is not configured for package checks.',
+    );
+    const record = hostFor(session, node);
     check(record, 409, reconnect);
     check(!readingUpdates, 429, 'Another package check is running. Try again when it finishes.');
     readingUpdates = true;
@@ -924,29 +977,45 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     }
   }
 
+  const readFolder = createFolderReader({ check, Problem });
   let scanning = false;
   async function diskUsage(session, body) {
     check(isActive(session), 401, 'Sign in again.');
     check(session.username === 'root@pam', 403, 'Only the host administrator can scan folders.');
     const container = body?.type === 'lxc';
     const keys = container ? ['node', 'type', 'vmid', 'path'] : ['node', 'type', 'path'];
-    check(fields(body, keys) && Object.keys(body).length === keys.length);
+    check(fields(body, [...keys, 'watch', 'refresh']) && keys.every((key) => Object.hasOwn(body, key)));
+    check(!Object.hasOwn(body, 'watch') || body.watch === true);
+    check(!Object.hasOwn(body, 'refresh') || (body.watch && body.refresh === true));
     check(container ? Number.isSafeInteger(body.vmid) && vmid(body.vmid) : body.type === 'node');
     check(validPath(body.path), 400, 'Choose an absolute folder path.');
     check(!/^\/(?:dev|proc|run|sys)(?:\/|$)/.test(body.path), 403, 'Choose a folder outside system mounts.');
-    check(hostTarget && body.node === node, 403, 'This host is not configured for disk scans.');
-    const record = hosts.get(session);
+    const node = body.node;
+    check(
+      typeof node === 'string' &&
+        targets.has('node:' + node) &&
+        (hostFor(session, node) || node === env.FILE_SESSION_NODE),
+      403,
+      'This host is not configured for disk scans.',
+    );
+    const record = hostFor(session, node);
     check(record, 409, reconnect);
-    check(!scanning, 409, 'A disk scan is already running. Try again when it finishes.');
-    scanning = true;
+    // Synchronous clients keep the original single-flight API. The explorer
+    // watches one bounded job across several short, re-authorized requests.
+    if (!body.watch) {
+      check(!scanning, 409, 'A disk scan is already running. Try again when it finishes.');
+      scanning = true;
+    }
     try {
       const { target, active } = await inspectionTarget(session, body, record);
       active();
-      const usage = await scanFolder(record.client, target, body.path, { check, Problem });
+      const restricted = target.readOnly;
+      const usage = await readFolder(record, target, body);
       active();
+      check(restricted === target.readOnly, 409, 'File permissions changed. Refresh the folder.');
       return usage;
     } finally {
-      scanning = false;
+      if (!body.watch) scanning = false;
     }
   }
 
@@ -954,16 +1023,17 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
   // are passed to the shell. The results are reduced to drive information by
   // the storage API and never forwarded in full to the browser.
   async function storageFacts(session, requestedNode) {
-    const record = hosts.get(session);
+    const node = requestedNode,
+      hostTarget = targets.get('node:' + node);
+    const record = hostFor(session, node);
     if (
       !hostTarget ||
       !record ||
-      node !== requestedNode ||
       session.username !== 'root@pam' ||
       !isActive(session) ||
       !(await record.ready) ||
       !(await permitted(session, '/nodes/' + node, 'Sys.Console')) ||
-      hosts.get(session) !== record ||
+      hostFor(session, record.node) !== record ||
       !isActive(session)
     )
       return null;
@@ -977,7 +1047,7 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
         'LC_ALL=C /usr/sbin/lvs --reportformat json --units b --nosuffix -o vg_name,lv_name,lv_size,lv_attr,pool_lv,data_percent,origin',
       ),
     ]);
-    if (!isActive(session) || hosts.get(session) !== record) return null;
+    if (!isActive(session) || hostFor(session, record.node) !== record) return null;
     return { blocks: blk?.blockdevices || [], volumes: lvs?.report?.[0]?.lv || [] };
   }
 
@@ -986,6 +1056,23 @@ export function createFiles({ check, Problem, pve, env, isActive, base }) {
     prune,
     signIn,
     storageFacts,
+    hostSession,
+    configuredNodes: [...targets.values()].filter((t) => t.node && !t.container).map((t) => t.node),
+    async runStorageProbe(session, node, command) {
+      const record = hostFor(session, node);
+      check(
+        isActive(session) && session.username === 'root@pam' && record && (await record.ready),
+        403,
+        'Connect this host in Cluster first.',
+      );
+      check(
+        (await permitted(session, '/nodes/' + node, 'Sys.Console')) &&
+          isActive(session) &&
+          hostFor(session, node) === record,
+        403,
+      );
+      return readJSON(record, command, JSON.parse, 35000);
+    },
     diskUsage,
     runningServices,
     containerErrors,

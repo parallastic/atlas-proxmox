@@ -396,3 +396,63 @@ test('file disc checks refuse pending, occupied or absent hardware and unavailab
   await assert.rejects(discFixture({ ignore: true }).run('mount', discRequest), { status: 502 });
   await assert.rejects(discFixture({ deny: true }).run('mount', discRequest), { status: 403 });
 });
+
+test('account reports keep tokens and unrelated grants out and distinguish direct from inherited privileges', async () => {
+  const root = { username: 'root@pam' };
+  const rows = [
+    { userid: 'ops@pve', groups: 'site,team', tokens: ['secret'], filename: 'private', keys: 'private' },
+    { userid: 'misc@pve', groups: ['site', 'aux'] },
+  ];
+  const calls = [];
+  const view = management({
+    config: { profileEnabled: false },
+    check,
+    only: (obj, keys) => check(Object.keys(obj).every((k) => keys.includes(k))),
+    async pve(path, session) {
+      assert.equal(session, root);
+      calls.push(path);
+      if (path === '/access/users?full=1') return rows;
+      if (path === '/access/permissions?userid=ops%40pve')
+        return { '/vms/101': { 'VM.PowerMgmt': 0, 'VM.Audit': 1 } };
+      if (path === '/access/users/ops%40pve') return rows[0];
+      if (path === '/access/acl')
+        return [
+          { path: '/vms/101', type: 'user', ugid: 'ops@pve', roleid: 'Operator', propagate: 0 },
+          { path: '/', type: 'group', ugid: '@site', roleid: 'Auditor', propagate: 1 },
+          { path: '/vms/102', type: 'group', ugid: 'other', roleid: 'secret' },
+          { path: '/vms/101', type: 'token', ugid: 'ops@pve', roleid: 'secret' },
+        ];
+      throw Error('Unexpected request');
+    },
+  });
+  assert.deepEqual(await view(root, '/api/manage/users', {}), [
+    { userid: 'ops@pve', groups: ['site', 'team'], editable: false },
+    { userid: 'misc@pve', groups: ['aux', 'site'], editable: false },
+  ]);
+  assert.deepEqual(await view(root, '/api/manage/access', { userid: 'ops@pve' }), {
+    partial: false,
+    scopes: [{ path: '/vms/101', privileges: ['VM.Audit', 'VM.PowerMgmt'] }],
+    groups: ['site', 'team'],
+    assignments: [
+      { role: 'Operator', group: null, path: '/vms/101', propagate: false },
+      { role: 'Auditor', group: 'site', path: '/', propagate: true },
+    ],
+  });
+  assert.equal(calls.length, 4);
+});
+
+test('users may inspect their own effective rights, with no access to the cluster ACL or other users', async () => {
+  const { run, calls } = fixture(
+    (path) => (path === '/access/permissions?userid=tester%40pve' ? { '/': { 'Sys.Console': 0 } } : assert.fail()),
+    { profileEnabled: true },
+  );
+  for (const userid of ['a/b@pve', 'tester@pve!token', 'guest@pve/..', 1])
+    await assert.rejects(run('access', { userid }), { status: 400 });
+  await assert.rejects(run('access', { userid: 'root@pam' }), { status: 403 });
+  await assert.rejects(run('profile', { userid: 'root@pam', firstname: 'Example' }), { status: 403 });
+  assert.deepEqual(await run('access', { userid: 'tester@pve' }), {
+    partial: false,
+    scopes: [{ path: '/', privileges: ['Sys.Console'] }],
+  });
+  assert.equal(calls.length, 1);
+});

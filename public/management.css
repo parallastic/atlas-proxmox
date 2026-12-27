@@ -154,3 +154,173 @@
     padding-left: 14px;
   }
 }
+.mg-accounts {
+  container: people/inline-size;
+}
+.mg-accounts .panelhead .controls,
+.mg-filters {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.mg-filters {
+  padding: 10px 20px;
+}
+.mg-filters .filter {
+  flex: 1;
+  min-width: min(200px, 100%);
+}
+.mg-filters .select,
+.mg-filters select {
+  max-width: 100%;
+}
+.mg-filters select {
+  text-overflow: ellipsis;
+}
+.mg-accounts .mg-summary {
+  padding-bottom: 12px;
+  font-size: 0.79rem;
+}
+.mg-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 14px 20px 8px;
+}
+.mg-counts button {
+  display: block;
+  text-align: left;
+  font-size: 0.81rem;
+  font-weight: 400;
+  color: var(--dim);
+  border: 1px solid var(--line);
+  padding: 12px 15px;
+  background: var(--bg);
+  white-space: normal;
+}
+.mg-counts button[aria-pressed='true'],
+.mg-counts button:hover {
+  border-color: var(--orange);
+  background: var(--tint);
+}
+.mg-counts button strong {
+  display: block;
+  font-size: 1.32rem;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 5px;
+}
+.mg-counts button:first-child strong {
+  color: var(--green);
+}
+.mg-person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-right: 20px;
+  border-top: 1px solid var(--rule);
+}
+.mg-person:hover {
+  background: var(--hover);
+}
+.mg-person .mg-row {
+  border-top: none;
+  min-width: 0;
+  flex: 1;
+  padding-right: 7px;
+}
+.mg-person .mg-row > span {
+  min-width: 0;
+}
+.mg-person .mg-email {
+  font-size: 0.86rem;
+}
+.mg-row .mg-soon {
+  color: var(--orange);
+}
+.mg-access {
+  overflow-wrap: anywhere;
+  font-size: 0.88rem;
+}
+.mg-access .filter {
+  margin: 14px 0;
+  width: 100%;
+}
+.mg-access .mg-head strong {
+  min-width: 0;
+  flex: 1;
+}
+.mg-access .mg-section h2 {
+  margin: 0;
+}
+.mg-grant {
+  padding: 10px 0;
+  line-height: 1.5;
+}
+.mg-grant + .mg-grant {
+  border-top: 1px solid var(--rule);
+}
+.mg-grant small {
+  display: block;
+  line-height: 1.7;
+  margin-top: 3px;
+  color: var(--dim);
+  font-size: 0.8rem;
+}
+.mg-grant summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+@container people (max-width:775px) {
+  .mg-row {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 8px;
+  }
+  .mg-email {
+    display: none;
+  }
+  .mg-person {
+    padding-right: 12px;
+  }
+  .mg-filters,
+  .mg-counts {
+    padding-inline: 12px;
+  }
+}
+@container people (max-width:535px) {
+  .mg-counts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .mg-counts button {
+    padding: 9px 12px;
+  }
+  .mg-filters .filter {
+    flex-basis: 100%;
+  }
+  .mg-person .mg-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 12px;
+    gap: 6px 10px;
+  }
+  .mg-row > svg {
+    display: none;
+  }
+  .mg-row > .avatar {
+    grid-row: span 2;
+  }
+  .mg-person {
+    gap: 0;
+  }
+  .mg-row > span:nth-child(4) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+}
+.mg-profile-extras {
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}

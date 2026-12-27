@@ -400,3 +400,4 @@ export async function editMachine(g, helpers) {
     overlay.scrollTop = 0;
   };
 }
+export { sample as sampleMachineSettings };

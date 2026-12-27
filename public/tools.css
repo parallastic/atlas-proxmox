@@ -1508,3 +1508,50 @@
     display: none;
   }
 }
+
+/* Always identify the filesystem boundary. Long paths scroll independently
+   from the root shortcut so going up never changes the selected machine. */
+.ex-crumbs .ex-root {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg);
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.ex-crumbs .ex-root span {
+  color: var(--orange);
+  display: inline-block;
+  max-width: 110px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  vertical-align: bottom;
+}
+.filelist .ex-actions .ex-delete:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+}
+.filelist .ex-actions .ex-delete:disabled {
+  color: var(--dim);
+  opacity: .62;
+}
+.filelist .fileactions .ex-delete b {
+  display: none;
+}
+@container explorer (min-width:921px) {
+  .filelist:not(.ex-tiles) {
+    --action: 226px;
+  }
+  .filelist:not(.ex-tiles) .fileactions .ib.ex-delete {
+    display: inline-flex;
+    width: auto;
+    padding-inline: 8px;
+    gap: 5px;
+  }
+  .filelist:not(.ex-tiles) .fileactions .ex-delete b {
+    display: inline;
+  }
+}
+@container explorer (max-width:440px) {
+  .ex-crumbs .ex-root span {max-width: 68px;}
+  .ex-crumbs .ex-root {position:static;}
+}

@@ -46,14 +46,30 @@ function commands(target, helpers) {
     action('errors', 'Error logs', 'TriangleAlert');
     if (!source.matches('.sv-item')) action('services', 'Services', 'Activity');
     action('edit', 'Edit settings', 'Settings');
+    action('pin', helpers.isPinned?.(id) ? 'Unpin' : 'Pin to sidebar', helpers.isPinned?.(id) ? 'PinOff' : 'Pin');
+    action('folderSizes', 'Top folders…', 'Folder');
+    action('checkUpdates', 'Check packages', 'ArrowDownToLine');
+    action('grow', 'Grow disk…', 'HardDrive');
+    action('snapshot', 'Take snapshot…', 'Archive');
+    action('backup', 'Back up…', 'Database');
+    action('restore', 'Snapshots & restore…', 'History');
     action('start', 'Start…', 'Play', 'power');
     action('reboot', 'Restart…', 'RotateCw', 'power');
     action('shutdown', 'Shut down…', 'Power', 'power');
     action('reset', 'Hard reset…', 'Zap', 'power danger');
   };
-  const node = target.closest('[data-action=node][data-node]');
+  const node =
+    target.closest('[data-action=node][data-node]') ||
+    target.closest('[data-node-card]')?.querySelector('[data-action=node]');
+  const volume = target.closest('[data-volume]');
+  const boot = target.closest('.hr-boot .hr-row[data-vmid]');
+  const reportMachine = target.closest('.hr-row')?.querySelector('[data-detail]');
+  const sidebar = target.closest('aside button[data-page]');
+  const metric = target.closest('[data-action=metric]');
+  const detail = target.closest('#detail[data-machine-id]');
+  const copyRow = target.closest('[data-copy-row]');
   const drive = target.closest('.st-drive');
-  const machine = target.closest('tr[data-action="guest"], .pinlink[data-id], .sideconsole');
+  const machine = target.closest('tr[data-action="guest"], .pinlink[data-id], .sideconsole, .op-line[data-id]');
   const service = target.closest('.sv-item[data-vmid]');
   const tile = target.closest('.ac-tile');
   const list = target.closest('.filelist');
@@ -112,6 +128,20 @@ function commands(target, helpers) {
     add(button('full')?.getAttribute('aria-label') || 'Full screen', 'Scan', button('full'));
     machineActions(tile, Number(tile.dataset.acId));
     add('Close console', 'X', button('close'));
+  } else if (boot || reportMachine) {
+    const el = boot || reportMachine;
+    heading = el.querySelector('.hr-name')?.textContent || el.textContent;
+    if (boot) {
+      for (const k of ['toggle', 'earlier', 'later', 'undo']) {
+        const b = boot.querySelector('[data-boot=' + k + ']');
+        add(b?.title || k, k === 'earlier' ? 'ArrowUp' : k === 'later' ? 'ArrowDown' : 'ListRestart', b);
+      }
+    }
+    add('Open details', 'Info', reportMachine);
+    machineActions(el, Number(boot?.dataset.vmid || reportMachine?.dataset.detail));
+  } else if (detail) {
+    heading = detail.closest('dialog')?.querySelector('h2')?.textContent;
+    machineActions(detail, Number(detail.dataset.machineId));
   } else if (service) {
     heading = service.querySelector('.sv-machine strong')?.textContent;
     const toggle = service.querySelector('.sv-summary');
@@ -134,6 +164,25 @@ function commands(target, helpers) {
   } else if (node) {
     heading = node.dataset.node;
     add('Open node', 'Server', node);
+    if (helpers.goNode) {
+      const links = helpers.canReport?.()
+        ? {
+            overview: 'Overview',
+            guests: 'Containers & VMs',
+            storage: 'Storage',
+            startup: 'Startup',
+            network: 'Network',
+            firewall: 'Firewall',
+            system: 'Node services',
+            updates: 'Updates',
+            errors: 'Error logs',
+          }
+        : { overview: 'Overview', guests: 'Containers & VMs', storage: 'Storage' };
+      for (const [key, title] of Object.entries(links))
+        add(title, 'ChevronRight', node, () => helpers.goNode(node.dataset.node, key));
+      if (helpers.isMapped?.(node.dataset.node))
+        add('Host access…', 'KeyRound', node, () => helpers.connectNode(node.dataset.node));
+    }
     if (helpers.restartNode && helpers.canNode) {
       add(
         'Restart node…',
@@ -144,11 +193,47 @@ function commands(target, helpers) {
         'power danger',
       );
     }
+  } else if (volume) {
+    heading = volume.dataset.volume;
+    add('Capacity & expansion…', 'HardDrive', volume.querySelector('[data-action=capacity]'));
+    const store = Array.from(document.querySelectorAll('#diskMap [data-store]')).find(
+      (b) => b.dataset.store === heading,
+    );
+    add('Browse storage', 'FolderOpen', store);
+    if (helpers.canReport?.()) add('Host folder sizes', 'Folder', volume, helpers.showSpace);
+    add('Refresh storage', 'RefreshCw', document.querySelector('header [data-action=refresh]'));
+  } else if (metric) {
+    heading = metric.firstElementChild.textContent;
+    add('Show details', 'ChartArea', metric);
+    add('Refresh readings', 'RefreshCw', document.querySelector('header [data-action=refresh]'));
+  } else if (sidebar) {
+    heading = sidebar.querySelector('span')?.textContent;
+    add('Open page', 'ArrowRight', sidebar);
+    add('Hide from sidebar', 'EyeOff', sidebar, () => helpers.hidePage(sidebar.dataset.page));
+    add('Customize sidebar…', 'Settings', sidebar, helpers.sidebarSettings);
+  } else if (copyRow) {
+    const text = Array.from(copyRow.cells)
+      .map((c) => c.textContent)
+      .join('\t');
+    heading = copyRow.cells[0]?.textContent;
+    add('Copy row', 'Copy', copyRow, async () => {
+      try {
+        await navigator.clipboard.writeText(text);
+        helpers.toast?.('Row copied');
+      } catch {
+        helpers.toast?.('Clipboard access unavailable');
+      }
+    });
+    add('Refresh', 'RefreshCw', document.querySelector('header [data-action=refresh]'));
   } else if (drive) {
     heading = drive.querySelector('strong,h3')?.textContent || 'Storage';
     for (const button of drive.querySelectorAll('button[data-store]')) {
       const label = button.getAttribute('aria-label') || button.title || button.textContent.trim();
       if (label) add(label, 'HardDrive', button);
+      const capacity = Array.from(document.querySelectorAll('[data-volume-id]')).find(
+        (b) => b.dataset.volumeId === button.dataset.store,
+      );
+      if (capacity) add('Capacity · ' + button.dataset.store, 'HardDrive', capacity);
     }
   } else if (storage) {
     heading = storage.querySelector('button')?.title;
@@ -163,6 +248,7 @@ function commands(target, helpers) {
   } else if (account) {
     heading = account.querySelector('strong')?.textContent;
     add('Open profile', 'UserRound', account);
+    add('Access & roles', 'ShieldCheck', account.closest('.mg-person')?.querySelector('[data-mg-access]'));
     add('Switch account…', 'LogIn', account.closest('.mg-accounts')?.querySelector('[data-mg=switch]'));
   }
   return rows.length ? { rows, heading } : null;
@@ -242,9 +328,10 @@ export function installContext(helpers = {}) {
     if (
       e.defaultPrevented ||
       !t.closest ||
-      t.closest('input,textarea,select,option,[contenteditable],a,dialog,canvas') ||
+      t.closest('input,textarea,select,option,[contenteditable],a,canvas') ||
       t.closest('.ac-output')?.querySelector('.xterm-selection > *') ||
-      document.querySelector('dialog[open]')
+      (document.querySelector('dialog[open]') &&
+        !t.closest('dialog[open] .op-line[data-id],dialog[open] #detail[data-machine-id]'))
     )
       return;
     const selection = window.getSelection();

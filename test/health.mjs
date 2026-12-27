@@ -29,14 +29,12 @@ function guestPath({ node, type, vmid }, allowNode = false) {
     return '/nodes/' + node;
   }
   check(
-    ['lxc', 'qemu'].includes(type) &&
-      ['string', 'number'].includes(typeof vmid) &&
-      /^[1-9]\d{2,8}$/.test(vmid),
+    ['lxc', 'qemu'].includes(type) && ['string', 'number'].includes(typeof vmid) && /^[1-9]\d{2,8}$/.test(vmid),
   );
   return '/nodes/' + node + '/' + type + '/' + vmid;
 }
 
-function fixture(t, overrides = {}) {
+function fixture(t, overrides = {}, flags = {}) {
   const session = { username: 'root@pam', active: true };
   const calls = [],
     lxcCalls = [],
@@ -78,7 +76,7 @@ function fixture(t, overrides = {}) {
     check,
     guestPath,
     files,
-    config: { protectedIds: [102] },
+    config: { protectedIds: [102], ...flags },
     isActive: (current) => current === session && session.active,
     only: (obj, allowed) => check(Object.keys(obj).every((k) => allowed.includes(k))),
     async pve(path, current, ...args) {
@@ -382,12 +380,7 @@ test('host logging reduces tasks and structured journal fields without forwardin
 
 test('machine logs verify current node and type, isolate task IDs and only read running LXC journals', async (t) => {
   const { run, replies, calls, lxcCalls, record, files } = fixture(t, {
-    [tasks + '&vmid=101']: [
-      task,
-      { ...task, id: '202' },
-      { ...task, node: 'other' },
-      { ...task, status: 'OK' },
-    ],
+    [tasks + '&vmid=101']: [task, { ...task, id: '202' }, { ...task, node: 'other' }, { ...task, status: 'OK' }],
     [tasks + '&vmid=102']: [{ ...task, id: '102' }, task],
   });
   record('/api/health', 503);
@@ -489,4 +482,30 @@ test('errors view combines repeated journal messages and preserves pre-grouped A
   source.value = 'host';
   source.onchange();
   assert.match(root.querySelector('.hr-summary').innerHTML, /2 errors.*1 warnings.*2 groups/);
+});
+
+test('startup exposes edit versions only for eligible mapped machines on the selected node', async (t) => {
+  const digest = 'd'.repeat(40);
+  const { run, replies } = fixture(
+    t,
+    {
+      [base + '/lxc/101/config']: { onboot: 'yes', startup: 'order=0,up=7', digest },
+      [base + '/qemu/102/config']: { onboot: true, startup: 'order=1', digest },
+    },
+    { machineSettingsEnabled: true },
+  );
+  let data = await run('startup');
+  assert.equal(data.machines.length, 2);
+  assert.equal(data.machines[0].boot.digest, digest);
+  assert.equal(data.machines[0].boot.on, true);
+  assert.equal(data.machines[1].boot.digest, undefined);
+  replies[machineList] = inventory.map((g) => ({ ...g, hastate: 'started' }));
+  data = await run('startup');
+  assert.equal(data.machines[0].boot.ha, true);
+  assert.equal(data.machines[0].boot.digest, undefined);
+  replies[machineList] = inventory;
+  replies[base + '/lxc/101/config'].lock = 'backup';
+  data = await run('startup');
+  assert.equal(data.machines[0].boot.locked, true);
+  assert.equal(data.machines[0].boot.digest, undefined);
 });

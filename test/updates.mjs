@@ -132,6 +132,8 @@ test('APT candidates, exact architectures, trusted origins, held state and recen
     { name: 'docs:all', installed: '0.9', candidate: '1.0', held: false, security: false },
   ]);
   assert.equal(output.partial, true);
+  assert.match(output.issues.join(' '), /docs:all.*trusted repository/);
+  assert.match(output.issues.join(' '), /wrong:amd64.*architecture/);
   assert.equal(output.history.length, 50);
   assert.equal(output.history[0].to, '1.55');
   assert.equal(output.historyCount, 55);
@@ -140,4 +142,30 @@ test('APT candidates, exact architectures, trusted origins, held state and recen
   const current = invoke([['same', 'amd64', '1.0', '1.0']]);
   assert.equal(current.verified, true);
   assert.equal(current.packageCount, 0);
+});
+
+test('installed package lists retain entries past 3000 and show precise reasons for unverifiable checks', () => {
+  const inventory = Array.from({ length: 3600 }, (_, n) => ['pkg' + n + ':amd64', '1.' + n]);
+  const all = report({ inventory, installedCount: inventory.length });
+  assert.equal(all.verified, true);
+  assert.deepEqual(all.inventory, inventory);
+  const partial = report({
+    inventory,
+    installedCount: inventory.length,
+    issues: [
+      ['pkg2200:amd64', 'version'],
+      ['pkg12:amd64', 'lookup'],
+      ['', 'bindings'],
+      ['unsafe detail', 'version'],
+    ],
+    issueCount: 6,
+  });
+  assert.equal(partial.verified, false);
+  assert.equal(partial.inventory.length, 3600);
+  assert.match(partial.issues[0], /pkg2200:amd64.*dpkg and APT/);
+  assert.match(partial.issues[1], /pkg12:amd64.*match/);
+  assert.match(partial.issues[2], /python3-apt/);
+  assert.match(partial.issues[3], /^3 more/);
+  assert.doesNotMatch(JSON.stringify(partial.issues), /unsafe detail/);
+  assert.throws(() => report({ inventory, installedCount: inventory.length + 1 }), { status: 502 });
 });

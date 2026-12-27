@@ -795,6 +795,177 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
     await assert.rejects(send(auto, 'connect', hostTarget, root), { status: 409 });
     await assert.rejects(send(auto, 'connect', lxcTarget, root), { status: 409 });
   });
+  await t.test(
+    'a pinned secondary node gets its own host login, permissions, channels and lifetime',
+    async (t) => {
+      const pair = utils.generateKeyPairSync('ed25519');
+      const fingerprint =
+        'SHA256:' +
+        createHash('sha256')
+          .update(utils.parseKey(pair.public).getPublicSSH())
+          .digest('base64')
+          .replace(/=+$/, '');
+      const remoteFiles = new Map([[path, { attrs: attrs(6), data: Buffer.from('second') }]]);
+      const clients = new Set(),
+        remoteCommands = [];
+      let secondAuth = 0,
+        connection,
+        online = true,
+        allowed = true;
+      const otherServer = new Server({ hostKeys: [pair.private] }, (client) => {
+        clients.add(client);
+        client.on('error', () => {});
+        client.once('close', () => clients.delete(client));
+        client.on('authentication', (context) => {
+          secondAuth++;
+          if (
+            context.method === 'password' &&
+            context.username === 'root' &&
+            context.password === 'secondary-only'
+          ) {
+            connection = client;
+            context.accept();
+          } else context.reject();
+        });
+        client.on('ready', () =>
+          client.on('session', (accept) => {
+            const shell = accept();
+            shell.on('sftp', (accept) => serve(accept(), remoteFiles, {}));
+            shell.on('exec', (accept, reject, info) => {
+              remoteCommands.push(info.command);
+              const channel = accept();
+              channel.on('error', () => {});
+              channel.write(
+                JSON.stringify([{ unit: 'second.service', sub: 'running', description: 'Secondary only' }]),
+              );
+              channel.exit(0);
+              channel.end();
+            });
+          }),
+        );
+      });
+      await new Promise((resolve) => otherServer.listen(0, '127.0.0.1', resolve));
+      t.after(() => {
+        for (const c of clients) c.end();
+        otherServer.close();
+      });
+      const map = join(tmp, 'two-nodes.json');
+      const make = (hostKey = fingerprint) => {
+        writeFileSync(
+          map,
+          JSON.stringify({
+            'node:pve': { ...target, containers: [101] },
+            'node:other': { ...target, port: otherServer.address().port, hostKey, containers: [103] },
+          }),
+        );
+        return createFiles({
+          ...autoOptions,
+          env: { ...autoOptions.env, SFTP_TARGETS_FILE: map },
+          async pve(url) {
+            if (url === '/cluster/resources?type=node')
+              return [
+                { node: 'pve', type: 'node', status: 'online' },
+                { node: 'other', type: 'node', status: online ? 'online' : 'offline' },
+              ];
+            if (decodeURIComponent(url.split('path=')[1]) === '/nodes/other')
+              return { '/nodes/other': allowed ? { 'Sys.Console': 1 } : {} };
+            return hostOptions.pve(url);
+          },
+        });
+      };
+      const app = make(),
+        user = { ...root },
+        other = { ...root };
+      const secondary = { node: 'other' };
+      const status = (account = user) => app.hostSession(account, secondary);
+      const connect = () => app.hostSession(user, { ...secondary, password: 'secondary-only' });
+      const primary = { vmid: 'node:pve' },
+        extra = { vmid: 'node:other', pane: 'console-1' };
+      const run = (action, body = {}) => send(app, action, body, user);
+      const read = async (target) =>
+        Buffer.from((await run('read', { ...target, path })).data, 'base64').toString();
+      try {
+        assert.deepEqual(app.configuredNodes, ['pve', 'other']);
+        assert.equal(await app.signIn(user, 'sample'), true);
+        assert.equal((await app.hostSession(user, { node: 'pve' })).connected, true);
+        assert.equal((await status()).connected, false);
+        await run('connect', primary);
+        const original = await read(primary);
+        assert.notEqual(original, 'second');
+        assert.equal((await run('targets')).hosts[1].session, undefined);
+        assert.equal(await app.runningServices(user, 'other', 103), null);
+        assert.equal(secondAuth, 0);
+        await assert.rejects(app.hostSession(operator, secondary), { status: 403 });
+        await assert.rejects(app.hostSession(user, { node: 'unknown', password: 'sample' }), { status: 403 });
+        await assert.rejects(app.hostSession(user, { ...secondary, host: 'elsewhere' }), { status: 400 });
+        await assert.rejects(app.hostSession(user, { ...secondary, password: 'PVE:ticket' }), { status: 403 });
+        online = false;
+        await assert.rejects(connect(), { status: 409 });
+        online = true;
+        allowed = false;
+        await assert.rejects(connect(), { status: 403 });
+        allowed = true;
+        const wrong = make(hostKey);
+        await assert.rejects(wrong.hostSession(user, { ...secondary, password: 'secondary-only' }), {
+          status: 403,
+        });
+        assert.equal(secondAuth, 0, 'never submit passwords before verifying the pinned node');
+        const body = { ...secondary, password: 'secondary-only' };
+        assert.deepEqual(await app.hostSession(user, body), { connected: true });
+        assert.equal(body.password, '');
+        assert.equal(secondAuth, 1);
+        assert.equal((await status()).connected, true);
+        assert.equal((await status(other)).connected, false);
+        assert.deepEqual(
+          (await run('targets')).hosts.map((h) => [h.node, h.containers, h.session]),
+          [
+            ['pve', [101], true],
+            ['other', [103], true],
+          ],
+        );
+        await run('connect', extra);
+        assert.equal(await read(extra), 'second');
+        assert.equal(await read(primary), original);
+        await assert.rejects(run('read', { ...extra, vmid: primary.vmid, path }), { status: 409 });
+        assert.equal(await app.runningServices(user, 'other', 101), null);
+        assert.equal(await app.runningServices(user, 'pve', 103), null);
+        assert.equal(await app.runningServices(other, 'other', 103), null);
+        assert.deepEqual(
+          (await app.runningServices(user, 'other', 103)).services.map((v) => v.name),
+          ['second.service'],
+        );
+        assert.match(remoteCommands[0], /lxc-attach -n 103 /);
+        allowed = false;
+        assert.equal(await app.runningServices(user, 'other', 103), null);
+        await assert.rejects(read(extra), { status: 403 });
+        assert.equal(await read(primary), original);
+        allowed = true;
+        await run('connect', extra);
+        const closed = once(connection, 'close');
+        connection.end();
+        await closed;
+        for (let n = 0; n < 50 && (await status()).connected; n++) await new Promise((r) => setTimeout(r, 10));
+        assert.equal((await status()).connected, false);
+        assert.equal(await read(primary), original);
+        await connect();
+        assert.equal(secondAuth, 2);
+        const logout = once(connection, 'close');
+        user.expired = true;
+        app.prune();
+        await logout;
+        await assert.rejects(status(), { status: 403 });
+        assert.equal(await app.runningServices(user, 'other', 103), null);
+        await assert.rejects(read(primary), { status: 401 });
+        user.expired = false;
+        assert.equal((await status()).connected, false);
+        assert.equal((await app.hostSession(user, { node: 'pve' })).connected, false);
+        await assert.rejects(read(primary), { status: 409 });
+      } finally {
+        user.expired = true;
+        app.prune();
+      }
+    },
+  );
   await t.test('logout while permissions are being checked cancels host authentication', async () => {
     const wait = Promise.withResolvers();
     const auto = createFiles({ ...autoOptions, pve: () => wait.promise });

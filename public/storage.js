@@ -40,8 +40,7 @@ function largestFirst(field) {
   return (a, b) => compare(a, b, field) || compare(a, b, field === 'size' ? 'used' : 'size') || a.id - b.id;
 }
 const measured = (n) => Number.isFinite(n) && n >= 0;
-const ratio = (n, size) =>
-  measured(n) && measured(size) && size > 0 ? Math.min(100, (n / size) * 100) : null;
+const ratio = (n, size) => (measured(n) && measured(size) && size > 0 ? Math.min(100, (n / size) * 100) : null);
 
 function sample(machines) {
   const gib = (n) => Math.round(n * 2 ** 30);
@@ -170,9 +169,7 @@ export async function showStorage(el, helpers) {
   const displayTotal = (n) => (n.partial ? '≥ ' : '') + fmt(n.amount);
   const statusTime = (at) => {
     const when = new Date(at);
-    return when.toDateString() === new Date().toDateString()
-      ? when.toLocaleTimeString()
-      : when.toLocaleString();
+    return when.toDateString() === new Date().toDateString() ? when.toLocaleTimeString() : when.toLocaleString();
   };
   function drive(d, groups, index) {
     const p = ratio(d.used, d.size);
@@ -264,12 +261,12 @@ export async function showStorage(el, helpers) {
           <label class="filter">${i('Search', 16)}<input type="search" placeholder="Name, ID or storage" aria-label="Filter virtual disks"></label>
         </div>
         <div class="st-scroll" role="region" aria-label="Virtual disks" tabindex="0"><table><thead><tr>
-          <th>Machine</th><th>Storage</th>
+          <th>Machine</th><th>Storage</th><th>Root filesystem</th>
           <th><button type="button" data-order="used">Mapped${i('ArrowDown', 14)}</button></th>
           <th><button type="button" data-order="size">Allocated${i('ArrowDown', 14)}</button></th>
           ${helpers.examineSpace ? '<th>Inside LXC</th>' : ''}
           </tr></thead><tbody></tbody></table></div>
-        <small class="st-help">Mapped blocks are estimates and may overlap across snapshots or clones. Allocated is the configured disk size. A dash means unknown, ≥ means some measurements are missing.</small>
+        <small class="st-help">Root usage comes from running containers. Mapped blocks can include deleted data and overlap snapshots or clones. Allocated is the configured disk size. A dash means unknown, ≥ means some measurements are missing.</small>
       </details>`;
 
     const details = output.querySelector('.st-alloc');
@@ -282,10 +279,7 @@ export async function showStorage(el, helpers) {
       const index = drives.findIndex((d) => d.path === state.drive);
       const groups = perDrive[index] ?? all;
       summary.querySelector('small').textContent =
-        (state.drive || 'All storage') +
-        ' · ' +
-        groups.length +
-        (groups.length === 1 ? ' machine' : ' machines');
+        (state.drive || 'All storage') + ' · ' + groups.length + (groups.length === 1 ? ' machine' : ' machines');
       output
         .querySelectorAll('.st-inspect')
         .forEach((btn, k) => btn.setAttribute('aria-expanded', String(details.open && index === k)));
@@ -303,16 +297,24 @@ export async function showStorage(el, helpers) {
         ? 'No volumes'
         : `${displayTotal(total(selected, 'used'))} mapped · ${displayTotal(total(selected, 'size'))} allocated · ${selected.length} ${selected.length === 1 ? 'volume' : 'volumes'}`;
       for (const button of details.querySelectorAll('[data-order]')) {
-        button.parentElement.setAttribute(
-          'aria-sort',
-          button.dataset.order === state.by ? 'descending' : 'none',
-        );
+        button.parentElement.setAttribute('aria-sort', button.dataset.order === state.by ? 'descending' : 'none');
       }
-      const top = filtered[0]?.[state.by].amount;
-      function amount(row, field) {
-        const value = row[field];
-        const p = field === state.by ? ratio(value.amount, top) : null;
-        return `<td>${displayTotal(value)}${p === null ? '' : `<div class="st-column" aria-hidden="true"><b style="width:${p}%"></b></div>`}</td>`;
+      const amount = (row, field) => '<td>' + displayTotal(row[field]) + '</td>';
+      function actual(g) {
+        if (g?.type !== 'lxc' || g.status !== 'running' || !Number.isFinite(g.disk) || !(g.maxdisk > 0))
+          return '<td>—</td>';
+        const percent = ratio(g.disk, g.maxdisk);
+        return (
+          '<td class="st-real"><span>' +
+          fmt(g.disk) +
+          ' / ' +
+          fmt(g.maxdisk) +
+          ' · ' +
+          pct(percent) +
+          '</span>' +
+          bar(g.disk, g.maxdisk, 'Root filesystem') +
+          '</td>'
+        );
       }
       tbody.innerHTML =
         filtered
@@ -331,11 +333,11 @@ export async function showStorage(el, helpers) {
                   : 'Stopped';
             return `<tr ${g ? `data-action="guest" data-id="${id}"` : ''}>
         <td>${g ? `<button type="button">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 16)}<span class="name">${title}</span></button>` : title}${disks}</td>
-        <td>${stores.map(esc).join('<br>')}</td>${amount(group, 'used')}${amount(group, 'size')}
+        <td>${stores.map(esc).join('<br>')}</td>${actual(g)}${amount(group, 'used')}${amount(group, 'size')}
         ${helpers.examineSpace ? `<td>${folders}</td>` : ''}</tr>`;
           })
           .join('') ||
-        `<tr><td colspan="${helpers.examineSpace ? 5 : 4}">${q ? 'No matching machines' : 'No linked virtual disks. Check the storage files or host folders.'}</td></tr>`;
+        `<tr><td colspan="${helpers.examineSpace ? 6 : 5}">${q ? 'No matching machines' : 'No linked virtual disks. Check the storage files or host folders.'}</td></tr>`;
     }
     tbody.onclick = (event) => {
       if (event.target.closest('.st-disks')) event.stopPropagation();
@@ -343,8 +345,7 @@ export async function showStorage(el, helpers) {
       if (!button) return;
       event.stopPropagation();
       const g = machineMap.get(Number(button.dataset.lxcSpace));
-      if (active() && button.isConnected && g?.type === 'lxc' && g.status === 'running')
-        helpers.examineSpace(g);
+      if (active() && button.isConnected && g?.type === 'lxc' && g.status === 'running') helpers.examineSpace(g);
     };
     for (const button of output.querySelectorAll('[data-drive]'))
       button.onclick = () => {

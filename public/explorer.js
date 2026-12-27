@@ -190,6 +190,7 @@ export function makeExplorer({
   demo,
   readOnly = () => false,
   canDelete = () => false,
+  machineRoot = () => '',
   suffix = '',
   part = (name) => `id="${name}" data-part="${name}"`,
 }) {
@@ -237,12 +238,16 @@ export function makeExplorer({
     const parts = cwd.split('/').filter(Boolean);
     const crumbs =
       button(
-        'folder',
-        '/',
+        parts.length ? 'folder' : 'address',
+        '<span>' + esc(machineRoot()) + '</span> /',
         'ex-root',
         attr('/') +
-          ' aria-label="Root folder"' +
-          (parts.length ? '' : ' aria-current="location" title="Edit path"'),
+          ' aria-label="Root folder of ' +
+          esc(machineRoot()) +
+          '"' +
+          (parts.length
+            ? ' title="Open the root of this machine"'
+            : ' aria-current="location" title="Select the full path"'),
       ) +
       parts
         .map((part, n) => {
@@ -250,10 +255,14 @@ export function makeExplorer({
           return (
             i('ChevronRight', 13) +
             button(
-              'folder',
+              n === parts.length - 1 ? 'address' : 'folder',
               esc(part),
               'ex-segment',
-              attr(path) + (n === parts.length - 1 ? ' aria-current="location" title="Edit path"' : ''),
+              attr(path) +
+                ' title="' +
+                esc(path) +
+                '"' +
+                (n === parts.length - 1 ? ' aria-current="location"' : ''),
             )
           );
         })
@@ -265,7 +274,7 @@ export function makeExplorer({
         ${icon('up', 'ArrowUp', 'Parent directory', cwd === '/' ? 'disabled' : attr(parent(cwd)))}
         ${icon('reload', 'RefreshCw', 'Refresh folder')}
         <form ${part('browse')}>
-          <div class="ex-path">${i('FolderOpen', 17)}<div class="ex-crumbs">${crumbs}</div>${button('address', 'Edit path', 'textbtn')}${icon('copyPath', 'Copy', 'Copy folder path')}</div>
+          <div class="ex-path">${i('FolderOpen', 17)}<div class="ex-crumbs">${crumbs}</div>${icon('copyPath', 'Copy', 'Copy folder path')}</div>
           <input hidden aria-label="Current folder" name="path" value="${esc(cwd)}" autocomplete="off" spellcheck="false" required>
           <button type="submit" hidden class="thin">Go</button>
           ${icon('cancelAddress', 'X', 'Cancel path editing', 'hidden')}
@@ -278,7 +287,8 @@ export function makeExplorer({
             ? ''
             : `${button('upload', i('Upload', 16) + 'Upload', 'primary', `aria-describedby="fileDropHint${suffix}"`)}
         <input type="file" hidden multiple ${part('fileIn')} aria-label="Select files to upload">
-        ${button('mkdir', i('FolderPlus', 16) + 'New folder', 'ex-tool', 'title="New folder"')}${button('new', i('FilePlus', 16) + 'New file', 'ex-tool', 'title="New file"')}${button('clipboard', i('ClipboardPaste', 15) + 'Paste files', 'ex-tool', 'title="Paste files from this device"')}`
+        ${button('mkdir', i('FolderPlus', 16) + 'New folder', 'ex-tool', 'title="New folder"')}${button('new', i('FilePlus', 16) + 'New file', 'ex-tool', 'title="New file"')}${button('clipboard', i('ClipboardPaste', 15) + 'Paste files', 'ex-tool', 'title="Paste files from this device"')}
+        ${button('trash', i('Trash2', 15) + 'Delete', 'ex-tool ex-delete', 'disabled title="Select files to delete"')}`
         }
         <span class="ex-spacer"></span>
         <span class="ex-layout">${icon('listview', 'List', 'Details view')}${icon('gridview', 'Grid2x2', 'Icon view')}</span>
@@ -345,7 +355,7 @@ export function makeExplorer({
         ${button('open', i(image, tiles ? 40 : 19) + '<span>' + esc(f.name) + '</span><small>' + meta + '</small><time>' + (f.mtime ? new Date(f.mtime * 1000).toLocaleDateString() : '') + '</time>', 'fileline ex-' + image, key + ' title="' + esc(f.name) + '"' + (movable ? '' : ' disabled'))}
         <div class="fileactions">${regular ? icon('get', 'Download', 'Download ' + f.name, key) + icon('transfer', 'FolderInput', 'Copy ' + f.name + ' to another machine', key) + (readOnly() ? '' : icon('copy', 'Copy', 'Copy ' + f.name, key)) : ''}
         ${movable && !readOnly() ? button('move', i('MoveRight', 16), 'ib', key + ' title="Rename or move" aria-label="Rename or move ' + esc(f.name) + '"') : ''}
-        ${canDelete(f) ? button('delete', i('Trash2', 16), 'ib ex-delete', key + ' title="Delete ' + esc(f.name) + '" aria-label="Delete ' + esc(f.name) + '"') : ''}</div>
+        ${canDelete(f) ? button('delete', i('Trash2', 16) + '<b>Delete</b>', 'ib ex-delete', key + ' title="Delete ' + esc(f.name) + '" aria-label="Delete ' + esc(f.name) + '"') : ''}</div>
       </div>`;
         })
         .join('') ||
