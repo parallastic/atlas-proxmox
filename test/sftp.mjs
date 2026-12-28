@@ -590,6 +590,53 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
     }
   });
   await call('connect', creds);
+  await t.test('live limits cover SFTP lists, small writes, batches, copies and streamed uploads', async () => {
+    const transferLimits = { uploadMaxBytes: 2, listingMaxEntries: 1 };
+    const limited = createFiles({ ...opts, transferLimits });
+    const op = (action, fields) => send(limited, action, { vmid: 101, ...fields });
+    const dest = '/home/limits-test';
+    const write = () => op('write', { path: dest, data, revision: null });
+    const copy = () => op('copy', { path, destination: dest });
+    const begin = (size) => op('begin', { path: dest, size });
+    const list = () => op('list', { path: '/home' });
+    await send(limited, 'connect', creds);
+    try {
+      for (const request of [list, write, copy, () => begin(3)]) await assert.rejects(request(), { status: 413 });
+      await assert.rejects(op('create-files', {
+        path: '/home', files: [{ name: 'limits-test', data: '' }, { name: 'limits-second', data }],
+      }), { status: 413 });
+      assert.equal(files.has(dest), false);
+      const { revision } = await op('read', { path });
+      await assert.rejects(op('write', { path, data, revision }), { status: 413 });
+      transferLimits.uploadMaxBytes = 0;
+      transferLimits.listingMaxEntries = 0;
+      const { entries } = await list();
+      assert.ok(entries.length > 1);
+      transferLimits.listingMaxEntries = entries.length;
+      assert.equal((await list()).entries.length, entries.length);
+      await write();
+      assert.equal(files.get(dest).data.toString(), 'two');
+      files.delete(dest);
+      await copy();
+      assert.deepEqual(files.get(dest).data, files.get(path).data);
+      files.delete(dest);
+      const large = await begin(64 * 1024 ** 3 + 1);
+      await op('cancel', { path: dest, token: large.token });
+      await assert.rejects(begin(Number.MAX_SAFE_INTEGER + 1), { status: 413 });
+      const { token } = await begin(3);
+      const req = Readable.from([Buffer.from('abc')]);
+      req.headers = { 'content-type': 'application/octet-stream' };
+      await limited.chunk(session, '/api/file-chunk/' + token + '/0', req);
+      transferLimits.uploadMaxBytes = 2;
+      await assert.rejects(op('finish', { path: dest, token }), { status: 413 });
+      assert.equal(files.has(dest), false);
+      assert.ok(![...files.keys()].some(p => p.includes('.atlas-')));
+    } finally {
+      files.delete(dest);
+      files.delete('/home/limits-second');
+      await send(limited, 'close');
+    }
+  });
   await t.test('safe creation and refusal to replace without OpenSSH rename', async () => {
     const { revision } = await call('read', { vmid: 101, path });
     await assert.rejects(call('write', { vmid: 101, path, data, revision }), { status: 409 });

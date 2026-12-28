@@ -2,7 +2,7 @@
 
 # Get updates
 
-Click the version beside the Atlas logo or open **Preferences → Update status**. With release checks enabled, owners see **Update available** at the top of the page when a newer stable release is ready. The notice shows the installed and available versions, the last check and a link to the release notes. The **Updates** page covers [operating system packages](guide.md#package-updates) separately.
+Click the version beside the Atlas logo or open **Preferences → Maintenance → Update status**. With release checks enabled, owners see **Update available** at the top of the page when a newer stable release is ready. The notice shows the installed and available versions, the last check and a link to the release notes. The **Updates** page covers [operating system packages](guide.md#package-updates) separately.
 
 **Save open files and finish transfers first.** Restarting Atlas signs everyone out and disconnects all consoles. Your VMs and containers continue running.
 

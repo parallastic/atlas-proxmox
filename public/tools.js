@@ -3,7 +3,8 @@ import { filePlan, samePlan, countItems, reviewPaths, safeComponent, under, grou
 import { pageHelp, setDisabled } from './page-help.js';
 import { hasHostAccess, hostName, isOwner, canUseSudo, featureShortcut } from './access.js';
 import { directoryState, makeExplorer } from './explorer.js';
-import { maxEntries, maxBytes as maxUnpacked } from './archive-limits.js';
+import { defaults, personalSettings } from './personal-settings.js';
+import { checkEntryCount, formatLimit, maxDepth, maxEntries, maxBytes as maxUnpacked } from './archive-limits.js';
 import { archiveJob, archiveOptions, readArchiveStream } from './packing.js';
 import { buildDisc } from './disc.js';
 import { createManagement } from './management.js';
@@ -75,19 +76,13 @@ function createTools(helpers) {
   }
   const largeFiles = () => ssh() && !pythonReader();
   const needsStream = (file) => largeFiles() && (file?.size == null || file.size > MiB);
-  const uploadLimit = () => config().uploadMaxBytes || 64 * 1024 ** 3;
+  const optionalLimit = (value, fallback) =>
+    value === 0 ? Number.MAX_SAFE_INTEGER : Number.isSafeInteger(value) && value > 0 ? value : fallback;
+  const uploadLimit = () => optionalLimit(config().uploadMaxBytes, 64 * 1024 ** 3);
+  const clipboardLimit = () => optionalLimit(helpers.preferences?.()?.clipboardBytes, defaults.clipboardBytes);
   const maxFile = () =>
     largeFiles() ? uploadLimit() : pythonReader() ? 32768 : backend === 'vm' ? vmLimit : agent() ? 40960 : 8 * MiB;
-  const sizeLabel = () =>
-    largeFiles()
-      ? bytes(uploadLimit())
-      : pythonReader()
-        ? '32 KiB'
-        : backend === 'vm'
-          ? '1 MiB'
-          : agent()
-            ? '40 KiB'
-            : '8 MiB';
+  const sizeLabel = () => formatLimit(maxFile(), 'bytes');
   const vmBrowser = (g) =>
     g.type === 'qemu' &&
     config().vmExplorerEnabled &&
@@ -180,12 +175,17 @@ function createTools(helpers) {
 
   const decodeText = (b) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(b);
 
+  const newDirectory = () => directoryState(undefined, helpers.preferences?.());
+  const limitStamp = () => {
+    const prefs = helpers.preferences?.();
+    return [maxEntries, uploadLimit(), clipboardLimit(), prefs?.discFiles, prefs?.discBytes, prefs?.folderHistory].join('/');
+  };
   let view = directoryState(),
+    paneLimits,
     tiles = false,
+    pageLength = defaults.filePageSize,
+    selectable = [],
     discovering = false;
-  try {
-    tiles = localStorage.getItem('atlas.fileView') === 'grid';
-  } catch {}
   const canDelete = (f) =>
     ['dir', 'file'].includes(f?.type) &&
     safeComponent(f.name) &&
@@ -498,6 +498,15 @@ function createTools(helpers) {
 
   function mount(el) {
     root = el;
+    // A pane keeps its own controls until it closes. Newly opened panes
+    // take their initial values from the current account.
+    const prefs = personalSettings(helpers.preferences?.());
+    paneLimits = limitStamp();
+    pageLength = prefs.filePageSize;
+    tiles = prefs.fileView === 'grid';
+    if (prefs.fileView === 'remember') {
+      try { tiles = localStorage.getItem('atlas.fileView') === 'grid'; } catch {}
+    }
     root.addEventListener('atlas-archive', onArchive);
     window.addEventListener('beforeunload', guardUnload);
     window.addEventListener('dragover', dragFile);
@@ -608,16 +617,15 @@ function createTools(helpers) {
           return;
         }
         if (box.dataset.part === 'exAll') {
-          const keys = visibleKeys();
-          if (box.checked && keys.length > maxEntries) {
-            box.checked = false;
-            toast('Filter the folder or choose up to 100,000 files.');
+          if (box.checked && selectable.length > maxEntries) {
+            refreshSelection();
+            toast('Filter the folder or choose up to ' + formatLimit(maxEntries) + '.');
             return;
           }
-          view.selected = box.checked ? new Set(keys) : new Set();
+          view.selected = box.checked ? new Set(selectable) : new Set();
         } else if (box.checked && view.selected.size >= maxEntries) {
           box.checked = false;
-          toast('Choose up to 100,000 items.');
+          toast('Choose up to ' + formatLimit(maxEntries) + '.');
           return;
         } else if (box.checked) view.selected.add(+box.dataset.pick);
         else view.selected.delete(+box.dataset.pick);
@@ -778,7 +786,7 @@ function createTools(helpers) {
     if (gen !== version) return;
     if (disconnect) clearTransfer();
     resetReopen();
-    view = directoryState();
+    view = newDirectory();
     current = backend = connectedAs = terminalFolder = cwd = doc = listing = dragging = pendingISO = lastISO = media = null;
     queue = [];
     ids = null;
@@ -792,6 +800,22 @@ function createTools(helpers) {
   function files() {
     if (!root) return;
     if (clipboard.data && clipboard.data.user !== helpers.user?.()) clearTransfer();
+    if (!lock && paneLimits !== limitStamp()) {
+      paneLimits = limitStamp();
+      view.historyLimit(helpers.preferences?.()?.folderHistory);
+      if ($('.filelist')) {
+        $('.ex-places').innerHTML = explorer.places(cwd, view);
+        if (view.selected.size > maxEntries) {
+          view.selected.clear();
+          refreshSelection();
+          toast('Selection cleared. Choose up to ' + formatLimit(maxEntries) + '.');
+        }
+        folderHint();
+      }
+      if (disc() && $('[data-part=discHint]')) $('[data-part=discHint]').textContent = discHint();
+      if (queue.length && !agent()) showQueue();
+      showTransfer();
+    }
     if (clipboard.data && !lock && !$('.ex-transfer')) showTransfer();
     options();
     if (!current) landing();
@@ -810,6 +834,7 @@ function createTools(helpers) {
     clipboard.listeners.delete(transferChanged);
     if (!suffix && !helpers.multipleExplorers) clearTransfer();
     view = directoryState();
+    selectable = [];
     discovering = false;
     if (!helpers.management) manage.destroy?.();
     root?.replaceChildren();
@@ -909,7 +934,7 @@ function createTools(helpers) {
         current = g;
         terminalFolder = hint;
         options();
-        view = directoryState();
+        view = newDirectory();
         pendingISO = lastISO = media = null;
         cwd = doc = listing = backend = connectedAs = dragging = null;
         $('[data-part=fileGuest]').value = g.vmid;
@@ -1025,7 +1050,7 @@ function createTools(helpers) {
     }
     backend = method;
     connectedAs = elevated() ? 'root via sudo' : null;
-    view = directoryState();
+    view = newDirectory();
     cwd = doc = listing = dragging = null;
     root.querySelectorAll('[data-part=methods] button').forEach((b) => {
       b.classList.toggle('chosen', b.dataset.f === backend);
@@ -1250,6 +1275,26 @@ function createTools(helpers) {
   }
   const filesForDisc = () =>
     current?.type === 'qemu' && config().discsEnabled && !config().protectedIds?.includes(current.vmid);
+  function discLimits() {
+    const prefs = helpers.preferences?.();
+    return {
+      files: Math.min(maxEntries, optionalLimit(prefs?.discFiles, defaults.discFiles)),
+      bytes: optionalLimit(prefs?.discBytes, defaults.discBytes),
+    };
+  }
+  function discIssue(files) {
+    const limits = discLimits();
+    if (files.length > limits.files) return 'Data discs accept up to ' + formatLimit(limits.files, 'files') + '.';
+    if (files.some(f => f.size >= 4 * 1024 ** 3)) return 'Each data disc file must be smaller than 4 GiB.';
+    if (files.reduce((n, f) => n + f.size, 0) > limits.bytes)
+      return 'Data discs accept up to ' + formatLimit(limits.bytes, 'bytes') + ' in total.';
+    return '';
+  }
+  function discHint() {
+    const limits = discLimits();
+    const count = limits.files === Number.MAX_SAFE_INTEGER ? 'Unlimited file count' : 'Up to ' + formatLimit(limits.files, 'files');
+    return count + ' · ' + formatLimit(limits.bytes, 'bytes') + ' total';
+  }
   const mediaCall = (action, fields = {}) => request('/api/manage/' + action, { ...target(current), ...fields });
   const keepNotice =
     'The ISO stays on Proxmox storage after ejection. Anyone with access to the ISO can read it. Delete it manually in Proxmox when finished.';
@@ -1297,7 +1342,7 @@ function createTools(helpers) {
       ${chooser('Empty drive', 'discDrive', media.empty)}
       ${chooser('ISO storage', 'discStore', media.stores)}
       ${button('upload', i('ArrowUpFromLine', 16) + 'Choose files')}<input type="file" hidden multiple ${part('fileIn')} aria-label="Choose data disc files">
-      </div><p>Drop up to 64 files here, 512 MiB total. Open <strong>ATLAS_FILES</strong> inside the VM to copy the files from the read-only disc.</p>`
+      </div><p>Drop files here. <span ${part('discHint')}>${discHint()}</span>. Open <strong>ATLAS_FILES</strong> inside the VM to copy the files from the read-only disc.</p>`
           : `<p>${esc(note + fallback)}</p>`
       }
       <small>${keepNotice}</small></div></section>${vmBrowseHelp()}`;
@@ -1345,7 +1390,7 @@ function createTools(helpers) {
     root.querySelectorAll('.filedisc select').forEach((el) => (el.disabled = true));
     try {
       if (!pendingISO) {
-        const blob = await buildDisc(queue);
+        const blob = await buildDisc(queue, helpers.preferences?.());
         if (gen !== version) return;
         const progress = (sent, total) => {
           if (gen !== version) return;
@@ -1422,6 +1467,7 @@ function createTools(helpers) {
   }
   function folderHint() {
     $('.filelist').classList.toggle('ex-readonly', !!readOnly());
+    $('.ex-read-reason')?.remove();
     if (readOnly() && !reopen)
       $('.ex-actions').insertAdjacentHTML('afterbegin',
         `<small class="ex-read-reason" role="status">${i('LockKeyhole', 14)}<span><strong>Read only</strong> · ${readReason()}</span></small>`);
@@ -1439,10 +1485,10 @@ function createTools(helpers) {
             : 'Read only · Download files up to ' + sizeLabel() + ' each'
           : (elevated() ? 'Administrator · root via sudo · ' : current.type === 'node' ? 'Proxmox host · ' : '') +
             'Drop files or folders to upload · ' +
-            sizeLabel() +
+            (maxFile() === Number.MAX_SAFE_INTEGER ? 'Upload size unlimited' : sizeLabel() + ' each') +
             (backend === 'vm'
-              ? ' each · Edit existing files up to 32 KiB'
-              : ' each · Drag items into folders to move them');
+              ? ' · Edit existing files up to 32 KiB'
+              : ' · Drag items into folders to move them');
   }
   function focusFiles() {
     if (helpers.isActivePane && !helpers.isActivePane()) return;
@@ -1495,7 +1541,6 @@ function createTools(helpers) {
     }
     if (gen === version) toast('Folder path copied.');
   }
-  const pageLength = 250;
   let folderPage = 0, queuePage = 0, transferPage = 0;
   function pageButtons(action, page, total) {
     const first = page * pageLength, last = Math.min(first + pageLength, total);
@@ -1503,21 +1548,12 @@ function createTools(helpers) {
     return `<span class="ex-paging">${control(page - 1, 'Previous page', 'ChevronLeft')}<span>${first + 1}–${last} of ${total}</span>${control(page + 1, 'Next page', 'ChevronRight')}</span>`;
   }
   const clampPage = (page, total) => Math.max(0, Math.min(page, Math.ceil(total / pageLength) - 1));
-  const visibleKeys = () => {
-    if (windowsRoot()) return [];
-    const keys = [], query = view.query.toLowerCase();
-    listing.forEach((f, k) => {
-      if ((f.type === 'file' || f.type === 'dir') && f.name.toLowerCase().includes(query)) keys.push(k);
-    });
-    return keys;
-  };
   function refreshSelection() {
     if (!$('[data-part=entries]')) return;
-    const all = $('[data-part=exAll]'),
-      keys = visibleKeys();
-    all.checked = !!keys.length && keys.every((k) => view.selected.has(k));
+    const all = $('[data-part=exAll]');
+    all.checked = !!selectable.length && selectable.length === view.selected.size;
     all.indeterminate = !all.checked && !!view.selected.size;
-    all.disabled = !keys.length;
+    all.disabled = !selectable.length;
     for (const input of root.querySelectorAll('[data-pick]')) {
       input.checked = view.selected.has(+input.dataset.pick);
       input.closest('.filerow').classList.toggle('picked', input.checked);
@@ -1542,6 +1578,20 @@ function createTools(helpers) {
   function displayList(q, page = 0) {
     view.query = q;
     const rows = view.rows(listing);
+    // Select all matching rows across pages, never filtered-out entries.
+    // Recursive folder jobs independently fetch the complete listing.
+    selectable = [];
+    if (!windowsRoot()) {
+      for (const { f, k } of rows) if (f.type === 'file' || f.type === 'dir') selectable.push(k);
+    }
+    const hiddenCount = view.showHidden ? 0 : listing.reduce((n, f) => n + Number(f.name.startsWith('.')), 0);
+    const toggle = $('[data-f=toggleHidden]');
+    if (toggle) {
+      const label = view.showHidden ? 'Hide dotfiles' : 'Show hidden' + (hiddenCount ? ' (' + hiddenCount + ')' : '');
+      toggle.innerHTML = i(view.showHidden ? 'Eye' : 'EyeOff', 16) + label;
+      toggle.setAttribute('aria-label', label);
+      toggle.title = label + '. Folder actions include hidden files and folders.';
+    }
     $('.filelist').classList.toggle('ex-tiles', tiles);
     for (const mode of ['listview', 'gridview'])
       root
@@ -1551,7 +1601,7 @@ function createTools(helpers) {
     folderPage = clampPage(page, rows.length);
     const start = folderPage * pageLength;
     const grid = $('[data-part=entries]');
-    grid.innerHTML = explorer.items(view, rows.slice(start, start + pageLength), cwd, tiles);
+    grid.innerHTML = explorer.items(view, rows.slice(start, start + pageLength), cwd, tiles, hiddenCount);
     $('.ex-main').scrollTop = 0;
     $('[data-part=exCount]').innerHTML = rows.length > pageLength
       ? pageButtons('folderPage', folderPage, rows.length)
@@ -1560,14 +1610,12 @@ function createTools(helpers) {
   }
   function selection() {
     const files = [...view.selected].map((k) => listing[k]);
-    if (!files.length || files.length > maxEntries) throw Error('Select between 1 and 100,000 items.');
+    if (!files.length) throw Error('Select a file or folder.');
+    checkEntryCount(files.length);
     return files;
   }
-  function regular(files) {
-    if (files.some(f => f.type !== 'file')) throw Error('Choose a regular file.');
-    if (files.some((f) => !Number.isSafeInteger(f.size) || f.size < 0 || f.size > maxFile()))
-      throw Error('Choose files up to ' + sizeLabel() + ' each.');
-  }
+  const folderNotice = items => !view.showHidden && items.some(f => f.type === 'dir' || f.tree)
+    ? ' Folder actions include hidden files and folders.' : '';
   async function deleteFiles(files) {
     if (!$('[data-part=entries]') || !files.length || !files.every(canDelete))
       throw Error('Select files or folders on a writable connection.');
@@ -1595,7 +1643,7 @@ function createTools(helpers) {
       const warning = folders && ssh()
         ? ' SFTP cannot identify mount points. Check that these folders contain no mounted storage.' : '';
       if (!(await ask('Permanently delete ' + label + ' from ' + connectionLabel() +
-          '? This cannot be undone.' + warning, {
+          '? This cannot be undone.' + folderNotice(files) + warning, {
         danger: true, title: 'Delete ' + label + '?', confirmLabel: 'Delete permanently', form: reviewPaths(plan),
       }))) return;
       check();
@@ -1669,7 +1717,15 @@ function createTools(helpers) {
     const hint = extract ? 'Files will be extracted to a new folder. Existing items are kept.'
       : readOnly() ? readReason() + ' Choose a format to download a copy.'
       : 'Folders include their contents. The originals will stay here.';
-    if (!downloadZip && !(await ask(`${source} · ${connectionLabel()}\n\n${folder}\n\n${hint} Up to 100,000 items and 8 GiB unpacked.${maxFile() < maxUnpacked ? ' This connection supports ' + sizeLabel() + ' per file.' : ''}`,
+    const limits = [
+      maxEntries < Number.MAX_SAFE_INTEGER && formatLimit(maxEntries),
+      maxUnpacked < Number.MAX_SAFE_INTEGER && formatLimit(maxUnpacked, 'bytes') + ' unpacked',
+    ].filter(Boolean);
+    const summary = (limits.length ? ' Up to ' + limits.join(' and ') + '.' : '') +
+      (maxDepth < Number.MAX_SAFE_INTEGER ? ' Paths can be up to ' + formatLimit(maxDepth, 'levels') + ' deep.' : '') +
+      (maxFile() >= maxUnpacked ? '' : !largeFiles() ? ' This connection supports ' + sizeLabel() + ' per file.'
+        : readOnly() ? '' : ' Files saved here can be up to ' + sizeLabel() + ' each.');
+    if (!downloadZip && !(await ask(`${source} · ${connectionLabel()}\n\n${folder}\n\n${hint}${folderNotice(items)}${summary}`,
       { form: prompt.form, title: extract ? 'Extract archive' : 'Compress files', confirmLabel: extract ? 'Extract' : 'Compress' }))) return;
     const options = downloadZip ? { download: true, format: 'zip', name: 'Atlas-' + current.vmid + '-files' } : prompt.values();
     const job = { stopped: false, controller: new AbortController() };
@@ -1704,6 +1760,8 @@ function createTools(helpers) {
         },
         async read(name, size) {
           const path = full(name);
+          // SFTP limits writes, not source containers. Archive readers enforce
+          // the browser limits and validate extracted files before any mkdir.
           if (!largeFiles() && size > maxFile()) throw Error('This connection can read files up to ' + sizeLabel() + '.');
           if (largeFiles() && size > 8 * MiB) {
             const { token } = await remote('download', { path });
@@ -1762,7 +1820,11 @@ function createTools(helpers) {
     if (files.length > 1 || files[0].type === 'dir') return processArchive(files, false, true);
     const [file] = files;
     if (file.type === 'file' && needsStream(file)) return streamDownload(join(cwd, file.name));
-    regular(files);
+    if (file.type !== 'file') throw Error('Choose a regular file.');
+    // SFTP downloads do not use the upload cap, including small files
+    // served directly. Other readers have their own hard limits.
+    if (!Number.isSafeInteger(file.size) || file.size < 0 || (!largeFiles() && file.size > maxFile()))
+      throw Error('Choose a file with a known size within the connection limit.');
     const job = (sending = { stopped: false });
     try {
       $('[data-part=exSelection]').innerHTML =
@@ -1837,7 +1899,9 @@ function createTools(helpers) {
         list: path => remote('list', { path }), check,
         progress: text => transferProgress(job, text),
       });
-      const files = groupPlan(plan, maxFile(), uploadLimit());
+      // The clipboard buffers reads locally. The destination applies its
+      // own per-file write limit before paste, including after a policy change.
+      const files = groupPlan(plan, largeFiles() ? Number.MAX_SAFE_INTEGER : maxFile(), clipboardLimit());
       let done = 0;
       for (const item of files) for (const row of item.tree || [item]) {
         if (row.directory) continue;
@@ -1914,10 +1978,13 @@ function createTools(helpers) {
     if (readOnly()) return 'This destination is read only.';
     if (agent()) return 'By path only replaces existing files. Choose a writable folder to add copies.';
     if (disc() && files.some(f => f.tree)) return 'Use a writable folder or compress folders first for a data disc.';
+    if (entryCount(files) > maxEntries) return 'Choose up to ' + formatLimit(maxEntries) + ' including folder contents.';
+    if (files.reduce((n, f) => n + f.size, 0) > clipboardLimit())
+      return 'These items exceed the clipboard limit of ' + formatLimit(clipboardLimit(), 'bytes') + '.';
     if (disc())
-      return canMount()
+      return discIssue([...queue, ...files]) || (canMount()
         ? 'Queue these files for a data disc, then choose Upload & mount.'
-        : 'Data disc needs an empty optical drive and writable ISO storage.';
+        : 'Data disc needs an empty optical drive and writable ISO storage.');
     if (!current) return 'Choose a destination machine.';
     if (!$('.filelist')) return 'Open a writable folder to paste.';
     if (windowsRoot()) return 'Open a drive to choose a destination folder.';
@@ -1961,7 +2028,7 @@ function createTools(helpers) {
       </div>
       ${button('chooseTarget', 'Choose machine', 'thin')}
       ${issue ? '' : button('paste', i('ClipboardPaste', 15) + 'Paste here', 'primary')}
-      ${disc() && canMount() && !pendingISO && !files.some(f => f.tree) ? button('queueDisc', 'Queue for data disc', 'primary') : ''}
+      ${disc() && canMount() && !pendingISO && !files.some(f => f.tree) && !discIssue([...queue, ...files]) ? button('queueDisc', 'Queue for data disc', 'primary') : ''}
       ${icon('release', 'X', 'Clear copied files')}
     </section>`;
     const bar = $('.ex-actions');
@@ -1997,7 +2064,7 @@ function createTools(helpers) {
     const total = files.length;
     if (
       !(await approved(
-        `Copy ${entryCount(files)} ${files.some(f => f.tree) ? 'items including folders' : total === 1 ? 'file' : 'files'}?\n\nFrom ${source} · ${folder}\nTo ${connectionLabel()} · ${path}\n\n${files.slice(0, 100).map(f => f.name + (f.tree ? '/' : '')).join('\n')}${total > 100 ? '\n… and ' + (total - 100) + ' more' : ''}\n\nThe originals and any existing destination files will be kept.`,
+        `Copy ${entryCount(files)} ${files.some(f => f.tree) ? 'items including folders' : total === 1 ? 'file' : 'files'}?${folderNotice(files)}\n\nFrom ${source} · ${folder}\nTo ${connectionLabel()} · ${path}\n\n${files.slice(0, 100).map(f => f.name + (f.tree ? '/' : '')).join('\n')}${total > 100 ? '\n… and ' + (total - 100) + ' more' : ''}\n\nThe originals and any existing destination files will be kept.`,
       )) ||
       !unchanged()
     )
@@ -2094,6 +2161,7 @@ function createTools(helpers) {
 
   async function localTransfer(items, mode, folder, destination, renamed, basket) {
     const gen = version, account = helpers.user?.(), machine = current, start = cwd;
+    checkEntryCount(items.length);
     if (windowsRoot() || !browsing() || readOnly()) throw Error('Open a writable destination folder first.');
     const windows = backend === 'vm' && /^\/[a-z]:/i.test(start);
     if (windows && (destination[1]?.toLowerCase() !== folder[1]?.toLowerCase() || !/^\/[a-z]:(?:\/|$)/i.test(destination)))
@@ -2138,7 +2206,7 @@ function createTools(helpers) {
       checkDestination(destination, targets, backend === 'vm');
       const total = entryCount(targets);
       const description = total === 1 ? '1 item' : total + ' items';
-      const message = verb + ' ' + description + ' on ' + connectionLabel() + '?\n\n' +
+      const message = verb + ' ' + description + ' on ' + connectionLabel() + '?' + folderNotice(items) + '\n\n' +
         (renamed ? groups[0].path + '\n→ ' + join(destination, renamed)
           : folder + ' → ' + destination + '\n\n' + groups.slice(0, 100).map(f => f.name).join('\n') +
             (groups.length > 100 ? '\n… and ' + (groups.length - 100) + ' more' : ''));
@@ -2204,7 +2272,7 @@ function createTools(helpers) {
     <p>${esc(path)} · ${esc(guestName())}</p>
     <form ${part('relocate')} data-mode="${mode}" data-path="${esc(path)}"><label>Full destination path, including the name
     <input name="destination" value="${esc(path)}" autocomplete="off" required></label>
-    <small>Existing files and folders will be kept.${copy ? ' Up to ' + sizeLabel() + ' per file.' : ''}</small>
+    <small>Existing files and folders will be kept.${copy && maxFile() < Number.MAX_SAFE_INTEGER ? ' Up to ' + sizeLabel() + ' per file.' : ''}</small>
     <div>${button('back', 'Cancel')} <button class="primary">${copy ? 'Copy' : 'Move'}</button></div></form></section>`;
     const input = $('[data-part=relocate] input');
     input.focus();
@@ -2228,21 +2296,26 @@ function createTools(helpers) {
     return localTransfer([item], mode, cwd, parent(destination), base(destination));
   }
 
+  // Recheck existing queues when changing connections or limits. In particular,
+  // an SFTP queue may have been assembled before selecting a data disc.
+  function queueIssue(files) {
+    if ((disc() || agent()) && files.some(f => f.tree))
+      return 'Choose a writable folder or compress your folders into a file first.';
+    if (disc()) return discIssue(files);
+    if (entryCount(files) > maxEntries) return 'Queue up to ' + formatLimit(maxEntries) + ' including folder contents.';
+    if (agent() && files.length > 1) return 'Choose one VM replacement at a time.';
+    const over = files.find(file => tooLarge(file, maxFile()));
+    return over ? over.name + ' exceeds the ' + sizeLabel() + ' per-file limit.' : '';
+  }
   function stage(files) {
     if (!files.length) return;
     if (readOnly()) throw Error('This container is read only.');
-    if (disc() && [...queue, ...files].reduce((n, f) => n + f.size, 0) > 536870912)
-      throw Error('Data discs accept up to 512 MiB in total.');
-    if (agent() && queue.length + files.length > 1) throw Error('Choose one VM replacement at a time.');
-    if (disc() && queue.length + files.length > 64) throw Error('Data discs accept up to 64 files.');
-    if ((disc() || agent()) && files.some(f => f.tree))
-      throw Error('Choose a writable folder or compress your folders into a file first.');
-    if (entryCount(queue) + entryCount(files) > maxEntries) throw Error('Queue up to 100,000 items including folder contents.');
+    const issue = queueIssue([...queue, ...files]);
+    if (issue) throw Error(issue);
     const names = new Set(queue.map(f => fileKey(f.name)));
     for (const file of files) {
       if (!plainName(file.name)) throw Error('Choose files with plain filenames.');
       if (names.has(fileKey(file.name))) throw Error(file.name + ' is already in the queue.');
-      if (!disc() && tooLarge(file, maxFile())) throw Error(file.name + ' exceeds the ' + sizeLabel() + ' limit.');
       names.add(fileKey(file.name));
     }
     pendingISO = null;
@@ -2270,11 +2343,8 @@ function createTools(helpers) {
         : !!$('.filelist') && !windowsRoot() && !readOnly();
     const existing = new Set(browsing() && ready ? listing.map(f => fileKey(f.name)) : []);
     const conflicts = f => existing.has(fileKey(f.name));
-    const canSend =
-      ready &&
-      !(browsing() && queue.some(f => tooLarge(f, maxFile()))) &&
-      !queue.some(conflicts) &&
-      (!agent() || (queue.length === 1 && queue[0].size <= 40960));
+    const issue = disc() && pendingISO ? '' : queueIssue(queue);
+    const canSend = ready && !issue && !queue.some(conflicts);
     const hint = reopen
       ? 'Reconnect to keep working with your queued files.'
       : readOnly()
@@ -2283,35 +2353,33 @@ function createTools(helpers) {
           ? 'Open a drive, then choose a destination folder.'
           : doc
             ? 'Return from the editor to send files.'
-            : disc()
+            : issue || (disc()
               ? pendingISO
                 ? 'Already uploaded. Retry mounting without uploading again.'
                 : 'Use an empty CD/DVD drive to access these files in the VM.'
               : agent()
                 ? 'Replace one existing VM file up to 40 KiB.'
-                : !disc() && queue.some(f => tooLarge(f, maxFile()))
-                  ? 'Choose files up to ' + sizeLabel() + ' each or use Data disc.'
-                  : !cwd
-                    ? 'Connect to choose a destination folder.'
-                    : queue.some(conflicts)
-                      ? 'Remove duplicate names or choose another folder.'
-                      : 'Open the destination folder, then choose Upload here.';
+                : !cwd
+                  ? 'Connect to choose a destination folder.'
+                  : queue.some(conflicts)
+                    ? 'Remove duplicate names or choose another folder.'
+                    : 'Open the destination folder, then choose Upload here.');
     tray.innerHTML = `<section class="card filequeue" aria-label="Upload queue">
       <div class="filebar"><strong>${entryCount(queue)} queued · ${bytes(queue.reduce((sum, f) => sum + f.size, 0))}</strong>
       ${button('clear', 'Clear', 'textbtn')}${button('send', disc() ? (pendingISO ? 'Retry mount' : 'Upload & mount') : agent() ? 'Replace file' : 'Upload here', 'primary', canSend ? '' : 'disabled')}</div>
       ${queue.length > pageLength ? pageButtons('queuePage', queuePage, queue.length) : ''}
       <div class="fileitems">${queue.slice(queuePage * pageLength, (queuePage + 1) * pageLength).map((f, k) => `<div><span>${esc(f.name)}${f.tree ? '/ · ' + f.tree.length + ' inside' : ''}</span><small>${conflicts(f) ? 'Already exists' : bytes(f.size)}</small>${icon('remove', 'X', 'Remove ' + f.name, `data-key="${queuePage * pageLength + k}"`)}</div>`).join('')}</div>
-      <div class="filequeuefoot"><small>${hint}</small>
+      <div class="filequeuefoot"><small>${esc(hint)}</small>
       ${ready && agent() ? `<input ${part('vmDestination')} aria-label="Existing VM file to replace" placeholder="Full path to the existing VM file" autocomplete="off">` : ''}
       ${ready && browsing() ? `<strong>${esc(guestName())} → ${esc(cwd)}</strong>` : ''}</div></section>`;
   }
   async function send() {
     if (!queue.length || doc || readOnly()) return;
-    if ((disc() || agent()) && queue.some(f => f.tree)) throw Error('Use a writable folder for folder uploads.');
+    const issue = disc() && pendingISO ? '' : queueIssue(queue);
+    if (issue) throw Error(issue);
     if (disc()) return sendDisc();
     if (windowsRoot()) throw Error('Open a drive to choose a destination folder.');
-    if (!agent() && (!browsing() || !$('.filelist') || queue.some(f => tooLarge(f, maxFile()))))
-      throw Error('Choose a writable folder and files up to ' + sizeLabel() + ' each.');
+    if (!agent() && (!browsing() || !$('.filelist'))) throw Error('Choose a writable folder first.');
     const gen = version;
     const dest = agent() ? $('[data-part=vmDestination]')?.value : cwd;
     if (!dest || (agent() && !/^(\/|[a-zA-Z]:[\\/])/.test(dest)))
@@ -2319,7 +2387,6 @@ function createTools(helpers) {
     if (!agent()) checkDestination(dest, queue, backend === 'vm');
     let revision = null;
     if (agent()) {
-      if (queue.length !== 1 || queue[0].size > 40960) throw Error('Choose one file up to 40 KiB.');
       const previous = await remote('read', { path: dest });
       if (gen !== version) return;
       if (
@@ -2331,7 +2398,7 @@ function createTools(helpers) {
       revision = previous.revision;
     } else if (
       !(await approved(
-        `Upload ${entryCount(queue)} ${queue.some(f => f.tree) ? 'items including folders' : queue.length === 1 ? 'file' : 'files'} to ${guestName()}?\n\n${dest}\n\nExisting files will be kept.`,
+        `Upload ${entryCount(queue)} ${queue.some(f => f.tree) ? 'items including folders' : queue.length === 1 ? 'file' : 'files'} to ${guestName()}?${folderNotice(queue)}\n\n${dest}\n\nExisting files will be kept.`,
       ))
     )
       return;
@@ -2593,6 +2660,7 @@ function createTools(helpers) {
     const position = panel.querySelector('.ed-cursor');
     const status = panel.querySelector('.ed-state');
     const refreshCode = attachCodeEditor(panel, area, file, {
+      indentStyle: helpers.preferences?.()?.indentStyle,
       toast,
       machine: guestName,
       canEditInShell: () => ssh() && ['node', 'lxc'].includes(current?.type),
@@ -2771,6 +2839,7 @@ function createTools(helpers) {
         'copyPath',
         'gridview',
         'listview',
+        'toggleHidden',
         'sort',
         'disconnect',
         'bridge',
@@ -2827,6 +2896,10 @@ function createTools(helpers) {
         return displayList(view.query, folderPage);
       case 'sort':
         view.sort(d.order);
+        return displayList(view.query);
+      case 'toggleHidden':
+        view.showHidden = !view.showHidden;
+        view.selected.clear();
         return displayList(view.query);
       case 'deselect':
         view.selected.clear();
@@ -2959,17 +3032,22 @@ function createTools(helpers) {
           throw Error('Edits to existing VM files are limited to 32 KiB.');
         if (backend === 'agent' && content.length > 40960) throw Error('QEMU agent limit is 40 KiB.');
         if (content.length > 1048576) throw Error('Text editor limit is 1 MiB.');
-        const review = await reviewSave(file, val, guestName(), ssh());
+        if (ssh() && content.length > uploadLimit())
+          throw Error('The draft exceeds the ' + sizeLabel() + ' SFTP transfer limit.');
+        const review = await reviewSave(file, val, guestName(), ssh(), helpers.preferences?.()?.backupEdits === true);
         if (!review || gen !== version || file !== doc || !area.isConnected) return;
         if (file.locked || area.readOnly || readOnly()) throw Error('Write access changed. Check the connection.');
         if (val !== area.value) throw Error('The text changed. Review it and save again.');
+        if (review.backup && file.size > uploadLimit())
+          throw Error('The original exceeds the ' + sizeLabel() + ' SFTP transfer limit. Download a backup before saving.');
         const data = encode(content);
         area.readOnly = file.saving = true;
         file.refresh();
         try {
           if (review.backup) {
             try {
-              await remote('copy', { path, destination: review.backup });
+              const result = await remote('copy', { path, destination: review.backup });
+              if (result?.ok !== true) throw Error('The server did not confirm the backup.');
             } catch (error) {
               throw Error(`Original not replaced. Check the backup at ${review.backup}. ${error.message}`);
             }

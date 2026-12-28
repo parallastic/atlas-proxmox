@@ -1,19 +1,18 @@
-import { maxEntries } from './archive-limits.js';
-import { safeComponent } from './file-tree.js';
+import { checkEntryCount } from './archive-limits.js';
+import { safeComponent, checkTransferPath } from './file-tree.js';
 
 const unreadable = () => Error('Could not read the entire selection. Check access and choose it again.');
 function child(parent, name) {
   if (!safeComponent(name)) throw Error('Choose files and folders with safe names.');
-  return parent ? parent + '/' + name : name;
+  const path = parent ? parent + '/' + name : name;
+  checkTransferPath('/' + path);
+  return path;
 }
 
 // Keep the actual File references. Walking a directory must not load its bytes.
 function selection(progress) {
   const roots = new Map(), paths = new Map();
-  function room(count) {
-    if (paths.size + count > maxEntries)
-      throw Error('Choose up to 100,000 items including folders and their contents.');
-  }
+  const room = count => checkEntryCount(paths.size + count);
   function add(path, kind, contents) {
     if (paths.has(path)) {
       if (kind === 'parent' && paths.get(path)) return;
@@ -44,10 +43,14 @@ function selection(progress) {
 
 // A directory input reports only files. Reconstruct shared parents once.
 export function pickedFolders(files) {
+  checkEntryCount(files.length);
   const plan = selection();
   for (const file of files) {
-    const parts = file?.webkitRelativePath?.split('/');
-    if (!parts || parts.length < 2) throw Error('Folder paths are missing. Try dropping the folder instead.');
+    const relative = file?.webkitRelativePath;
+    if (typeof relative !== 'string' || !relative.includes('/'))
+      throw Error('Folder paths are missing. Try dropping the folder instead.');
+    checkTransferPath('/' + relative);
+    const parts = relative.split('/');
     let path = '';
     for (const part of parts.slice(0, -1)) {
       path = child(path, part);
@@ -64,6 +67,7 @@ export async function droppedItems(dataTransfer, check = () => {}, progress) {
   check();
   // DataTransfer is protected once the event returns. Capture every top-level
   // handle and the plain file fallback before yielding to the first reader.
+  checkEntryCount(dataTransfer.files?.length);
   const files = Array.from(dataTransfer.files || []);
   const entries = Array.from(dataTransfer.items || [])
     .filter((item) => item.kind !== 'string')

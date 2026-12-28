@@ -82,12 +82,14 @@ export function createUploads({
   request,
   config,
   stores,
+  preferences,
   currentNode,
   refresh,
   modal,
   overlay,
   empty,
 }) {
+  const pageSize = () => preferences?.().storagePageSize ?? 50;
   let section,
     node = '',
     storage = '',
@@ -96,7 +98,7 @@ export function createUploads({
     type = '',
     files = [],
     visible = [],
-    shown = 50;
+    shown = pageSize();
   let epoch = 0,
     loading = false,
     lastLoad = 0,
@@ -182,7 +184,7 @@ export function createUploads({
     epoch++;
     files = [];
     visible = [];
-    shown = 50;
+    shown = pageSize();
     type = '';
     query = '';
     lastLoad = 0;
@@ -426,7 +428,7 @@ export function createUploads({
     } else if (!removal && store && enabled() && available(store) && types.length) {
       const extensions = types.map((k) => kinds[k][2]).join(',');
       content = `<div class="up-drop">${i('ArrowUpFromLine', 20)}<div class="up-info"><strong>Drop a file to ${esc(storage)}</strong>
-        <small>${types.map(kind).join(' · ')} · Up to ${bytes(cap())}</small></div>
+        <small>${types.map(kind).join(' · ')} · ${cap() === 0 ? 'No Atlas size cap' : 'Up to ' + bytes(cap())}</small></div>
         <input type="file" aria-label="Upload file" hidden accept="${extensions}">
         ${action('browse', 'Choose file', 'thin')}</div>`;
     } else if (!removal && store && available(store)) {
@@ -475,7 +477,8 @@ export function createUploads({
           '.',
         true,
       );
-    if (!file.size || file.size > cap())
+    if (!file.size) return tell('Select a nonempty file.', true);
+    if (cap() !== 0 && file.size > cap())
       return tell('Select a nonempty file up to ' + bytes(cap()) + '.', true);
     if (file.size + 256 * 1024 ** 2 > (store.avail ?? store.maxdisk - store.disk))
       return tell('Leave at least 256 MiB available on this storage after upload.', true);
@@ -498,6 +501,8 @@ export function createUploads({
         'Use letters, numbers, hyphens, underscores or dots and keep the original file type.',
         true,
       );
+    if (cap() !== 0 && file.size > cap())
+      return tell('The upload limit changed. Choose a file up to ' + bytes(cap()) + '.', true);
     if (files.some((f) => fileName(f).toLowerCase() === filename.toLowerCase()))
       return tell('That name already exists. Choose another filename.', true);
     t.stage = 'checking';
@@ -600,7 +605,7 @@ export function createUploads({
       case 'remove':
         return deleteFile(visible[Number(trigger.closest('[data-row]').dataset.row)]);
       case 'more':
-        shown += 50;
+        shown += pageSize();
         paintRows();
         break;
       case 'reload':
@@ -620,7 +625,7 @@ export function createUploads({
   function onInput({ target }) {
     if (target.type === 'search') {
       query = target.value;
-      shown = 50;
+      shown = pageSize();
       paintRows();
     }
     if (target.dataset.field === 'filename' && transfer?.stage === 'ready') transfer.filename = target.value;
@@ -629,7 +634,7 @@ export function createUploads({
     if (target.type === 'file') choose(target.files);
     if (target.dataset.field === 'type') {
       type = target.value;
-      shown = 50;
+      shown = pageSize();
       paintRows();
     }
     if (target.dataset.field === 'storage') {
@@ -669,5 +674,7 @@ export function createUploads({
     section.scrollIntoView({ block: 'start' });
     picker.focus({ preventScroll: true });
   }
-  return { render, destroy, browse };
+  return { render, destroy, browse, limitsChanged() {
+    if (section?.isConnected) paintTransfer();
+  } };
 }

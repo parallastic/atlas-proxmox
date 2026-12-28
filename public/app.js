@@ -1,3 +1,6 @@
+import { openPreferences, preferencesDirty, leavePreferences } from './preferences.js';
+import { personalSettings } from './personal-settings.js';
+import { applyArchiveLimits } from './archive-limits.js';
 import { createPersonalWorkspace } from './workspace.js';
 import { reviewRestart } from './restart.js';
 import { showPreviousOperations } from './package-batch.js';
@@ -37,7 +40,8 @@ const $ = (s) => document.querySelector(s),
 
 const machineBusy = (dialog) => editorBusy(dialog) || provisionBusy(dialog);
 const machineDirty = (dialog) => editorDirty(dialog) || provisionDirty(dialog);
-const canLeaveMachine = async (dialog) => (await canLeaveEditor(dialog)) && canLeaveProvision(dialog);
+const canLeaveMachine = async (dialog) =>
+  (await leavePreferences(dialog)) && (await canLeaveEditor(dialog)) && canLeaveProvision(dialog);
 const esc = (v) =>
   String(v ?? '').replace(
     /[&<>"']/g,
@@ -160,6 +164,15 @@ let filters = defaults();
 function defaults() {
   return { search: '', kind: 'all', state: 'all', order: 'vmid', dir: 1, cpuUnit: 'guest', memUnit: 'percent' };
 }
+const colors = window.matchMedia?.('(prefers-color-scheme: light)');
+let followSystem = read('systemTheme', false) === true;
+if (followSystem) light = !!colors?.matches;
+colors?.addEventListener?.('change', () => {
+  if (!followSystem) return;
+  light = colors.matches;
+  theme();
+  if (user) shell();
+});
 function theme() {
   document.documentElement.dataset.theme = light ? 'light' : 'dark';
   save('light', light);
@@ -247,7 +260,15 @@ function setCapacity(rows) {
   }
 }
 const activity = trackActivity({ request, login, read, save });
+let personalOptions = personalSettings();
+function applyPersonal(settings) {
+  personalOptions = personalSettings(settings);
+  applyArchiveLimits(personalOptions);
+  document.documentElement.toggleAttribute('data-reduce-motion', personalOptions.reduceMotion);
+}
+const preferenceKey = () => 'preferences.' + user;
 const helpers = {
+  preferences: () => personalOptions,
   canEditorConsole(g) {
     if (!g || helpers.consoleCapacityReason(g)) return false;
     if (g.type === 'node') return !!helpers.canHostShell(g.node);
@@ -386,6 +407,8 @@ const helpers = {
   fileNavChanged,
   consoleSelected,
   uploadDisc: (options) => {
+    if (config.uploadMaxBytes && options.blob.size > config.uploadMaxBytes)
+      throw Error('The completed ISO, including headers, exceeds the ' + bytes(config.uploadMaxBytes) + ' upload limit.');
     const account = user;
     return uploadDisc((path, body) => {
       if (!account || user !== account) throw Error('Account changed. Transfer stopped.');
@@ -899,6 +922,7 @@ function login(error = '', two = false) {
   clearInterval(timer);
   seq++;
   user = '';
+  applyPersonal();
   webOverride = '';
   // Forget all capabilities and target names before rendering a new form.
   ipIndex.clear();
@@ -1036,6 +1060,9 @@ function start(username, fresh = false) {
     }
   }
   user = username;
+  applyPersonal(read(preferenceKey(), null));
+  period = personalOptions.chartPeriod;
+  mode = personalOptions.chartMode;
   webOverride = webOrigin(read(webKey(), ''));
   activity.start(username, fresh);
   releases.start();
@@ -1383,6 +1410,13 @@ const featureOptions = {
   accounts: ['User accounts', 'userAdminEnabled', 'ENABLE_USER_ADMIN=1'],
   browse: ['Browse VM', 'vmExplorerEnabled', 'ENABLE_VM_EXPLORER=1'],
   extra: ['Extra LXC shells', 'independentShellEnabled', 'ENABLE_EXTRA_SHELLS=1'],
+  workspace: ['Remember layout', 'persistWorkspace', 'PERSIST_WORKSPACE=1'],
+  discs: ['VM data discs', 'discsEnabled', 'ENABLE_FILE_DISCS=1 and ENABLE_UPLOAD=1'],
+  notes: ['Machine notes', 'notesEnabled', 'ENABLE_NOTES=1'],
+  profile: ['Account profile', 'profileEnabled', 'ENABLE_PROFILE=1'],
+  agent: ['VM agent files', 'agentFilesEnabled', 'ENABLE_AGENT_FILES=1'],
+  rollback: ['Snapshot rollback', 'rollbackEnabled', 'ENABLE_ROLLBACK=1, ENABLE_SNAPSHOT=1 and ENABLE_POWER=1'],
+  grow: ['Storage growth', 'growEnabled', 'ENABLE_STORAGE_GROW=1'],
   media: ['Delete media', 'mediaDeleteEnabled', 'ENABLE_MEDIA_DELETE=1'],
 };
 function featureSettings() {
@@ -1401,6 +1435,10 @@ function featureHelp(key) {
   const notes = {
     shell: 'Enable Consoles too. Ask root to check Allow Proxmox node shells under Preferences → Host access.',
     extra: 'Extra shells require a mapped container and an active root connection to its host.',
+    discs: 'Enable Uploads too. Mounting requires ISO storage and an empty virtual optical drive.',
+    rollback: 'This can permanently replace current guest data. It requires Power controls and Snapshots.',
+    agent: 'This allows privileged guest file access by path. Enable the QEMU agent on the VM first.',
+    grow: 'Disk growth cannot be undone. Enable Machine settings too for guest disks.',
     browse: 'Enable Consoles and the QEMU guest agent and start the agent inside the VM.',
     restart: 'Enable Power controls too. Restarting the node interrupts all of its guests.',
     machines: 'Combined with Power controls this lets owners delete eligible stopped machines after confirmation.',
@@ -1409,7 +1447,8 @@ function featureHelp(key) {
     <h3>Native LXC</h3><p>${config.nativeLxc ? 'Inside the Atlas container' : 'From an updated Atlas source directory inside the Atlas container'}, run the command as root. Select <strong>${name}</strong> and review the change before confirming.</p>
     ${featureShortcut(helpers)}
     <h3>Docker Compose</h3><p>In the project’s <code>.env</code>, set <code>${flags}</code> and recreate the Atlas service.</p>
-    <p>Restarting Atlas disconnects open consoles. Proxmox permissions and machine protections still apply.</p>`);
+    <p>Restarting Atlas disconnects open consoles. Proxmox permissions and machine protections still apply.</p>
+    ${btn('settings', 'Back to preferences', 'thin')}`);
 }
 function createActions() {
   if (!canReport()) return '<div class="create-actions"><small class="access-note">' + i('LockKeyhole', 13) +
@@ -2179,74 +2218,35 @@ function togglePin(id) {
   render(true);
 }
 function settings() {
-  const idleOptions = new Map([
-    [5, '5 minutes'],
-    [10, '10 minutes'],
-    [15, '15 minutes'],
-    [30, '30 minutes'],
-    [45, '45 minutes'],
-    [60, '1 hour'],
-    [90, '90 minutes'],
-    [120, '2 hours'],
-    [240, '4 hours'],
-    [480, '8 hours'],
-    [720, '12 hours'],
-    [1440, '24 hours'],
-    [0, 'Never'],
-  ]);
-  const idleValue = helpers.idleMinutes?.() ?? 60;
-  const fileNodes = canReport() ? nodes() : [];
-  const named = canHost() && user !== 'root@pam';
-  const access = named
-    ? `<div class="setting">Host access<span>${isOwner(helpers) ? 'Atlas owner' : canUseSudo(helpers) ? 'Operator' : 'Linux login'} · ${esc(user)}</span></div>
-    <p>Host files and folder scans use your Linux permissions. ${canUseSudo(helpers) ? 'Atlas uses sudo for approved container operations.' : 'Sudo is off for this account.'}${isOwner(helpers) ? ' Choose Administrator files in the host explorer for elevated access.' : ''}</p>`
-    : '';
-  modal(
-    'Preferences',
-    `<div class="setting">Refresh interval${select('interval', 'Manual', refreshOptions, interval || 'all')}</div>
-    <p>Live checks every second. Connected Linux hosts can report CPU and RAM directly for the node and LXCs. VMs and other hosts use Proxmox readings, which may repeat. History uses slower samples. Outside Live, console meters check every five seconds. Refresh Storage and Services manually.</p>
-    <div class="setting"><label for="idleMinutes">Sign out when idle</label><div class="select">
-      <select id="idleMinutes" aria-label="Sign out when idle">${Array.from(idleOptions, ([minutes, label]) => `<option value="${minutes}"${minutes === idleValue ? ' selected' : ''}>${label}</option>`).join('')}</select>${i('ChevronDown', 14)}
-    </div></div>
-    <p>This browser remembers your choice for this account. Only your input resets the timer. Console output and automatic refreshes don’t count. Even with Never, sessions end after 24 hours. Proxmox, the proxy or an Atlas restart can sign you out sooner.</p>
-    <div class="personal-tools">${btn('groups','Machine groups','thin')}${isOwner(helpers) ? btn('alerts','Alerts &amp; maintenance','thin') : ''}${btn('diagnostics','Diagnostics','thin')}</div>
-    <form class="setting proxmox-web" id="webLink">
-      <label for="proxmoxWeb">Proxmox web URL</label>
-      <input id="proxmoxWeb" name="web" type="text" inputmode="url" autocomplete="off" spellcheck="false" maxlength="512"
-        value="${esc(proxmoxWeb())}" placeholder="https://pve.example.net" aria-describedby="webHint webFeedback">
-      <button type="submit" class="thin">Save URL</button>
-      <button type="button" class="textbtn" data-default>Reset</button>
-      <small id="webHint">Used by Open in Proxmox and the sidebar on this browser. The API connection stays the same.</small>
-      <small id="webFeedback" role="status"></small>
-    </form>
-    <div class="setting">Appearance${btn('theme', i(light ? 'Sun' : 'Moon') + (light ? 'Light' : 'Dark'), 'thin')}</div>
-    <div class="setting">Sidebar pages${btn('pages', 'Customize', 'thin')}</div>
-    ${user === 'root@pam' && config.hostPolicyEnabled ? `<div class="setting">Host access${btn('hostAccess', 'Manage accounts', 'thin')}</div>` : access}
-    ${canHost() && config.hostSignInEnabled && (config.configuredNodes?.length || config.automaticNodes?.length)
-      ? `<div class="setting">Node sign-in${btn('hostSignIn', 'Manage', 'thin')}</div>` : ''}
-    ${fileNodes.length ? `<form class="setting" id="fileSetup">
-      <label for="fileSetupNode">File access</label>
-      <div class="select"><select id="fileSetupNode" aria-label="File access node">
-        ${fileNodes.map(({ node }) => `<option value="${esc(node)}"${node === currentNode ? ' selected' : ''}>${esc(node)}</option>`).join('')}
-      </select>${i('ChevronDown', 14)}</div>
-      <button type="submit" class="thin">Setup guide</button>
-    </form>` : ''}
-    ${canReport() ? featureSettings()
-      : `<div class="setting">Power controls<span>${config.powerEnabled ? 'Enabled' : 'Disabled'}</span></div>`}
-    ${canReport() && config.filePermissionsEnabled ? `<div class="setting">File permissions${btn('filePermissions', 'Manage access', 'thin')}</div>` : ''}
-    <div class="setting">Clear pinned items${btn('unpin', 'Clear pins', 'thin')}</div>
-    <p>Press Ctrl+K or ⌘K to find a page, node, container or VM.</p>
-    ${canReport() ? `<div class="setting">Atlas v${atlasVersion}${btn('atlasRelease', 'Update status' + i('ChevronRight', 14), 'thin')}</div>` : `<p class="version">Atlas ${atlasVersion}</p>`}`,
-  );
-  const fileSetup = overlay.querySelector('#fileSetup');
-  if (fileSetup) fileSetup.onsubmit = e => {
-    e.preventDefault();
-    showNodeSetup(fileSetup.elements.fileSetupNode.value, helpers);
-  };
+  openPreferences(helpers, {
+    desk, interval, refreshOptions, featureSettings, atlasVersion, web: proxmoxWeb(),
+    theme: followSystem ? 'system' : light ? 'light' : 'dark',
+    setTheme(value) {
+      followSystem = value === 'system';
+      save('systemTheme', followSystem);
+      light = followSystem ? !!colors?.matches : value === 'light';
+      theme();
+      shell();
+    },
+    filesBusy: () => mainTools.filesBusy() || panels.filesBusy(),
+    savePersonal(patch) {
+      // Keep unrelated edits made in other tabs. Apply only this tab's
+      // choices here so another tab cannot change a running job's limits.
+      const stored = personalSettings({ ...personalSettings(read(preferenceKey(), personalOptions)), ...patch });
+      applyPersonal({ ...personalOptions, ...patch });
+      save(preferenceKey(), stored);
+      if (Object.keys(patch).some(key => key.startsWith('max') || key.startsWith('disc') ||
+          key === 'folderHistory' || key === 'clipboardBytes')) refreshFileViews();
+      return JSON.stringify(read(preferenceKey(), null)) === JSON.stringify(stored);
+    },
+    transfersChanged() { uploads.limitsChanged(); refreshFileViews(); },
+    setupNode: name => showNodeSetup(name, helpers),
+  });
   const web = overlay.querySelector('#webLink');
   const field = web.elements.web;
   const feedback = web.querySelector('#webFeedback');
   field.oninput = () => {
+    web.toggleAttribute('data-dirty', field.value !== proxmoxWeb());
     field.removeAttribute('aria-invalid');
     feedback.textContent = '';
   };
@@ -2261,6 +2261,7 @@ function settings() {
     }
     webOverride = value === config.nativeUrl ? '' : value;
     save(webKey(), webOverride);
+    web.removeAttribute('data-dirty');
     field.removeAttribute('aria-invalid');
     field.value = proxmoxWeb();
     feedback.textContent = read(webKey(), null) !== webOverride ? 'Applied for this session. Browser storage is unavailable.'
@@ -2270,21 +2271,6 @@ function settings() {
   web.querySelector('[data-default]').onclick = () => {
     field.value = '';
     web.requestSubmit();
-  };
-  const idle = overlay.querySelector('#idleMinutes');
-  idle.onchange = async () => {
-    if (!idle.value || !idleOptions.has(Number(idle.value)) || !idle.isConnected) return;
-    idle.disabled = true;
-    try {
-      await helpers.setIdleMinutes(Number(idle.value));
-    } catch (err) {
-      if (idle.isConnected) {
-        idle.value = String(helpers.idleMinutes());
-        toast(err.message || 'Could not update the idle timer.');
-      }
-    } finally {
-      idle.disabled = false;
-    }
   };
 }
 function taskDetail(t) {
@@ -3050,7 +3036,7 @@ overlay.onclose = () => {
   else overlay.replaceChildren();
 };
 overlay.oncancel = (e) => {
-  if (machineBusy(overlay) || machineDirty(overlay)) {
+  if (preferencesDirty(overlay) || machineBusy(overlay) || machineDirty(overlay)) {
     e.preventDefault();
     canLeaveMachine(overlay).then((ok) => {
       if (ok) overlay.close();
@@ -3059,6 +3045,7 @@ overlay.oncancel = (e) => {
 };
 window.addEventListener('beforeunload', (e) => {
   if (
+    preferencesDirty(overlay) ||
     machineDirty(overlay) ||
     machineBusy(overlay) ||
     helpers.startupDrafts.size ||
@@ -3155,6 +3142,7 @@ document.addEventListener('click', async (e) => {
   const d = b.dataset,
     id = d.action === 'jumpConsole' || d.action === 'closeConsole' ? d.id : Number(d.id),
     a = d.action;
+  if (a !== 'close' && b.closest('.preferences') && preferencesDirty(overlay) && !await leavePreferences(overlay)) return;
   if (!['nav', 'toggleConsoles', 'closeConsole', 'dockOptions', 'toggleConsoleTree'].includes(a)) {
     $('.layout')?.classList.remove('open');
     updateNavigation({ mobileOpen: false });
@@ -3192,6 +3180,8 @@ document.addEventListener('click', async (e) => {
       login();
       break;
     case 'theme':
+      followSystem = false;
+      save('systemTheme', false);
       light = !light;
       theme();
       if (!user) {

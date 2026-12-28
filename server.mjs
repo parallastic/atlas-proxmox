@@ -20,7 +20,7 @@ import { createStorage } from './src/storage.mjs';
 import { createConsole } from './src/console.mjs';
 import { createVmFiles } from './src/vm-files.mjs';
 import { createTerminal } from './src/terminal.mjs';
-import { createTransfers } from './src/transfers.mjs';
+import { createTransferLimits, createTransfers } from './src/transfers.mjs';
 import { createFiles } from './src/sftp.mjs';
 import { management } from './src/manage.mjs';
 import { createHash, randomBytes } from 'node:crypto';
@@ -48,6 +48,7 @@ const assets = new Map([
     'operations.css',
     'recovery.css',
     'file-permissions.css',
+    'preferences.css',
     'motion.css',
     'explorers.css',
     'overview-nodes.css',
@@ -98,6 +99,8 @@ const assets = new Map([
     'recovery.js',
     'release.js',
     'file-permissions.js',
+    'preferences.js',
+    'personal-settings.js',
     'panels.js',
     'machine.js',
     'context.js',
@@ -327,6 +330,7 @@ export function createAtlas(env = process.env) {
   Object.defineProperty(config, 'nodeShellEnabled', { enumerable: true, get: () => authority.shell });
   const options = {
     authority,
+    transferLimits: createTransferLimits({ env, check, isActive }),
     revokeSessions(username, keepSession) {
       for (const [key, s] of sessions) if (s.username === username && s !== keepSession) idle.remove(key);
       sweep();
@@ -443,7 +447,6 @@ export function createAtlas(env = process.env) {
     fileSessionEnabled: files.sessionEnabled,
     uploadEnabled: transfers.enabled,
     discsEnabled: transfers.enabled && env.ENABLE_FILE_DISCS === '1',
-    uploadMaxBytes: transfers.maxBytes,
   });
   const sweep = () => {
     consoles.prune();
@@ -481,6 +484,7 @@ export function createAtlas(env = process.env) {
       const batchReason = packageBatchReason(viewer, config, env);
       return {
         ...config,
+        ...options.transferLimits.view(viewer),
         atlasVersion,
         packageBatchEnabled: !batchReason,
         packageBatchReason: batchReason,
@@ -651,6 +655,8 @@ export function createAtlas(env = process.env) {
       }
       if (method === 'POST' && path === '/api/file-access')
         return await files.access(session, await jsonBody(req));
+      if (route === 'POST /api/transfer-limits')
+        return options.transferLimits.handle(session, await jsonBody(req, 1024));
       if (route === 'POST /api/disk-growth') return await diskGrowth(session, await jsonBody(req));
       if (route === 'POST /api/recovery') return await recovery(session, await jsonBody(req));
       if (route === 'POST /api/addresses') return await addresses(session, await jsonBody(req, 1024));

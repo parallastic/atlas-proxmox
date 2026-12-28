@@ -1,8 +1,16 @@
-import { maxEntries } from './archive-limits.js';
+import { checkEntryCount } from './archive-limits.js';
 
 export function safeComponent(name) {
   return typeof name === 'string' && name.trim() && name !== '.' && name !== '..' &&
     name.isWellFormed() && !/[\\/\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069\ufffd]/u.test(name);
+}
+
+// The longest supported remote path is 4,096 UTF-8 bytes. Stop recursive
+// scans at this boundary even if the optional item cap is off.
+const encoder = new TextEncoder();
+export function checkTransferPath(path) {
+  if (path.length > 4096 || (path.length * 3 > 4096 && encoder.encode(path).length > 4096))
+    throw Error('The file path is too long. Choose a shorter path.');
 }
 
 export function under(path, root, windows = false) {
@@ -20,7 +28,7 @@ export async function filePlan(folder, items, { list, check, progress, deleting 
   const plan = [];
   async function walk(rows, from) {
     if (!Array.isArray(rows)) throw Error('Missing folder listing. Refresh before retrying.');
-    if (rows.length + plan.length > maxEntries) throw Error('Select up to 100,000 items including folder contents.');
+    checkEntryCount(rows.length + plan.length);
     const seen = new Set();
     for (const item of rows) {
       check();
@@ -29,7 +37,8 @@ export async function filePlan(folder, items, { list, check, progress, deleting 
       seen.add(item.name);
       const relative = from ? from + '/' + item.name : item.name;
       const path = (folder === '/' ? '' : folder) + '/' + relative;
-      if (plan.length >= maxEntries) throw Error('Select up to 100,000 items including folder contents.');
+      checkTransferPath(path);
+      checkEntryCount(plan.length + 1);
       if (!['file', 'dir'].includes(item.type))
         throw Error('Links and special entries are unsupported. Check ' + path + '.');
       const directory = item.type === 'dir';
@@ -66,7 +75,7 @@ export function countItems(plan) {
     folders && (folders + (folders === 1 ? ' folder' : ' folders'))].filter(Boolean).join(' and ');
 }
 
-// Do not insert a 100,000-line string into the dialog. All paths, including
+// Do not insert the entire selection into the dialog. All paths, including
 // hidden files and empty directories, remain reviewable before confirmation.
 export function reviewPaths(plan) {
   const form = document.createElement('form');
@@ -99,13 +108,16 @@ export function reviewPaths(plan) {
 // A clipboard entry owns its descendants. Removing a folder from the queue
 // cannot accidentally turn its remaining children into loose top-level files.
 export function groupPlan(plan, perFile, totalLimit = Infinity) {
+  checkEntryCount(plan.length);
   const groups = [];
   let total = 0, parent;
   for (const {path, relative, directory, item} of plan) {
     const size = directory ? 0 : item.size;
     if (!Number.isSafeInteger(size) || size < 0 || size > perFile)
       throw Error('File exceeds this connection’s size limit or has an unknown size. Check ' + path + '.');
-    if ((total += size) > totalLimit) throw Error('These items exceed the total clipboard transfer limit.');
+    total += size;
+    if (!Number.isSafeInteger(total) || total > totalLimit)
+      throw Error('These items exceed the total clipboard transfer limit.');
     if (!relative.includes('/')) {
       parent = { name: item.name, size, path, ...(directory && { tree: [] }) };
       groups.push(parent);
@@ -122,8 +134,8 @@ export const tooLarge = (item, limit) => item.tree
   ? item.tree.some(row => row.size > limit)
   : item.size > limit;
 
-const encoder = new TextEncoder();
 export function checkDestination(folder, items, vm) {
+  checkEntryCount(entryCount(items));
   const windows = vm && /^\/[A-Za-z]:($|\/)/.test(folder);
   const seen = new Set();
   const check = name => {

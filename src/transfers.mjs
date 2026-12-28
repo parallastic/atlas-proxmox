@@ -1,11 +1,15 @@
 import { isOwner } from './authority.mjs';
 // One upload per Atlas instance. Only an authenticated session may access its own job.
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import {
+  accessSync, closeSync, constants, fsyncSync, lstatSync, openSync, readFileSync, renameSync,
+  statSync, unlinkSync, writeFileSync,
+} from 'node:fs';
 import { open, statfs, unlink } from 'node:fs/promises';
 import { request } from 'node:https';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
 const chunkSize = 4 * 1024 * 1024;
@@ -16,11 +20,118 @@ const extensions = {
   import: /\.(ova|raw|qcow2|vmdk)$/i,
 };
 
-export function createTransfers({ base, ca, app, pve, Problem, check, isActive, env }) {
-  const enabled = env.ENABLE_UPLOAD === '1';
-  const maxBytes = Number(env.UPLOAD_MAX_BYTES || 64 * 1024 ** 3);
-  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
+export function transferDefaults(env) {
+  const uploadMaxBytes = Number(env.UPLOAD_MAX_BYTES || 64 * 1024 ** 3);
+  if (!Number.isSafeInteger(uploadMaxBytes) || uploadMaxBytes <= 0)
     throw new Error('UPLOAD_MAX_BYTES must be a positive integer.');
+  return { uploadMaxBytes, listingMaxEntries: 100_000 };
+}
+
+// One policy is shared by SFTP and the storage uploader, including already
+// connected panes. Store only overrides so resets follow later env changes.
+export function createTransferLimits({ env, check, isActive }) {
+  const defaults = transferDefaults(env);
+  const keys = Object.keys(defaults);
+  const limit = n => Number.isSafeInteger(n) && n >= 0;
+  const base = env.ATLAS_FILE_POLICY || env.ATLAS_ACCESS_POLICY;
+  const path = base && isAbsolute(base) && base + '.transfers';
+  const reserved = [env.SFTP_TARGETS_FILE, env.ATLAS_FILE_POLICY, env.ATLAS_ACCESS_POLICY, env.PVE_CA_FILE, env.ATLAS_RELEASE_FILE];
+  if (env.ATLAS_ACCESS_POLICY) reserved.push(env.ATLAS_ACCESS_POLICY + '.sign-in', env.ATLAS_ACCESS_POLICY + '.packages');
+  if (path && reserved.some(p => p && resolve(p) === resolve(path)))
+    throw Error('Use a separate Atlas transfer settings file.');
+  function writable() {
+    if (!path) return false;
+    try {
+      const dir = statSync(dirname(path));
+      if (!dir.isDirectory() || dir.mode & 0o022 || ![0, process.geteuid()].includes(dir.uid)) return false;
+      accessSync(dirname(path), constants.W_OK | constants.X_OK);
+      return true;
+    } catch { return false; }
+  }
+  function read() {
+    if (!path) return null;
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) return null;
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== process.geteuid() ||
+        (info.mode & 0o777) !== 0o600 || info.size > 1024) throw Error('Invalid transfer settings file.');
+    return readFileSync(path, 'utf8');
+  }
+  let raw, values, revision = randomUUID();
+  try {
+    raw = read();
+    const saved = raw === null ? {} : JSON.parse(raw);
+    if (!saved || typeof saved !== 'object' || Array.isArray(saved) ||
+        !Object.entries(saved).every(([key, value]) => keys.includes(key) && limit(value))) throw Error();
+    values = { ...defaults, ...saved };
+  } catch {
+    // Never silently widen a previously configured limit.
+    throw Error('Cannot load Atlas transfer limits. Check the settings file and its permissions.');
+  }
+  const enabled = writable();
+  const view = session => ({
+    ...values,
+    ...(isOwner(session) && { transferLimits: { enabled, revision, defaults: { ...defaults } } }),
+  });
+  function handle(session, body) {
+    check(isActive(session), 401, 'Sign in again.');
+    check(isOwner(session), 403, 'Only Atlas owners can change transfer limits.');
+    check(enabled && writable(), 409, 'Transfer settings need a private writable Atlas state directory.');
+    check(
+      body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === 3 &&
+        typeof body.revision === 'string' && keys.every(k => Object.hasOwn(body, k) && limit(body[k])),
+      400, 'Use whole numbers of zero or more for both limits.',
+    );
+    const conflict = 'Transfer limits changed. Reload Preferences and try again.';
+    check(body.revision === revision, 409, conflict);
+    let current;
+    try {
+      current = read();
+    } catch {
+      check(false, 500, 'Cannot verify saved transfer limits. Check Atlas storage.');
+    }
+    check(current === raw, 409, conflict);
+    const overrides = Object.fromEntries(keys.filter(k => body[k] !== defaults[k]).map(k => [k, body[k]]));
+    const encoded = JSON.stringify(overrides) + '\n';
+    const temp = path + '.' + randomUUID() + '.tmp';
+    // No await between the revision check, atomic replacement and publication.
+    let dir, renamed = false;
+    try {
+      dir = openSync(dirname(path), constants.O_RDONLY | constants.O_DIRECTORY);
+      writeFileSync(temp, encoded, { flag: 'wx', mode: 0o600, flush: true });
+      renameSync(temp, path);
+      renamed = true;
+      raw = encoded;
+      values = { ...defaults, ...overrides };
+      revision = randomUUID();
+      fsyncSync(dir);
+    } catch {
+      if (!renamed) {
+        try { unlinkSync(temp); } catch {}
+      }
+      check(
+        false, 500, renamed ? 'Limits changed but persistence could not be confirmed. Reload Preferences.'
+          : 'Could not save transfer limits. Check Atlas storage.',
+      );
+    } finally {
+      if (dir !== undefined) closeSync(dir);
+    }
+    return view(session);
+  }
+  return {
+    get uploadMaxBytes() { return values.uploadMaxBytes; },
+    get listingMaxEntries() { return values.listingMaxEntries; },
+    view, handle,
+  };
+}
+
+export function createTransfers({
+  base, ca, app, pve, Problem, check, isActive, env, transferLimits = transferDefaults(env),
+}) {
+  const enabled = env.ENABLE_UPLOAD === '1';
+  function checkLimit(size) {
+    const cap = transferLimits.uploadMaxBytes;
+    check(cap === 0 || size <= cap, 413, 'File exceeds the upload size limit.');
+  }
   let current;
   const finished = new WeakMap();
 
@@ -140,7 +251,7 @@ export function createTransfers({ base, ca, app, pve, Problem, check, isActive, 
       'Use a supported extension and a simple filename without spaces.',
     );
     check(Number.isSafeInteger(size) && size > 0);
-    check(size <= maxBytes, 413, 'File exceeds the upload size limit.');
+    checkLimit(size);
     check(!current, 409, 'Another upload is in progress.');
     const job = (current = {
       ...data,
@@ -185,6 +296,7 @@ export function createTransfers({ base, ca, app, pve, Problem, check, isActive, 
     );
     job.busy = true;
     try {
+      checkLimit(job.size);
       check(/^application\/octet-stream$/i.test(req.headers['content-type'] || ''), 415, 'Send binary file data.');
       const expected = Math.min(chunkSize, job.size - job.received);
       const bytes = await readBody(req, expected);
@@ -207,8 +319,10 @@ export function createTransfers({ base, ca, app, pve, Problem, check, isActive, 
 
   async function forward(job) {
     // Check again immediately before delivery in case the destination changed during staging.
+    checkLimit(job.size);
     await preflight(job);
     valid(job);
+    checkLimit(job.size);
     const boundary = 'atlas' + randomBytes(24).toString('hex');
     const first = Buffer.from(
       '--' +
@@ -334,5 +448,5 @@ export function createTransfers({ base, ca, app, pve, Problem, check, isActive, 
     void deliver(job).catch(() => console.error('Atlas upload cleanup failed.'));
     return { state: 'sending' };
   }
-  return { handle, prune, maxBytes, enabled };
+  return { handle, prune, get maxBytes() { return transferLimits.uploadMaxBytes; }, enabled };
 }

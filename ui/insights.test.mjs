@@ -1,6 +1,5 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { setTimeout as settle } from 'node:timers/promises';
 import { JSDOM } from 'jsdom';
 import { reviewRestart } from '../public/restart.js';
 import { showReport } from '../public/health.js';
@@ -128,6 +127,28 @@ test('restart review cannot overwrite a replacement dialog or another user’s c
   assert.equal(late.valid(), false);
 });
 
+// A details toggle queues a task. Wait for a newly painted report rather
+// than assuming the task and its request will both finish in 10 ms.
+async function checkAccess(panel, trigger = 'summary') {
+  const before = panel.querySelector('[data-recheck]');
+  const rendered = new Promise((resolve, reject) => {
+    const observer = new window.MutationObserver(() => {
+      const after = panel.querySelector('[data-recheck]');
+      if (!after || after === before) return;
+      clearTimeout(timer);
+      observer.disconnect();
+      resolve();
+    });
+    const timer = setTimeout(() => {
+      observer.disconnect();
+      reject(Error('Host access report did not render'));
+    }, 2000);
+    observer.observe(panel, { childList: true, subtree: true });
+  });
+  panel.querySelector(trigger).click();
+  await rendered;
+}
+
 test('cluster checks one selected host on demand and separates SSH state from automatic sign-in', async () => {
   const calls = [];
   const config = { configuredNodes: ['alpha', 'beta'], automaticNodes: ['alpha'] };
@@ -144,12 +165,10 @@ test('cluster checks one selected host on demand and separates SSH state from au
   assert.match(a.textContent, /SSH · Disconnected.*Automatic sign-in/);
   assert.match(b.textContent, /SSH · Connected.*Manual sign-in/);
   assert.equal(calls.length, 1);
-  a.querySelector('summary').click();
-  await settle(10);
+  await checkAccess(a);
   assert.match(a.textContent, /Sign-in failed/);
   assert.equal(a.querySelector('img'), null);
-  a.querySelector('[data-recheck]').click();
-  await settle(10);
+  await checkAccess(a, '[data-recheck]');
   assert.match(a.textContent, /SSH · Connected/);
   assert.match(a.textContent, /1 of 1 running LXCs · 1 read-only/);
   assert.match(a.textContent, /Files-only mappings/);
@@ -165,8 +184,7 @@ test('an operator gets scoped host checks, an actionable ACL error and no owner 
       throw Error('Check Sys.Console.');
     },
   });
-  main.querySelector('.op-access summary').click();
-  await settle(10);
+  await checkAccess(main.querySelector('.op-access'));
   assert.match(main.textContent, /SSH · Unknown/);
   assert.match(main.textContent, /Check Sys.Console/);
   assert.match(main.textContent, /Ask an owner to set up SSH/);

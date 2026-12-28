@@ -305,6 +305,16 @@ class Native(unittest.TestCase):
         self.features('17\n\n', 'y')
         self.assertEqual(host.ENV.read_bytes(), raw + b'ENABLE_VM_EXPLORER=0\n')
 
+    def test_extended_feature_menu_and_agent_consent(self):
+        self.features('18 21\nn\n\n')
+        host.restart.assert_not_called()
+        self.assertEqual(host.ENV.read_bytes(), raw)
+        self.features('18 19 20 21 22 23\ny\n\n', 'y')
+        self.assertEqual(host.ENV.read_bytes(), raw +
+                         b'ENABLE_FILE_DISCS=1\nENABLE_NOTES=1\nENABLE_PROFILE=1\n'
+                         b'ENABLE_AGENT_FILES=1\nENABLE_ROLLBACK=1\nENABLE_STORAGE_GROW=1\n')
+        self.assertEqual(host.restart.call_count, 1)
+
     def test_node_reboot_requires_separate_confirmation(self):
         self.features('3\n16\n\n', 'ALOW REBOOT', 'q')
         self.assertEqual(host.ENV.read_bytes(), raw)

@@ -5,6 +5,7 @@ import { ask } from './dialogs.js';
 import { canReadErrors } from './access.js';
 import {
   getPrefs,
+  displaySettings,
   configure,
   releaseTerminal,
   watchPointer,
@@ -1313,6 +1314,11 @@ export function createWorkspace({
     refresh,
     add,
     consoleDirectory,
+    display: () => ({ ...prefs }),
+    setDisplay(values) {
+      Object.assign(prefs, displaySettings({ ...prefs, ...values }));
+      return actions.apply();
+    },
     dockView,
     primaryId(vmid) {
       const t = primaryFor(vmid);

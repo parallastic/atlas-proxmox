@@ -143,7 +143,7 @@ For Compose, edit the same switches in the project’s `.env` and run `docker co
 | Status and recent logs | `systemctl status atlas` and `journalctl -u atlas -n 50` |
 | Apply settings | `systemctl restart atlas` |
 
-**Package checks, host services and files** use an optional [host connection](configuration.md#additional-nodes-in-the-same-cluster). After updating, open **Preferences → File access → Setup guide**. As root in the updated Atlas checkout on the Proxmox host running the Atlas container, run the following. You can append the Atlas CTID, for example `bash setup.sh --host-access 111`.
+**Package checks, host services and files** use an optional [host connection](configuration.md#additional-nodes-in-the-same-cluster). After updating, open **Preferences → Access & setup → File access → Setup guide**. As root in the updated Atlas checkout on the Proxmox host running the Atlas container, run the following. You can append the Atlas CTID, for example `bash setup.sh --host-access 111`.
 
 ```sh
 bash setup.sh --host-access

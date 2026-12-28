@@ -1,28 +1,11 @@
 // Archives never run shell commands on guests. Both formats use the same
 // portable path rules and the explorer's existing per-pane file operations.
-import { maxBytes as maxTotal, maxEntries, maxArchive } from './archive-limits.js';
-const encoder = new TextEncoder();
+import {
+  maxBytes as maxTotal, maxArchive, formatLimit, checkEntryCount, addContentSize, checkPath, safeName,
+} from './archive-limits.js';
 const extension = /\.(zip|tar\.gz|tgz|tar)$/i;
 export const archiveType = name => extension.exec(name)?.[1].toLowerCase();
 const key = text => text.normalize('NFKC').toUpperCase();
-
-function safeName(value) {
-  if (!value) throw Error('Unsafe archive name. Empty path components are blocked.');
-  if (typeof value !== 'string' || encoder.encode(value).length > 255)
-    throw Error('Each archive name must fit in 255 UTF-8 bytes.');
-  const name = value.normalize('NFKC');
-  if (/[\u0000-\u001f\u007f-\u009f\ud800-\udfff\u202a-\u202e\u2066-\u2069\ufffd<>:"/\\|?*]|[. ]$/u.test(name) ||
-      /^(con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9]) *(?:\.|$)/i.test(name))
-    throw Error('Unsafe archive name. Absolute paths, parent references and reserved characters are blocked.');
-}
-
-function checkPath(path) {
-  if (path.length > 2048) throw Error('An archive path is too deep or long.');
-  const parts = path.split('/');
-  if (parts.length > 32 || encoder.encode(path).length > 2048) throw Error('An archive path is too deep or long.');
-  for (const part of parts) safeName(part);
-  return parts;
-}
 
 // Build every implicit parent before writing anything. Reject names that
 // would merge on case-insensitive filesystems, even in parent directories.
@@ -30,7 +13,7 @@ export function planEntries(entries, perFile = maxTotal) {
   const result = new Map();
   let total = 0;
   if (!entries.length) throw Error('This archive is empty.');
-  if (entries.length > maxEntries) throw Error('An archive can contain at most 100,000 items.');
+  checkEntryCount(entries.length);
   for (const entry of entries) {
     const parts = checkPath(entry.path);
     let path = '';
@@ -42,13 +25,12 @@ export function planEntries(entries, perFile = maxTotal) {
         throw Error('This archive has duplicate or conflicting paths.');
       if (last) result.set(normalized, entry);
       else if (!prior) result.set(normalized, { path, directory: true, implicit: true });
-      if (result.size > maxEntries) throw Error('An archive can contain at most 100,000 items including folders.');
+      checkEntryCount(result.size);
     }
     if (!entry.directory) {
       if (!(entry.blob instanceof Blob)) throw Error('Unsupported archive entry.');
+      total = addContentSize(total, entry.blob.size);
       if (entry.blob.size > perFile) throw Error('A file exceeds the size limit of this connection.');
-      total += entry.blob.size;
-      if (total > maxTotal) throw Error('Unpacked files must fit in 8 GiB.');
     }
   }
   return [...result.values()];
@@ -58,20 +40,20 @@ export async function collectEntries(items, io) {
   const entries = [];
   let total = 0;
   async function walk(rows, parent) {
+    checkEntryCount(rows.length + entries.length);
     for (const item of rows) {
       io.check();
       safeName(item.name);
       const path = parent ? parent + '/' + item.name : item.name;
       checkPath(path);
-      if (entries.length >= maxEntries) throw Error('Select at most 100,000 files and folders including their contents.');
+      checkEntryCount(entries.length + 1);
       io.progress('Reading ' + path);
       if (item.type === 'dir') {
         entries.push({ path, directory: true });
         await walk(await io.list(path), path);
       } else {
         if (item.type !== 'file') throw Error('Links and special files cannot be archived. Check ' + path + '.');
-        if (!Number.isSafeInteger(item.size) || item.size < 0 || (total += item.size) > maxTotal)
-          throw Error('Choose files with known sizes totaling at most 8 GiB.');
+        total = addContentSize(total, item.size);
         const blob = await io.read(path, item.size);
         if (blob.size !== item.size) throw Error('A file changed. Refresh the folder and try again.');
         entries.push({ path, directory: false, blob });
@@ -92,8 +74,10 @@ async function decode(item, io) {
   const format = archiveType(item.name);
   if (!format || item.type !== 'file') throw Error('Choose a ZIP, TAR, TAR.GZ or TGZ file.');
   safeName(item.name);
-  if (!Number.isSafeInteger(item.size) || item.size <= 0 || item.size > maxArchive)
-    throw Error('The archive is empty, has no known size or exceeds 8.25 GiB.');
+  if (!Number.isSafeInteger(item.size) || item.size <= 0)
+    throw Error('The archive is empty or its size is unknown.');
+  if (item.size > maxArchive)
+    throw Error('The archive exceeds ' + formatLimit(maxArchive, 'bytes') + '.');
   const file = await io.read(item.name, item.size);
   io.check();
   if (file.size !== item.size) throw Error('The archive changed. Refresh before extracting.');
@@ -207,6 +191,7 @@ export function archiveOptions(items, extract, listing, readOnly) {
 // limit. Re-check the transferred bytes even when the listing looked small.
 export async function readArchiveStream(token, size, check, signal, progress) {
   if (!/^[a-f0-9]{48}$/.test(token)) throw Error('Invalid file download ticket.');
+  if (!Number.isSafeInteger(size) || size < 0) throw Error('The download size is unknown or unsupported.');
   const response = await fetch('/api/file-download/' + token, {
     credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal,
   });

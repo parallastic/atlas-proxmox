@@ -37,7 +37,7 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
   const failures = [];
   function record(path, status) {
     if (
-      !/^\/api\/(?:manage|recovery|operations|disk-growth|file-access|host-session|storage|updates|space|services|ports|addresses|node|power|upload|sftp|vmfiles|terminal|console|machine|provision|library|resources|metrics|tasks|status|history|health|startup|interfaces|errors)(?:\/[a-z-]{1,20})?$/.test(
+      !/^\/api\/(?:manage|recovery|operations|disk-growth|file-access|transfer-limits|host-session|storage|updates|space|services|ports|addresses|node|power|upload|sftp|vmfiles|terminal|console|machine|provision|library|resources|metrics|tasks|status|history|health|startup|interfaces|errors)(?:\/[a-z-]{1,20})?$/.test(
         path,
       )
     )

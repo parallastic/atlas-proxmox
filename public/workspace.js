@@ -39,8 +39,8 @@ export function createPersonalWorkspace(h, ctx) {
     const key = kind + '.' + h.user();
     if (!cache.has(key)) {
       const data = persist() ? ctx.read(key, []) : [];
-      cache.set(key, Array.isArray(data) ? data.slice(0, 24).filter(row => validName(row?.name) &&
-        Array.isArray(row.items) && row.items.length <= (kind === 'groups' ? 5000 : 12)) : []);
+      cache.set(key, Array.isArray(data) ? data.filter(row => validName(row?.name) &&
+        Array.isArray(row.items) && (kind === 'groups' || row.items.length <= 12)) : []);
     }
     return cache.get(key);
   }
@@ -66,7 +66,8 @@ export function createPersonalWorkspace(h, ctx) {
         <input required name="title" maxlength="48" placeholder="e.g. Media servers" value="${esc(rows[selected]?.name)}"></label>
         ${form}<div role="alert"></div><button class="primary" type="submit">${selected >= 0 ? 'Save changes' :
           kind === 'groups' ? 'Create group' : 'Save open folders'}</button>
-        ${selected >= 0 ? '<button type="button" class="thin" data-new>New group</button>' : ''}</form></section>`);
+        ${selected >= 0 ? '<button type="button" class="thin" data-new>New group</button>' : ''}</form></section>
+        ${kind === 'groups' && h.btn ? h.btn('settings', 'Back to preferences', 'textbtn') : ''}`);
     const view = overlay.querySelector('.collections');
     view.querySelectorAll('[data-open]').forEach(b => b.onclick = () => onOpen(+b.dataset.open));
     view.querySelectorAll('[data-forget]').forEach(b => b.onclick = async () => {
@@ -83,10 +84,13 @@ export function createPersonalWorkspace(h, ctx) {
       if (!validName(name)) return fail('Enter a name.');
       if (rows.some((row,i) => i !== selected && row.name.toLowerCase() === name.toLowerCase()))
         return fail('That name is already in use.');
-      if (selected < 0 && rows.length >= 24) return fail('Remove a saved item first. The limit is 24.');
+      const { savedItems = 24, groupSize = 5000 } = h.preferences?.() || {};
+      if (selected < 0 && savedItems && rows.length >= savedItems)
+        return fail('Remove a saved item or raise the limit of ' + savedItems + ' in Preferences.');
       const result = items(view);
       if (!result.length) return fail(kind === 'groups' ? 'Select at least one machine.' : 'Open a folder first.');
-      if (result.length > 5000) return fail('Choose at most 5,000 machines.');
+      if (kind === 'groups' && groupSize && result.length > groupSize && result.length > (rows[selected]?.items.length || 0))
+        return fail('Choose at most ' + groupSize.toLocaleString() + ' machines or raise the limit in Preferences.');
       const next = rows.slice();
       next[selected < 0 ? next.length : selected] = { name, items: result };
       save(kind, next);
@@ -142,7 +146,8 @@ export function createPersonalWorkspace(h, ctx) {
   function diagnostics() {
     const data = JSON.stringify(diagnosticSnapshot(h, ctx), null, 2);
     modal('Diagnostics', `<p>Only the counts, version and settings shown here are exported. Nothing is sent.</p>
-      <pre class="snapshot">${esc(data)}</pre><button type="button" class="primary" data-export>Save JSON</button>`);
+      <pre class="snapshot">${esc(data)}</pre><button type="button" class="primary" data-export>Save JSON</button>
+        ${h.btn?.('settings', 'Back to preferences', 'thin') || ''}`);
     overlay.querySelector('[data-export]').onclick = () => {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
@@ -158,7 +163,8 @@ export function createPersonalWorkspace(h, ctx) {
 
 async function showAlerts(h) {
   const { overlay, modal, esc, request } = h;
-  modal('Alerts &amp; maintenance', `<section class="alert-box" aria-live="polite">Checking delivery…</section>`);
+  modal('Alerts &amp; maintenance', `<section class="alert-box" aria-live="polite">Checking delivery…</section>
+    ${h.btn?.('settings', 'Back to preferences', 'textbtn') || ''}`);
   const view = overlay.querySelector('.alert-box');
   async function reload(body = {}) {
     view.setAttribute('aria-busy', 'true');

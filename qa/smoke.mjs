@@ -12,6 +12,7 @@ import { testLayouts } from './layouts.mjs';
 import { testEditor } from './editor.mjs';
 import { testFolders } from './folders.mjs';
 import { testPackages } from './packages.mjs';
+import { testPreferences } from './preferences.mjs';
 import { testInsights } from './insights.mjs';
 
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
@@ -62,7 +63,7 @@ async function launch() {
   return function startScenario() {
     close(atlas);
     atlas = createAtlas({ PUBLIC_ORIGIN:origin, PVE_URL:pve, PVE_CA_FILE:cert,
-      ENABLE_POWER:'1', ENABLE_CONSOLE:'1', PERSIST_WORKSPACE:'1' });
+      ATLAS_FILE_POLICY:join(folder, 'file-access.json'), ENABLE_POWER:'1', ENABLE_CONSOLE:'1', PERSIST_WORKSPACE:'1' });
     return origin;
   };
 }
@@ -94,7 +95,11 @@ async function dashboard(page, multi) {
   if (multi) await page.waitForSelector('.fleet-table tr[data-id="102"]');
   const click = s => page.click(s);
   const closeModal = () => click('#overlay [data-action=close]');
-  const settings = async action => { await click('aside [data-action=settings]'); await click('#overlay [data-action=' + action + ']'); };
+  const settings = async action => {
+    await click('aside [data-action=settings]');
+    await click('[data-pref-nav=' + (action === 'groups' ? 'workspace' : 'system') + ']');
+    await click('#overlay [data-action=' + action + ']');
+  };
   const sort = (key, unit) => click(`.fleet-table [data-sort-key=${key}][data-unit=${unit}]`);
   const ids = () => page.locator('.fleet-table tbody tr[data-id]').evaluateAll(rows => rows.map(r => r.dataset.id));
   const web = page.locator('.fleet-table tr[data-id="101"]');
@@ -221,6 +226,7 @@ const cases = {
   folders: testFolders,
   packages: testPackages,
   insights: testInsights,
+  preferences: testPreferences,
 };
 try {
   for (const key of process.argv.slice(2)) assert.ok(Object.hasOwn(cases,key), 'Unknown scenario ' + key);

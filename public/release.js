@@ -160,9 +160,10 @@ export function createReleaseNotice(h, desk, version) {
   async function show() {
     const run = active;
     if (!current(run)) return;
+    const back = overlay.open && overlay.classList.contains('preferences') ? h.btn?.('settings', 'Back to preferences', 'thin') : '';
     h.modal('Atlas updates', '<div data-ar-result><p role="status">Reading release status…</p></div>' +
       '<div class="ar-actions"><button type="button" class="thin" data-ar-refresh hidden></button>' +
-      '<small role="status" data-ar-status></small></div>', 'atlas-release-dialog');
+      '<small role="status" data-ar-status></small></div>' + (back || ''), 'atlas-release-dialog');
     const body = overlay.querySelector('[data-ar-result]');
     const refresh = overlay.querySelector('[data-ar-refresh]');
     const note = overlay.querySelector('[data-ar-status]');

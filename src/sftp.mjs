@@ -4,6 +4,7 @@ import { createHostSignIn } from './host-sign-in.mjs';
 // The server chooses a pinned endpoint. Guest and node sessions use the SFTP
 // subsystem. A node can also run a fixed SFTP server inside an allowed LXC.
 import { createFileAccess } from './file-access.mjs';
+import { transferDefaults } from './transfers.mjs';
 import { fileAttributes } from './file-attributes.mjs';
 import { Client } from 'ssh2';
 import { SFTP } from 'ssh2/lib/protocol/SFTP.js';
@@ -207,6 +208,7 @@ export function createFiles({
   isActive,
   base,
   authority = createAuthority(env, check),
+  transferLimits = transferDefaults(env),
 }) {
   const sample = createLive();
   const role = (s) => authority.role(s?.username);
@@ -548,6 +550,11 @@ export function createFiles({
   }
 
   async function list(call, path, forDelete = false) {
+    const checkCount = count => {
+      const cap = transferLimits.listingMaxEntries;
+      if (cap && count > cap)
+        throw new Problem(413, 'This directory exceeds ' + cap.toLocaleString('en-US') + ' entries. Open a subfolder directly.');
+    };
     const cwd = await call('realpath', path);
     check(validPath(cwd), 400, 'Unsupported directory name.');
     let before;
@@ -576,7 +583,7 @@ export function createFiles({
             incomplete = true;
             continue;
           }
-          check(entries.length < 100_000, 413, 'This directory exceeds 100,000 entries. Open a subfolder directly.');
+          checkCount(entries.length + 1);
           const type = attrs.isDirectory() ? 'dir' : attrs.isFile() ? 'file' : 'other';
           if (forDelete) {
             check(
@@ -606,6 +613,7 @@ export function createFiles({
         'The folder changed during review. Refresh before deleting.',
       );
     }
+    checkCount(entries.length);
     return incomplete ? { cwd, entries, incomplete } : { cwd, entries };
   }
 
@@ -675,6 +683,7 @@ export function createFiles({
   async function stage(call, link, id, path, { bytes, expected = null, source }) {
     const edit = expected !== null;
     const size = source ? source.attrs.size : bytes.length;
+    checkLimit(size);
     const temp = posix.join(posix.dirname(path), '.atlas-' + randomBytes(16).toString('hex') + '.tmp');
     const release = reserve(id, temp);
     try {
@@ -706,6 +715,7 @@ export function createFiles({
         if (source) {
           // Keep just one page in memory, even for multi-gigabyte copies.
           for (let offset = 0; offset < size; offset += pageSize) {
+            checkLimit(size);
             const page = await block(call, source.h, offset, Math.min(pageSize, size - offset));
             await writeBlock(call, h, page, offset);
           }
@@ -734,6 +744,7 @@ export function createFiles({
       );
       if (edit) {
         if ((await snapshot(call, path, true)).revision !== expected) throw conflict();
+        checkLimit(size);
         await call('ext_openssh_rename', temp, path);
       } else {
         if (source) {
@@ -744,6 +755,7 @@ export function createFiles({
           await unused(call, path);
         }
         // SFTP v3 RENAME fails if another file has appeared at the destination.
+        checkLimit(size);
         await call('rename', temp, path);
       }
       delete link.staging;
@@ -798,7 +810,6 @@ export function createFiles({
       } else if (action === 'copy') {
         await openedFile(call, path, (h, attrs, before) => {
           if (attributes(before) !== attributes(attrs)) throw conflict();
-          check(attrs.size <= uploadLimit, 413, 'Copy exceeds the configured transfer size limit.');
           return stage(call, link, id, destination, { source: { h, attrs, path } });
         });
       } else {
@@ -835,7 +846,8 @@ export function createFiles({
       const bytes = Buffer.from(data, 'base64');
       check(bytes.toString('base64') === data);
       total += bytes.length;
-      check(bytes.length <= Math.min(uploadLimit, 65536) && total <= 1024 ** 2, 413, 'File batch too large.');
+      checkLimit(bytes.length);
+      check(bytes.length <= 65536 && total <= 1024 ** 2, 413, 'File batch too large.');
       return { path: dest, data, revision: null };
     });
     for (const item of planned) await change(call, link, id, 'write', item);
@@ -924,8 +936,10 @@ export function createFiles({
   const packetSize = 30 * 1024;
   const pageSize = 256 * 1024;
   const chunkSize = 4 * 1024 * 1024;
-  const uploadLimit = Number(env.UPLOAD_MAX_BYTES || 64 * 1024 ** 3);
-  if (!Number.isSafeInteger(uploadLimit) || uploadLimit <= 0) throw Error('Invalid upload size.');
+  function checkLimit(size) {
+    const cap = transferLimits.uploadMaxBytes;
+    check(cap === 0 || size <= cap, 413, 'File exceeds the configured transfer size limit.');
+  }
 
   // Several small requests in flight hide round-trip latency without queuing a whole file.
   async function block(call, h, start, length) {
@@ -1051,11 +1065,8 @@ export function createFiles({
   }
   async function begin(call, link, id, body, pane, active) {
     const { size } = body;
-    check(
-      Number.isSafeInteger(size) && size > 0 && size <= uploadLimit,
-      413,
-      'Upload exceeds the configured size limit.',
-    );
+    check(Number.isSafeInteger(size) && size > 0, 413, 'Choose a valid upload size.');
+    checkLimit(size);
     const path = await entry(call, body.path);
     check(path === body.path, 409, 'The destination changed. Reopen this folder.');
     const temp = posix.join(posix.dirname(path), '.atlas-' + randomBytes(16).toString('hex') + '.tmp');
@@ -1095,6 +1106,7 @@ export function createFiles({
     check(declared === undefined || Number(declared) === size, 400, 'Unexpected upload chunk length.');
     try {
       // Coalesce incoming network fragments into bounded SFTP batches.
+      checkLimit(job.size);
       let batch = Buffer.allocUnsafe(Math.min(pageSize, size));
       let sent = 0,
         filled = 0;
@@ -1140,6 +1152,7 @@ export function createFiles({
       );
       check((await entry(call, path)) === path, 409, 'The destination changed.');
       await unused(call, path);
+      checkLimit(job.size);
       await call('rename', job.temp, path);
       delete link.upload;
       job.release();

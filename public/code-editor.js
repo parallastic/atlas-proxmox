@@ -234,7 +234,7 @@ async function terminalDialog(file, canOpen, machine) {
   return ok && code.textContent;
 }
 
-export function attachCodeEditor(panel, area, file, { toast, terminal, canOpen, canEditInShell, machine }) {
+export function attachCodeEditor(panel, area, file, { toast, terminal, canOpen, canEditInShell, machine, indentStyle }) {
   const control = key => panel.querySelector('[data-ed="' + key + '"]');
   const syntax = control('language');
   const indent = control('indent');
@@ -242,7 +242,7 @@ export function attachCodeEditor(panel, area, file, { toast, terminal, canOpen, 
   const shell = control('terminal');
   const layer = syntaxLayer(area, panel.querySelector('.ed-hint'));
   syntax.value = languageFor(file.path, area.value);
-  indent.value = indentFor(area.value, syntax.value);
+  indent.value = ['2', '4', 'tabs'].includes(indentStyle) ? indentStyle : indentFor(area.value, syntax.value);
   const unit = () => indent.value === 'tabs' ? '\t' : ' '.repeat(Number(indent.value));
   const shellReason = () =>
     !canEditInShell() ? 'Use a Linux host or LXC with a writable SSH connection.' :
@@ -351,7 +351,7 @@ export function reviewLines(original, draft) {
   return { rows, added, removed, truncated, coarse };
 }
 
-export async function reviewSave(file, value, machine, sftp) {
+export async function reviewSave(file, value, machine, sftp, backupEdits = false) {
   const create = file.revision === null;
   // A distinct sibling for each save. The server uses create-only SFTP staging.
   const backup = !create && sftp ? file.path + '.atlas-' + Date.now() + '.bak' : '';
@@ -361,7 +361,7 @@ export async function reviewSave(file, value, machine, sftp) {
     <summary>Review changes <span></span></summary>
     <div class="ed-diff" tabindex="0" role="region" aria-label="Changes by line"></div>
     <small></small></details>
-    ${backup ? '<label><input type="checkbox" autocomplete="off"> Back up the original before saving</label>' : ''}
+    ${backup ? `<label><input type="checkbox" autocomplete="off" ${backupEdits ? 'checked' : ''}> Back up the original before saving</label>` : ''}
     <small class="ed-backup"></small>`;
   const { rows, added, removed, truncated, coarse } = reviewLines(file.original, value);
   const details = form.querySelector('details');

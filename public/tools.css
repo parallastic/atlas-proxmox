@@ -1541,7 +1541,8 @@
   .file-split .ex-nav .ex-search {
     margin-top: 0;
   }
-  .file-split .ex-foot {
+  .file-split .ex-foot:not(:has(.ex-paging)),
+  .file-split [data-part='fileDropHint'] {
     display: none;
   }
 }

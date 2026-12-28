@@ -330,6 +330,7 @@ export function createExplorers(h) {
     canNavigateFiles: delta => active?.tools.canNavigateFiles(delta),
     navFiles: delta => active?.tools.navFiles(delta),
     applyFileAccess: (...args) => panes.forEach(p => p.tools.applyFileAccess(...args)),
+    filesBusy: () => panes.some(p => p.tools.isBusy()),
     unsaved: () => panes.some(p => p.tools.unsaved() || p.tools.hasQueue()),
   };
 }

@@ -9,6 +9,7 @@ const events = new Map([
   ['/api/host-sign-in', 'policy.sign-in'],
   ['/api/host-access', 'policy.host'],
   ['/api/file-access', 'policy.files'],
+  ['/api/transfer-limits', 'policy.transfers'],
   ['/api/manage/create-user', 'user.create'],
   ['/api/manage/password', 'user.password'],
   ['/api/manage/profile', 'user.profile'],
@@ -48,6 +49,7 @@ function account(value) {
 
 function target(record, body) {
   const { event } = record;
+  if (event === 'policy.transfers') return;
   if (event.startsWith('user.')) {
     record.subject = account(body.userid);
     return;

@@ -271,6 +271,57 @@ test('constrained Proxmox gateway', async (t) => {
     },
   );
 
+  await t.test('owner transfer limits are shared, versioned and durable without exposing owner controls', async () => {
+    const policy = {
+      ATLAS_FILE_POLICY: join(tmp, 'transfer-policy.json'),
+      ATLAS_SUDO_USERS: 'maintainer@pam,limited@pam',
+      ATLAS_OWNERS: 'maintainer@pam,limited@pam',
+      UPLOAD_MAX_BYTES: '2048',
+      ENABLE_UPLOAD: '1',
+    };
+    const read = await launch(policy);
+    const login = async (api, username) => (await api('login', { body: { ...credentials, username } })).cookie;
+    const request = (cookie, body, headers) => read('transfer-limits', { cookie, body, headers });
+    const cookie = await login(read, 'root@pam');
+    const initial = (await read('config', { cookie })).data;
+    const defaults = { uploadMaxBytes: 2048, listingMaxEntries: 100000 };
+    assert.deepEqual(initial.transferLimits.defaults, defaults);
+    assert.equal(initial.transferLimits.enabled, true);
+    const edit = { revision: initial.transferLimits.revision, uploadMaxBytes: 1, listingMaxEntries: 0 };
+    assert.equal((await request(null, edit)).status, 401);
+    for (const username of ['limited@pam', 'operator@pve']) {
+      const other = await login(read, username);
+      const { data } = await read('config', { cookie: other });
+      assert.equal(data.transferLimits, undefined);
+      assert.equal(data.uploadMaxBytes, defaults.uploadMaxBytes);
+      assert.equal((await request(other, edit)).status, 403);
+    }
+    assert.equal((await request(cookie, edit, { Origin: 'https://other.test' })).status, 403);
+    assert.equal((await request(cookie, edit, { 'X-Atlas-Account': 'other%40pam' })).status, 401);
+    for (const invalid of [{}, { ...edit, other: 1 }, { ...edit, uploadMaxBytes: '2' }, { ...edit, listingMaxEntries: -1 }])
+      assert.equal((await request(cookie, invalid)).status, 400);
+    const owner = await login(read, 'maintainer@pam');
+    const saved = await request(owner, edit);
+    assert.equal(saved.status, 200);
+    assert.notEqual(saved.data.transferLimits.revision, edit.revision);
+    assert.equal(saved.data.listingMaxEntries, 0);
+    assert.equal((await request(cookie, edit)).status, 409);
+    const client = await login(read, 'operator@pve');
+    assert.equal((await read('config', { cookie: client })).data.uploadMaxBytes, 1);
+    const body = { node: 'pve', storage: 'local', content: 'iso', filename: 'test.iso', size: 2 };
+    assert.equal((await read('upload/start', { cookie: client, body })).status, 413);
+    const restarted = await launch(policy);
+    const next = await login(restarted, 'root@pam');
+    const { data } = await restarted('config', { cookie: next });
+    assert.equal(data.uploadMaxBytes, 1);
+    assert.equal(data.listingMaxEntries, 0);
+    assert.equal((await restarted('transfer-limits', {
+      cookie: next, body: { revision: data.transferLimits.revision, ...defaults },
+    })).status, 200);
+    const reset = await launch({ ...policy, UPLOAD_MAX_BYTES: '8192' });
+    assert.equal((await reset('config', { cookie: await login(reset, 'root@pam') })).data.uploadMaxBytes, 8192);
+  });
+
   await t.test('only owners can pause alerts, on visible nodes and for preset durations', async () => {
     const read = await launch();
     const pause = async (cookie, body) => read('alerts', { cookie, body });

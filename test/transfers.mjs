@@ -8,7 +8,9 @@ import { createServer } from 'node:https';
 import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { setTimeout as wait } from 'node:timers/promises';
-import { createTransfers } from '../src/transfers.mjs';
+import { createTransferLimits, createTransfers } from '../src/transfers.mjs';
+import { buildDisc } from '../public/disc.js';
+import { uploadDisc } from '../public/uploads.js';
 
 class Problem extends Error {
   constructor(status, message) {
@@ -153,6 +155,27 @@ test('browser to PVE upload bridge', async (t) => {
     await expect(call('start', meta), 409);
     conflict = false;
     assert.equal(seen.length, 0);
+  });
+
+  await t.test('zero removes the optional cap and lowering it blocks delivery of an oversized staged upload', async () => {
+    const transferLimits = { uploadMaxBytes: 0 };
+    const service = createTransfers({ ...options, transferLimits });
+    const start = (size) => call('start', { ...meta, size }, {}, session, service);
+    await expect(start(64 * 1024 ** 3 + 1), 507); // free space is still required
+    await expect(start(Number.MAX_SAFE_INTEGER + 1), 400);
+    const { id } = await start(3);
+    await call('chunk', bytes, { id, offset: '0' }, session, service);
+    transferLimits.uploadMaxBytes = 2;
+    await call('finish', { id }, {}, session, service);
+    const failed = await result(id, service);
+    assert.equal(failed.state, 'failed');
+    assert.match(failed.error, /size limit/);
+    assert.equal(seen.length, 0);
+    await expect(start(3), 413);
+    const next = await start(2);
+    transferLimits.uploadMaxBytes = 1;
+    await expect(call('chunk', bytes.subarray(0, 2), { id: next.id, offset: '0' }, session, service), 413);
+    await expect(status(next.id, service), 404);
   });
 
   await t.test(
@@ -354,5 +377,39 @@ test('browser to PVE upload bridge', async (t) => {
     const { id } = await call('start', meta);
     await call('cancel', { id });
     assert.deepEqual(readdirSync(dir).sort(), ['cert.pem', 'key.pem']);
+  });
+
+  await t.test('the shared upload policy checks the whole VM ISO and keeps settings separate from staged data', async () => {
+    outcome = 200;
+    const policy = { ...env, ATLAS_FILE_POLICY: join(dir, 'file-access.json') };
+    const transferLimits = createTransferLimits({ ...options, env: policy });
+    const service = createTransfers({ ...options, transferLimits });
+    const owner = { username: 'root@pam' };
+    const setLimit = uploadMaxBytes => transferLimits.handle(owner, {
+      revision: transferLimits.view(owner).transferLimits.revision, uploadMaxBytes, listingMaxEntries: 100000,
+    });
+    const blob = buildDisc([new File(['x'], 'small.txt')]);
+    let volid;
+    async function request(path, body) {
+      const { pathname, searchParams } = new URL(path, app);
+      if (pathname === '/api/manage/content') return [{ volid, size: blob.size }];
+      if (pathname === '/api/upload/status') return result(searchParams.get('id'), service);
+      if (pathname === '/api/upload/start') {
+        assert.equal(body.size, blob.size);
+        volid = body.storage + ':iso/' + body.filename;
+      }
+      const data = body instanceof Blob ? Buffer.from(await body.arrayBuffer()) : body;
+      return call(pathname.split('/').at(-1), data, Object.fromEntries(searchParams), session, service);
+    }
+    const upload = () => uploadDisc(request, { node: meta.node, storage: meta.storage, vmid: 101, blob });
+    const count = seen.length;
+    setLimit(blob.size - 1);
+    await expect(upload(), 413);
+    assert.equal(seen.length, count);
+    setLimit(blob.size);
+    assert.equal(await upload(), volid);
+    assert.ok(seen.at(-1).bytes.includes(Buffer.from(await blob.arrayBuffer())));
+    assert.equal(createTransferLimits({ ...options, env: policy }).uploadMaxBytes, blob.size);
+    assert.deepEqual(readdirSync(dir).sort(), ['cert.pem', 'file-access.json.transfers', 'key.pem']);
   });
 });

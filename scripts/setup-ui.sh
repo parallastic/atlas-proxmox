@@ -241,6 +241,14 @@ atlas_toggle_features() {
     ask 'Enable Browse VM with these privileges? [y/N]'
     case ${answer,,} in y|yes) ;; *) atlas_text 'Selection cancelled. No changes made.'; return 1 ;; esac
   fi
+  if [[ $mode == existing ]]; then
+    idx=${atlas_index[ENABLE_AGENT_FILES]}
+    if [[ ${next[idx]} == 1 && ${atlas_flags[idx]} == 0 ]]; then
+      atlas_text 'The QEMU agent can read and overwrite files inside VMs as root or SYSTEM.'
+      ask 'Enable VM agent files with these privileges? [y/N]'
+      case ${answer,,} in y|yes) ;; *) atlas_text 'Selection cancelled. No changes made.'; return 1 ;; esac
+    fi
+  fi
   atlas_flags=("${next[@]}")
 }
 atlas_features() {
@@ -282,6 +290,11 @@ atlas_features() {
 atlas_existing_features() {
   local idx key value
   local -a original=()
+  # Additional switches for existing installations. Keep original menu numbers.
+  atlas_keys+=(ENABLE_FILE_DISCS ENABLE_NOTES ENABLE_PROFILE ENABLE_AGENT_FILES ENABLE_ROLLBACK ENABLE_STORAGE_GROW)
+  atlas_labels+=('VM data discs' 'Machine notes' 'Account profile' 'VM agent files' 'Snapshot rollback' 'Storage growth')
+  atlas_hints+=('Mount data ISOs. Requires Uploads.' 'Edit guest descriptions' 'Edit profile fields for permitted users'
+    'Privileged VM file access by path' 'Replace guest data. Needs Power and Snapshots.' 'Grow disks and volumes permanently')
   fail() { atlas_text "$*" >&2; exit 1; }
   atlas_defaults
   for idx in "${!atlas_keys[@]}"; do

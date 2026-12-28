@@ -1,6 +1,6 @@
 // Animate the container once per interaction. Leave data cells, terminal
 // buffers and resize observers alone while metrics are refreshing.
-const enabled = (el) => el?.animate && globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches;
+const enabled = (el) => el?.animate && !globalThis.document?.documentElement?.hasAttribute('data-reduce-motion') && globalThis.matchMedia?.('(prefers-reduced-motion: no-preference)').matches;
 const timing = { duration: 165, easing: 'cubic-bezier(.2,.78,.24,1)' };
 export function reveal(el) {
   if (!enabled(el)) return;

@@ -32,7 +32,7 @@ PROTECTED_IDS=100,101
 
 ## Idle sign-out
 
-**Preferences → Sign out when idle** defaults to **1 hour**. Choose 5, 10, 15, 30 or 45 minutes, 1 hour, 90 minutes, 2, 4, 8, 12 or 24 hours, or **Never**. This preference is saved for the signed-in account in that browser. Tabs sharing a session share its deadline. Mouse, keyboard, touch, scrolling and paste activity count. Metrics refreshes and incoming console output do not. Save work before leaving. Expiry ends access to the session and closes its console and file connections.
+**Preferences → General → Sign out when idle** defaults to **1 hour**. Choose 5, 10, 15, 30 or 45 minutes, 1 hour, 90 minutes, 2, 4, 8, 12 or 24 hours, or **Never**. This preference is saved for the signed-in account in that browser. Tabs sharing a session share its deadline. Mouse, keyboard, touch, scrolling and paste activity count. Metrics refreshes and incoming console output do not. Save work before leaving. Expiry ends access to the session and closes its console and file connections.
 
 Atlas renews the Proxmox ticket using the existing ticket while the session remains valid. **Never** turns off the idle deadline. All sessions end at most 24 hours after sign-in. Activity and ticket renewal cannot extend that deadline. A failed renewal, session revocation, restart or separate proxy sign-in policy can still require a new login. Closing the browser may leave a **Never** session and its host connection running on the server. Sign out explicitly. Anyone with access to an unlocked browser can use the session. Keep a finite timeout on shared devices.
 
@@ -71,7 +71,7 @@ Use `1` to enable a switch or `0` to disable it. The signed-in account also need
 | `ENABLE_MEDIA_DELETE` | 0 | Let owners delete installation images and container templates from storage, independently of uploads. |
 | `ENABLE_UPLOAD` | 0 | Send supported files to compatible Proxmox storage. |
 | `ENABLE_FILE_DISCS` | 0 | Create and mount a read-only data ISO on an eligible VM. Also requires `ENABLE_UPLOAD=1`. |
-| `UPLOAD_MAX_BYTES` | 68719476736 | Per-file storage and SFTP upload cap, 64 GiB by default. |
+| `UPLOAD_MAX_BYTES` | 68719476736 | Starting storage and SFTP limit. An owner can override it under [File limits](#transfer-limits). |
 | `ENABLE_AGENT_FILES` | 0 | Open an existing file by absolute path inside a VM using the running QEMU guest agent. Maximum 40 KiB, with an additional encoded request size limit. |
 | `ENABLE_VM_EXPLORER` | 0 | Allow **Browse VM** for Atlas owners on eligible VMs using fixed programs through QEMU agent execution. |
 | `SFTP_TARGETS_FILE` | Unset | Path to the private JSON map of verified SSH destinations and permitted containers. |
@@ -93,6 +93,16 @@ ENABLE_NODE_RESTART=1
 ```
 
 Restart Atlas after configuration changes, then sign in again. Test by browsing a known folder and opening **Edit settings** without making changes. Node restart requires the exact text `RESTART pve` in this example. Opening a menu or inspecting settings does not request a restart.
+
+## Transfer limits
+
+An Atlas owner can change or remove the upload and SFTP directory caps under **Preferences → File limits → Server transfers**. Review the impact and confirm **Save for everyone**. These settings also cover connected panes. A lowered limit can stop a pending transfer before publication. Completed files stay in place. A conflicting edit prompts you to load the latest settings before trying again.
+
+The installation supplies a positive integer `UPLOAD_MAX_BYTES` in bytes. Its default is 64 GiB. Directory listings start at 100,000 entries. **Restore defaults** followed by confirmation clears the overrides, so subsequent changes to the installation default apply again. **No limit** is stored as 0 in the policy only. Neither choice can enable uploads, change permissions or remove free-space checks.
+
+Atlas stores overrides in a private file beside `ATLAS_FILE_POLICY`, with `.transfers` appended. If no file policy path is set, it uses `ATLAS_ACCESS_POLICY` as the base instead. Native and Compose installs supply persistent state directories. Direct Node deployments need an absolute policy path and private writable parent directory. Without these, the server controls are read only. Back up this file with the Atlas state directory. Keep it owned by the Atlas service account with mode 0600. Invalid policy files stop startup so Atlas cannot silently drop a configured cap.
+
+See [browser limits and file format constraints](guide.md#preferences-and-limits) for ZIP, TAR, clipboard and VM data discs.
 
 ## Storage uploads
 
@@ -148,7 +158,7 @@ Each explorer and paired console uses an independent file channel. After ten idl
 
 **Primary host.** Set `FILE_SESSION_NODE=pve` to enable the `node:pve` entry above for all eligible PAM users. The entry’s `host` must match the hostname or IP in `PVE_URL` exactly. A DNS alias for the same IP is a different name. Atlas rejects an unmatched or missing entry at startup. This setting accepts one node name.
 
-**Personal connections in 4.9.9 and later.** First [set up each additional node](#additional-nodes-in-the-same-cluster). Open **Preferences → Node sign-in → Set up** beside the node. Enter your host password, select **Connect at Atlas sign-in** and choose **Connect**. If you’re already connected, choose **Connect at Atlas sign-in** on that connection. Each user makes this choice separately. **Turn off** stops future attempts even when the node is offline. Sign out to close current connections.
+**Personal connections in 4.9.9 and later.** First [set up each additional node](#additional-nodes-in-the-same-cluster). Open **Preferences → Access & setup → Node sign-in → Set up** beside the node. Enter your host password, select **Connect at Atlas sign-in** and choose **Connect**. If you’re already connected, choose **Connect at Atlas sign-in** on that connection. Each user makes this choice separately. **Turn off** stops future attempts even when the node is offline. Sign out to close current connections.
 
 Choose only trusted hosts that accept the **same Linux PAM username and password** as your Atlas login. After Proxmox verifies your login and any required authenticator code, Atlas checks `Sys.Console` and verifies each pinned SSH host key before sending your login password once to that host. Additional nodes must also be online in the cluster inventory. Atlas never saves the password or forwards it to a VM or container. Refreshing a page or renewing a ticket does not send it again. Each connection is independent. If one fails, use **Cluster → Host access** to reconnect manually.
 
@@ -172,7 +182,7 @@ Atlas uses that same Linux username on each connected host. Ordinary host files 
    ```
 
 3. Review the exact access list. Use comma-separated names and IDs. Omit unused flags. Use `--python-read-only` for mapped Python readers. Repeat with `--apply` to replace all prior Atlas helper assignments on this node. All listed helper users share its container list. Writes grant root file access inside those containers. Match these limits to the private target map. The Atlas file policy can narrow them further.
-4. As `root@pam`, open **Preferences → Host access → Manage accounts**. Control named sign-ins, sudo and node shells. Set each account to **Off**, **Linux login**, **Sudo** or **Owner** within its configured limit. Changing access ends affected sessions. Check these settings after changing the environment lists, especially when adding users to an existing policy.
+4. As `root@pam`, open **Preferences → Access & setup → Host access → Manage accounts**. Control named sign-ins, sudo and node shells. Set each account to **Off**, **Linux login**, **Sudo** or **Owner** within its configured limit. Changing access ends affected sessions. Check these settings after changing the environment lists, especially when adding users to an existing policy.
 
 **Owner access is equivalent to root on the host when you enable administrator files.** Only for trusted Proxmox administrators, include the account in both `ATLAS_SUDO_USERS` and `ATLAS_OWNERS`, then add its Linux name to `--owners` in the reviewed node installer command. Atlas checks cluster-wide administrator rights for owner features. **Administrator files** explicitly opens unrestricted root SFTP. Host files normally open as the named Linux user. Owner features include administrative reports, file policy and enabled machine operations described for `root@pam` in this guide. Only `root@pam` can change the Atlas host access policy or edit the root account.
 
@@ -182,7 +192,7 @@ Atlas switches only control Atlas. Unix users can call their authorized helper d
 
 One Proxmox API endpoint supplies the whole cluster inventory. File access, package checks and SSH-based services need a verified connection to each host. Setup pins a **public host fingerprint** and saves the allowed container IDs. Your PC needs no SSH key. Setup does not save a password, install a login key, create users, enable password SSH or change sudo rules. Use existing authorized PAM accounts and password SSH from Atlas on port 22.
 
-1. On **4.9.3 or later**, open **Preferences → File access → Setup guide** or **Cluster → Host access** as an owner. For a native install, run `bash setup.sh --host-access` as root in the [updated project folder](install.md#native-service-paths) on the Proxmox host running Atlas. Select the Atlas LXC. Choose **1** for the local node to detect its fingerprint and containers automatically, or **2** for another host.
+1. On **4.9.3 or later**, open **Preferences → Access & setup → File access → Setup guide** or **Cluster → Host access** as an owner. For a native install, run `bash setup.sh --host-access` as root in the [updated project folder](install.md#native-service-paths) on the Proxmox host running Atlas. Select the Atlas LXC. Choose **1** for the local node to detect its fingerprint and containers automatically, or **2** for another host.
 2. Alternatively, as root inside the Atlas LXC run `bash /opt/atlas/current/setup.sh --host-access`. Pick a saved node to refresh its approved containers, change sign-in or review Atlas file access. Paste a fresh summary to see new IDs. An empty response keeps the saved list. For new nodes and additional containers, run the displayed read-only command on the trusted host and paste only the node name, public fingerprint and optional container IDs. Check the LAN address and fingerprint. Do not paste secrets.
 3. When offered, choose **A** to include every listed container and connect at sign-in, or **C** to choose individually. Setup controls the primary API host. You can enable [automatic sign-in](#automatic-host-sign-in) for other mapped nodes in Atlas. The Atlas container requires separate consent for owner-only reads, even if you choose all. Confirm its actual CTID if asked. The LXC needs `/usr/lib/openssh/sftp-server` from `openssh-sftp-server`.
 4. Review the list. A connected host account may have shell access and permission to edit or delete files. Save open work before confirming. Native setup backs up `/etc/atlas.env` and any existing map under `/opt/atlas`, writes `/opt/atlas/certs/targets.json` and restarts Atlas. This signs users out and disconnects consoles. A failed service health check triggers rollback.

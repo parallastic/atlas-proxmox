@@ -45,7 +45,7 @@ async function loadTerminal() {
   }
   return loading;
 }
-const profiles = {
+export const profiles = {
   auto: ['Adaptive', 8, 2],
   detail: ['Sharper text', 9, 2],
   fast: ['Low latency', 6, 1],
@@ -260,6 +260,7 @@ export function commandEditor(t, active, send) {
 }
 
 function displayPrefs(t, prefs) {
+  if (t.term && t.term.options.cursorBlink !== prefs.cursorBlink) t.term.options.cursorBlink = prefs.cursorBlink;
   if (t.term && t.term.options.fontSize !== prefs.fontSize) {
     t.term.options.fontSize = prefs.fontSize;
     t.resize?.();
@@ -302,7 +303,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
   const { type, node, vmid } = t.g;
   const term = (t.term = new Terminal({
     cursorStyle: 'bar',
-    cursorBlink: true,
+    cursorBlink: prefs.cursorBlink,
     cursorWidth: 2,
     cursorInactiveStyle: 'outline',
     allowTransparency: false,
@@ -311,7 +312,7 @@ async function openTerminal(t, { request, prefs, ready, fail, valid, paste, copy
     fontWeightBold: 600,
     lineHeight: 1.22,
     letterSpacing: 0,
-    scrollback: 8000,
+    scrollback: prefs.scrollback,
     scrollOnUserInput: true,
     rightClickSelectsWord: true,
     minimumContrastRatio: 4.5,
@@ -498,8 +499,13 @@ function getPrefs() {
   try {
     p = JSON.parse(localStorage.getItem('atlas.display'));
   } catch {}
+  return displaySettings(p);
+}
+export function displaySettings(p) {
   return {
     hover: p?.hover !== false,
+    cursorBlink: p?.cursorBlink !== false,
+    scrollback: Number.isSafeInteger(p?.scrollback) && p.scrollback >= 0 && p.scrollback <= 1_000_000 ? p.scrollback : 8000,
     fontSize: Number.isInteger(p?.fontSize) && p.fontSize >= 11 && p.fontSize <= 24 ? p.fontSize : 15,
     video: Object.hasOwn(profiles, p?.video) ? p.video : 'auto',
   };
@@ -507,10 +513,13 @@ function getPrefs() {
 function configure({ prefs, toast, esc, tiles, reconnect }) {
   let clipboardRequest = 0;
   function apply() {
+    let stored = false;
     try {
       localStorage.setItem('atlas.display', JSON.stringify(prefs));
+      stored = true;
     } catch {}
     for (const tile of tiles.values()) displayPrefs(tile, prefs);
+    return stored;
   }
   function settings(t) {
     const native = t.native;

@@ -1,4 +1,5 @@
 import { archiveType } from './packing.js';
+import { personalSettings, ranges } from './personal-settings.js';
 
 // Browser shortcuts contain only paths and visit counts. The opaque key keeps
 // account names out of storage. Never restore a connection, selection, clipboard
@@ -38,8 +39,11 @@ function folderPath(path) {
   );
 }
 
-function savedFolders(value) {
-  if (!value || value.length > 160000) return [];
+const maxHistory = ranges.folderHistory[1];
+function savedFolders(value, limit) {
+  // Bound the worst-case JSON escaping of a 1,024-character path. Read
+  // older, larger histories even if the user just reduced their limit.
+  if (!value || value.length > maxHistory * 6200) return [];
   let list;
   try {
     list = JSON.parse(value);
@@ -48,7 +52,7 @@ function savedFolders(value) {
   }
   if (!Array.isArray(list)) return [];
   const seen = new Set();
-  return list.slice(0, 24).filter((row) => {
+  return list.slice(0, limit).filter((row) => {
     if (!Array.isArray(row) || row.length !== 2) return false;
     const [path, count] = row;
     if (!folderPath(path) || seen.has(path) || !Number.isSafeInteger(count) || count <= 0) return false;
@@ -57,7 +61,9 @@ function savedFolders(value) {
   });
 }
 
-export function directoryState(getStore = () => localStorage) {
+export function directoryState(getStore = () => localStorage, preferences = {}) {
+  const { folderHistory, fileSort, fileDescending, showHidden } = personalSettings(preferences);
+  let limit = folderHistory;
   let paths = [],
     at = -1,
     scope = null,
@@ -65,9 +71,10 @@ export function directoryState(getStore = () => localStorage) {
     memoryOnly = false,
     records = [];
   function shortcuts(path, remap) {
+    if (!limit) return;
     if (key && !memoryOnly) {
       try {
-        records = savedFolders(getStore().getItem(key));
+        records = savedFolders(getStore().getItem(key), limit);
       } catch {
         memoryOnly = true;
       }
@@ -85,7 +92,7 @@ export function directoryState(getStore = () => localStorage) {
       records = [...next];
     } else if (path !== state.home && folderPath(path)) {
       const previous = records.find(([p]) => p === path)?.[1] || 0;
-      records = [[path, Math.min(1000000, previous + 1)], ...records.filter(([p]) => p !== path)].slice(0, 24);
+      records = [[path, Math.min(1000000, previous + 1)], ...records.filter(([p]) => p !== path)].slice(0, limit);
       changed = true;
     }
     if (changed && key && !memoryOnly) {
@@ -133,8 +140,9 @@ export function directoryState(getStore = () => localStorage) {
     frequent: [],
     selected: new Set(),
     basket: null,
-    order: 'name',
-    direction: 1,
+    order: fileSort,
+    direction: fileDescending ? -1 : 1,
+    showHidden,
     query: '',
     async visit(path, index, context) {
       const next = folderScope(context);
@@ -167,7 +175,17 @@ export function directoryState(getStore = () => localStorage) {
       state.selected.clear();
       state.query = '';
     },
+    historyLimit(value) {
+      limit = personalSettings({ folderHistory: value }).folderHistory;
+      // Turning shortcuts off pauses storage access. Preserve saved paths
+      // until the user explicitly clears them, and keep back/forward working.
+      records = records.slice(0, limit);
+      state.recent = [];
+      state.frequent = [];
+      shortcuts(null);
+    },
     clearFolders() {
+      if (!limit) return;
       records = [];
       state.recent = [];
       state.frequent = [];
@@ -207,7 +225,7 @@ export function directoryState(getStore = () => localStorage) {
       const query = state.query.toLowerCase();
       return entries
         .map((f, k) => ({ f, k }))
-        .filter(({ f }) => f.name.toLowerCase().includes(query))
+        .filter(({ f }) => (state.showHidden || !f.name.startsWith('.')) && f.name.toLowerCase().includes(query))
         .sort(
           ({ f: a }, { f: b }) =>
             (a.type !== 'dir') - (b.type !== 'dir') ||
@@ -371,6 +389,7 @@ export function makeExplorer({
         ${button('trash', i('Trash2', 15) + 'Delete', 'ex-tool ex-delete', 'disabled title="Select files or folders to delete"')}`
         }
         <span class="ex-spacer"></span>
+        ${windowsRoot() ? '' : button('toggleHidden', v.showHidden ? 'Hide dotfiles' : 'Show hidden', 'ex-tool')}
         <span class="ex-layout">${icon('listview', 'List', 'Details view')}${icon('gridview', 'Grid2x2', 'Icon view')}</span>
         ${button('disconnect', 'Disconnect', 'textbtn')}
       </div>
@@ -430,7 +449,7 @@ export function makeExplorer({
     const label = `Permissions ${symbol} ${octal} · Owner ${f.owner ?? ''} (UID ${f.uid ?? 'unknown'}) · Group ${f.group ?? ''} (GID ${f.gid ?? 'unknown'})`;
     return `<samp class="ex-access" title="${esc(label)}" aria-label="${esc(label)}"><code>${symbol} <b>${octal}</b></code><bdi>${esc(owners(f))}</bdi></samp>`;
   }
-  function items(v, rows, cwd, tiles) {
+  function items(v, rows, cwd, tiles, hiddenCount = 0) {
     const details = rows.some(hasAttributes);
     const drives = windowsRoot();
     return (
@@ -454,13 +473,15 @@ export function makeExplorer({
         })
         .join('') ||
       empty(
-        v.query
-          ? 'No matching items'
-          : drives
-            ? 'No available drives.'
-            : readOnly()
-              ? 'This folder is empty.'
-              : 'This folder is empty. Drop files here or choose Upload.',
+        hiddenCount
+          ? (v.query ? 'No visible matches.' : 'Only hidden items in this folder.') + ' Choose “Show hidden” to see dotfiles.'
+          : v.query
+            ? 'No matching items'
+            : drives
+              ? 'No available drives.'
+              : readOnly()
+                ? 'This folder is empty.'
+                : 'This folder is empty. Drop files here or choose Upload.',
       )
     );
   }

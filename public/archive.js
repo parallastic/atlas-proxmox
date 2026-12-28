@@ -1,12 +1,19 @@
 // Classic and ZIP64, single disk only. Explorer checks paths and collisions for
 // every format. The original flat download keeps its own filename policy.
-import { maxArchive, maxBytes, maxEntries, maxOverhead } from './archive-limits.js';
+import {
+  maxArchive, maxBytes, maxEntries, maxOverhead, formatLimit, addContentSize, archivePathTracker, safeName,
+} from './archive-limits.js';
 
 const MiB = 1024 ** 2;
 const max16 = 0xffff, max32 = 0xffffffff;
-const countLimit = `A ZIP can contain at most ${maxEntries.toLocaleString('en-US')} entries.`;
-const sizeLimit = `ZIP contents exceed ${maxBytes / 1024 ** 3} GiB.`;
 const singleDisk = 'Multi-disk ZIP archives are unsupported.';
+
+function checkCount(count) {
+  if (count > maxEntries) throw Error('A ZIP can contain at most ' + formatLimit(maxEntries, 'entries') + '.');
+}
+function checkOverhead(bytes) {
+  if (bytes > maxOverhead) throw Error('ZIP names and headers exceed ' + formatLimit(maxOverhead, 'bytes') + '.');
+}
 
 function check(ok, reason = 'Invalid or incomplete ZIP archive.') {
   if (!ok) throw Error(reason);
@@ -54,7 +61,7 @@ function inputStream(file, step, onRead) {
   });
 }
 
-// Batch byte arrays before they grow into a whole file or 100,000 headers.
+// Batch byte arrays before they grow into a whole file or directory.
 // Existing Blob parts can be referenced directly without copying the bytes.
 function blobParts() {
   const parts = [];
@@ -120,30 +127,22 @@ async function encodeFile(file, compress, tick) {
 
 function validate(files) {
   check(files.length, 'Choose at least one file for a ZIP download.');
-  check(files.length <= maxEntries, countLimit);
+  checkCount(files.length);
   const encoder = new TextEncoder();
   const seen = new Set();
-  let total = 0;
+  let total = 0, overhead = 22;
   return files.map((file) => {
     if (!(file instanceof Blob) || typeof file.name !== 'string' || file.webkitRelativePath)
       throw Error('Select individual files. Folders are not supported in ZIP downloads.');
     const name = file.name;
-    // Keep the exact name for extraction, but also check its compatibility
-    // normalization for separators, device names and case-insensitive collisions.
-    const normalized = name.normalize('NFKC');
-    if (
-      !normalized ||
-      /[\u0000-\u001f\u007f-\u009f\ud800-\udfff<>:"/\\|?*]|[. ]$/u.test(normalized) ||
-      /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\.|$)/i.test(normalized)
-    )
-      throw Error('Choose plain filenames without paths, reserved names or unsupported characters.');
-    const key = normalized.toUpperCase();
+    safeName(name);
+    const key = name.normalize('NFKC').toUpperCase();
     if (seen.has(key)) throw Error('Duplicate filename “' + name + '”. Select files with unique names.');
     seen.add(key);
     const encoded = encoder.encode(name);
-    if (encoded.length > 255) throw Error('Each ZIP filename must fit in 255 UTF-8 bytes.');
-    total += file.size;
-    check(total <= maxBytes, sizeLimit);
+    overhead += 30 + 46 + encoded.length * 2;
+    checkOverhead(overhead);
+    total = addContentSize(total, file.size);
     return { file, encoded };
   });
 }
@@ -171,13 +170,20 @@ function metadata(file, length, crc, packed, version, wide) {
 
 export async function buildArchive(files, io) {
   io?.check?.();
-  return writeZip(validate(Array.from(files ?? [])), false, io);
+  checkCount(files?.length);
+  const inputs = Array.from(files ?? [], (file, i) => {
+    checkCount(i + 1);
+    return file;
+  });
+  return writeZip(validate(inputs), false, io);
 }
 
 export async function packZip(entries, io) {
-  check(Array.isArray(entries) && entries.length <= maxEntries, countLimit);
+  check(Array.isArray(entries));
+  checkCount(entries.length);
   let total = 0, overhead = 22;
   const encoder = new TextEncoder(), empty = new Blob(), items = [];
+  const member = archivePathTracker();
   const tick = progress(io, 'Checking ZIP entry', entries.length);
   for (const [i, { path, directory, blob }] of entries.entries()) {
     if (!(i % 256)) await tick(i);
@@ -187,10 +193,11 @@ export async function packZip(entries, io) {
       throw Error('Expected a ZIP file or folder.');
     const encoded = encoder.encode(path + (directory ? '/' : ''));
     overhead += 30 + 46 + encoded.length * 2;
-    check(encoded.length <= max16 && overhead <= maxOverhead, 'ZIP names or headers are too large.');
+    check(encoded.length <= max16, 'ZIP names or headers are too large.');
+    member(path);
+    checkOverhead(overhead);
     const file = directory ? empty : blob;
-    total += file.size;
-    check(total <= maxBytes, sizeLimit);
+    total = addContentSize(total, file.size);
     items.push({ file, encoded, folder: directory });
   }
   return writeZip(items, true, io);
@@ -267,10 +274,13 @@ async function writeZip(entries, compress, io) {
     offset += local.byteLength + packed.size;
     payload += packed.size;
     directorySize += central.byteLength;
+    check(Number.isSafeInteger(offset + directorySize), 'Unsupported ZIP size.');
+    checkOverhead(offset - payload + directorySize + 22);
   }
   io?.check?.();
   const end = endRecords(entries.length, directorySize, offset);
-  check(offset + directorySize + end.byteLength - payload <= maxOverhead, 'ZIP names or headers are too large.');
+  check(Number.isSafeInteger(offset + directorySize + end.byteLength), 'Unsupported ZIP size.');
+  checkOverhead(offset - payload + directorySize + end.byteLength);
   return new Blob([parts.finish(), directory.finish(), end], { type: 'application/zip' });
 }
 
@@ -327,8 +337,8 @@ function readExtras(view, start, end, fields) {
 }
 
 async function directoryInfo(file) {
-  check(file instanceof Blob && file.size >= 22);
-  check(file.size <= maxArchive, `ZIP exceeds the ${maxArchive / 1024 ** 3} GiB archive limit.`);
+  check(file instanceof Blob && Number.isSafeInteger(file.size) && file.size >= 22);
+  if (file.size > maxArchive) throw Error('ZIP exceeds the ' + formatLimit(maxArchive, 'bytes') + ' archive limit.');
   // Include room for the fixed ZIP64 end, locator and longest possible comment.
   const base = Math.max(0, file.size - 98 - max16);
   const tail = new DataView(await file.slice(base).arrayBuffer());
@@ -356,8 +366,10 @@ async function directoryInfo(file) {
     length = reconcile(length, 40, max32);
     start = reconcile(start, 48, max32);
   }
-  check(count <= maxEntries, countLimit);
-  check(length <= maxOverhead && start + length === base + end);
+  checkCount(count);
+  checkOverhead(length);
+  // Even a ZIP with no entry cap needs a central record and a name per entry.
+  check(count <= Math.floor(length / 47) && start + length === base + end);
   return { count, length, start };
 }
 
@@ -376,6 +388,7 @@ async function directoryIndex(file, io) {
   const { count, start, length } = await directoryInfo(file);
   const read = pageReader(file, start + length);
   const entries = [];
+  const member = archivePathTracker();
   const tick = progress(io, 'Checking ZIP entry', count);
   let pos = start, total = 0, payload = 0;
   for (let i = 0; i < count; i++) {
@@ -414,16 +427,16 @@ async function directoryIndex(file, io) {
       !(attributes & 0x0408) && (directory || !(attributes & 0x10)),
       'Only regular files and folders are allowed in a ZIP. Links are unsupported.');
     check(path && !path.endsWith('/') && !path.includes('\0') && (!directory || (!size && !crc)));
-    total += size;
+    member(path);
+    total = addContentSize(total, size);
     payload += packed;
-    check(total <= maxBytes, sizeLimit);
     check(size <= (io?.limit ?? maxBytes), 'A file exceeds the size limit of this connection.');
     check(payload <= start);
     entries.push({ path, directory, flags, method, size, packed, crc, offset, nameLength, version, stamp, zip64, wide });
     pos = next;
   }
   check(pos === start + length);
-  check(file.size - payload <= maxOverhead, `ZIP metadata exceeds ${maxOverhead / MiB} MiB.`);
+  checkOverhead(file.size - payload);
   return { entries, start };
 }
 

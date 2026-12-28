@@ -1,11 +1,16 @@
+import { formatLimit } from './archive-limits.js';
+import { defaults } from './personal-settings.js';
+
 // A flat, non-bootable ISO 9660 data disc. Both directory trees reference
 // the same file extents. Blob parts keep the source files out of JS memory.
 const BLOCK = 2048;
 const blocks = (size) => Math.max(1, Math.ceil(size / BLOCK));
 const label = 'ATLAS_FILES';
 
-function validate(files) {
-  if (!files.length || files.length > 64) throw Error('Choose between 1 and 64 files for a data disc.');
+function validate(files, { discFiles = defaults.discFiles, discBytes = defaults.discBytes }) {
+  if (discFiles && (!files.length || files.length > discFiles))
+    throw Error('Choose between 1 and ' + discFiles + ' files for a data disc.');
+  if (!files.length) throw Error('Choose at least one file for a data disc.');
   const seen = new Set();
   let total = 0;
   for (const file of files) {
@@ -24,7 +29,10 @@ function validate(files) {
     if (seen.has(key)) throw Error('Duplicate filename “' + name + '”. Choose unique names, ignoring case.');
     seen.add(key);
     total += file.size;
-    if (total > 512 * 1024 ** 2) throw Error('The combined file size must be at most 512 MiB.');
+    // Single extents use an unsigned 32-bit byte count in both directories.
+    if (file.size > 0xffffffff) throw Error('Each ISO file must be smaller than 4 GiB.');
+    if (discBytes && total > discBytes)
+      throw Error('The combined file size must be at most ' + formatLimit(discBytes, 'bytes') + '.');
   }
 }
 
@@ -36,6 +44,7 @@ function shortName(name, used) {
   const ext = dot > 0 ? clean(name.slice(dot + 1)).slice(0, 3) : '';
   for (let n = 1; ; n++) {
     const suffix = n === 1 ? '' : '_' + n;
+    if (suffix.length > 8) throw Error('Too many files share the same ISO short name.');
     const id = base.slice(0, 8 - suffix.length) + suffix + '.' + ext + ';1';
     if (!used.has(id)) {
       used.add(id);
@@ -68,15 +77,18 @@ function directory(entries, joliet, start, table) {
   return { joliet, start, table, rows, size: blocks(end) * BLOCK };
 }
 
-export function buildDisc(files) {
+export function buildDisc(files, settings = {}) {
   const selected = Array.from(files ?? []);
-  validate(selected);
+  validate(selected, settings);
   const used = new Set(['AUTORUN.INF;1']);
   const entries = selected.map((file) => ({ file, alias: shortName(file.name, used), size: file.size }));
   // 0–15 reserved, 16–18 volume descriptors, 19–22 root path tables.
   const iso = directory(entries, false, 23, 19);
   const joliet = directory(entries, true, iso.start + iso.size / BLOCK, 21);
   let next = joliet.start + joliet.size / BLOCK;
+  if (iso.size > 0xffffffff || joliet.size > 0xffffffff ||
+      entries.reduce((n, item) => n + blocks(item.size), next) > 0xffffffff)
+    throw Error('The volume exceeds the ISO 9660 format limit.');
   const bytes = new Uint8Array(next * BLOCK);
   const view = new DataView(bytes.buffer);
   const parts = [bytes];

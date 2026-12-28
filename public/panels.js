@@ -474,6 +474,7 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     applyFileAccess(snapshot, id) {
       for (const p of panes.values()) p.tools.applyFileAccess(snapshot, id);
     },
+    filesBusy: () => [...panes.values()].some(p => p.tools.isBusy()),
     unsaved: () => [...panes.values()].some((p) => p.tools.unsaved()),
   };
 }
