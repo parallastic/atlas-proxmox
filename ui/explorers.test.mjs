@@ -780,3 +780,106 @@ test('archive selection offers formats, respects cancellation and never enables 
   await click('.atlas-ask[open] .thin');
   assert.ok(!server.calls.some(c => /\/(write|mkdir|begin)$/.test(c.route)));
 });
+
+test('editor review is local, preserves BOM and mixed newlines, and keeps the revision guard after a backup', async () => {
+  const first = await openExplorer(true);
+  const files = server.files.get('lxc:101');
+  const original = '\uFEFF# web\r\nport=8080\nname=api\r\n';
+  files.set('/web.conf', original);
+  await click('.ex-machine[data-id="101"]', first);
+  await click('.fileline[title="web.conf"]', first);
+  const area = $('[data-part=editor]', first);
+  assert.equal(area.value, '# web\nport=8080\nname=api\n');
+  assert.equal($('[data-ed=language]', first).value, 'properties');
+  const draft = area.value.replace('8080', '443').replace('api', '<script>unsafe</script>');
+  input(area, draft);
+  assert.ok($('[data-ed=terminal]', first).disabled);
+  await click('[data-part=save]', first);
+  const form = $('.ed-review');
+  assert.match(form.textContent, /port=443/);
+  assert.equal($('script', form), null);
+  assert.equal($('input', form).checked, false);
+  await click('.atlas-ask[open] .thin');
+  assert.equal(area.value, draft);
+  assert.equal(server.calls.filter(c => /\/(copy|write)$/.test(c.route)).length, 0);
+
+  const respond = server.respond;
+  const changes = [];
+  server.respond = async (route, body) => {
+    if (route === '/api/sftp/copy') {
+      changes.push('copy');
+      assert.equal(body.path, '/web.conf');
+      assert.equal(body.vmid, 'lxc:101');
+      assert.match(body.destination, /^\/web\.conf\.atlas-\d+\.bak$/);
+      assert.ok(!files.has(body.destination));
+      files.set(body.destination, files.get(body.path));
+      return { ok: true };
+    }
+    if (route === '/api/sftp/write') {
+      changes.push('write');
+      assert.equal(body.path, '/web.conf');
+      assert.equal(body.revision, 'r1');
+      assert.equal(Buffer.from(body.data, 'base64').toString(),
+        original.replace('8080', '443').replace('api', '<script>unsafe</script>'));
+      return Response.json({ error: 'File changed externally.' }, { status: 409 });
+    }
+    return respond(route, body);
+  };
+  await click('[data-part=save]', first);
+  await click('.atlas-ask[open] .ed-review input');
+  await click('.atlas-ask[open] .primary');
+  assert.deepEqual(changes, ['copy', 'write']);
+  assert.match($('[data-part=fileError]', first).textContent, /changed externally/);
+  assert.equal(area.value, draft);
+  assert.equal(files.get('/web.conf'), original);
+  assert.ok(!$('[data-part=save]', first).disabled);
+});
+
+test('declined or failed backups never replace a file, and VM saves explain the SFTP requirement', async () => {
+  const first = await signIn(true);
+  await click('.fileline[title="101.txt"]', first);
+  const area = $('[data-part=editor]', first);
+  const respond = server.respond;
+  let attempts = 0;
+  server.respond = async (route, body) => {
+    if (route === '/api/sftp/copy') {
+      attempts++;
+      return Response.json({ error: 'The destination already exists.' }, { status: 409 });
+    }
+    return respond(route, body);
+  };
+  input(area, 'v1');
+  await click('[data-part=save]', first);
+  input(area, 'new draft');
+  await click('.atlas-ask[open] .primary');
+  assert.match($('[data-part=fileError]', first).textContent, /text changed/);
+  await click('[data-part=save]', first);
+  await click('.atlas-ask[open] .ed-review input');
+  await click('.atlas-ask[open] .primary');
+  assert.equal(attempts, 1);
+  assert.equal(server.calls.filter(c => c.route.endsWith('/write')).length, 0);
+  assert.match($('[data-part=fileError]', first).textContent, /Original not replaced.*already exists/);
+  assert.equal(area.value, 'new draft');
+  assert.ok(!area.readOnly);
+  const vm = await add('workstation');
+  await click('.fileline[title="104.txt"]', vm);
+  input($('[data-part=editor]', vm), 'unsaved text');
+  await click('[data-part=save]', vm);
+  assert.equal($('.atlas-ask[open] .ed-review input'), null);
+  assert.match($('.atlas-ask[open] .ed-backup').textContent, /SFTP/);
+  await click('.atlas-ask[open] .thin');
+});
+
+test('terminal shortcuts preview the exact machine and never paste or open anything on cancel', async () => {
+  const first = await signIn(true);
+  await click('.fileline[title="101.txt"]', first);
+  await click('[data-ed=terminal]', first);
+  const form = $('.atlas-ask[open] .ed-terminal');
+  assert.match($('#atlas-message').textContent, /web.*101/);
+  assert.equal($('code', form).textContent, "nano -- '/101.txt'");
+  await click('input[value=vim]', form);
+  assert.equal($('code', form).textContent, "vim -- '/101.txt'");
+  await click('.atlas-ask[open] .thin');
+  assert.ok($('[data-part=editor]', first));
+  assert.equal(server.calls.filter(c => c.route.includes('console')).length, 0);
+});

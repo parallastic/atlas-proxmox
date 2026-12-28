@@ -12,6 +12,12 @@ Select a node in the sidebar or page heading to focus on it. Choose **All nodes*
 
 On **Overview**, use **%** to compare how much of each machine’s allocation it uses. Select **GiB** to rank by memory used or **Cores** to rank by estimated CPU use across logical cores. A VM at 30% of eight vCPUs uses about 2.4 cores. Click the column name to reverse the order. Machines with missing readings stay at the bottom. The node comparison and the **Containers & VMs** list have separate controls.
 
+**Trends** compares memory or LXC disk growth over an hour, day or week for running machines matching the Overview filters. Open it when needed. Atlas requests up to three histories at once. It ranks the difference between each machine’s first and last usable samples. VM root disk usage and missing samples stay unavailable. Task history can fail independently. Atlas keeps the last readings visible and backs off between retries. Choose **Retry** to check now.
+
+Press **Ctrl+K** and search for a machine. Use the icons next to a match for its console, files, logs or restart confirmation. The arrow keys move between enabled results. **Enter** in the search field opens the first result. Restart always requires confirmation.
+
+In **Preferences → Machine groups**, name a group and select machines. Find it in the **All states** filter. Membership includes node, type, ID and name. Edit the group after a rename or migration. Groups and folder layouts follow the workspace persistence setting. They never grant access.
+
 If the Proxmox web console uses a different address, open **Preferences → Proxmox web URL** and save its HTTPS address, including the port if needed. This changes the sidebar and machine links for your account on this browser. **Reset** restores the server default. Atlas keeps using the configured API for sign-in.
 
 | Page | Where to start |
@@ -156,6 +162,16 @@ Available connections depend on your administrator’s settings. SFTP and normal
 - **Reconnect** if a file pane disconnects. SFTP channels close after ten idle minutes. Atlas can reopen an expired channel for safe reads through an active host session. If a copy stops, look for the warning on the affected pane. Reconnect, sign in again if prompted and inspect the destination before retrying. Atlas never repeats an interrupted write automatically.
 - **Disconnect** to return to the machine picker. Save unfinished edits before switching machines. Disconnecting the file browser leaves the Atlas session open. Sign out of Atlas to end automatic host access.
 
+### Editing code
+
+Choose **File explorer → Layouts** to save open folders and their order. Opening a layout adds panes beside current work. Atlas skips unavailable or renamed machines. Sign in when needed. Credentials, file contents and drafts are excluded.
+
+Open a UTF-8 file. The editor detects shell scripts, Python, JavaScript, JSON, YAML, Nginx and other formats. Choose a language or plain text and adjust tabs or spaces in the toolbar. Use **Format JSON** for valid JSON. Automatic indentation works while typing. Syntax colors run locally and pause for unusually large, long or complex files. The text stays editable within the usual limits.
+
+**Save** shows a line comparison and the machine and path. The optional SFTP backup creates a separate dated sibling before writing. If the backup fails Atlas stops the save. Keep backup files out of public folders and avoid duplicating sensitive data. Review any shortened comparison in the editor first.
+
+**Nano / Vim** prepares a command for a writable Linux shell when the file is saved. Check the destination account and path, then paste it yourself. Reopen the file after editing elsewhere.
+
 ### Copy files between machines
 
 1. Tick individual files and choose **Copy across machines**, or right-click a file and choose **Copy to another machine**. Atlas reads the files one at a time into this tab’s memory. A selection can contain up to 64 files totaling 64 MiB. Each connection’s per-file limit still applies.
@@ -225,12 +241,14 @@ An unchanged repository can leave the package file dates untouched. Atlas also c
 
 ### Refresh lists or install upgrades
 
-Use **Update all** to review up to 128 machines across the cluster. Sign in as `root@pam` with consoles and Host Shell enabled. Each node needs a verified root SSH connection and `Sys.Console`. Each LXC needs a writable host mapping and `VM.Console`. The target needs Python 3, APT and a running systemd. Set `ENABLE_PACKAGE_UPDATES=0` to keep checks available and disable package jobs.
+Use **Update packages** or **Update filtered** to review up to 128 machines. Start on the current node or the filtered list. Select **All nodes** explicitly to expand the review. Sign in as `root@pam` with consoles and Host Shell enabled. Each node needs a verified root SSH connection and `Sys.Console`. Each LXC needs a writable host mapping and `VM.Console`. The target needs Python 3, APT and a running systemd. Set `ENABLE_PACKAGE_UPDATES=0` to keep checks available and disable package jobs.
 
-1. Choose **Refresh lists only** to download fresh APT metadata or **Upgrade packages** to refresh and then upgrade installed packages. Eligible LXCs start selected. Choose **Only** for the current machine or select a node to narrow the list. Changing node scope resets the selection. Add hosts individually. Atlas explains unavailable targets, including VMs, protected containers and the Atlas service itself.
+1. Choose **Refresh lists only** to download fresh APT metadata or **Upgrade packages** to refresh and then upgrade installed packages. Choose **Security only** to refresh and install verified security candidates on Debian or Ubuntu with `python3-apt`. Atlas checks trusted package origins, skips holds and stops on ambiguous sources or extra dependency changes. Eligible LXCs start selected. Choose **Only** for the current machine or select a node to narrow the list. Changing node scope resets the selection. Add hosts individually. Atlas explains unavailable targets, including VMs, protected containers and the Atlas service itself.
 2. Choose **Review** and check the machine names before confirming. Reviews expire after five minutes. Have a current backup and allow for service restarts. Atlas runs one machine at a time, hosts last. It requests a noninteractive `apt-get upgrade` that keeps local configuration on conflicts and refuses package removals. Held packages or upgrades needing dependency changes may remain. Schedule any required reboot separately.
 3. Watch the latest output for each machine. **Open all** shows the output panes together. **Open all shells** opens or reuses interactive consoles for troubleshooting within the 12-slot workspace limit. Package jobs run independently of these shells. Choose **Hide** to use other pages and **View progress** to return. **Stop after current** skips the remaining queue.
 4. A confirmed failure lets the queue continue. If Atlas loses track of a job, it stops the queue. Check that machine before retrying because APT may still be running. A lost session or Atlas restart can also leave the current job running independently. The dashboard keeps the last batch for this sign-in in memory. Use **Recheck** for new reports on the current node.
+
+Open **Task history → Previous operations** to check a package job after signing in again. Only `root@pam` with package updates enabled can use this view. Atlas matches up to 128 recent operation references from the past day against the current machine and host connection. A writable policy directory lets the references survive an Atlas restart. Reports live on the target and can disappear on reboot. Checking a report never starts a job or resumes a queue. Verify an unknown result on the target before retrying.
 
 For an Atlas application update, use the version in the sidebar.
 
@@ -271,3 +289,11 @@ For a machine, right-click and choose **Grow disk**. Check the disk, storage, in
 Right-click an eligible machine and choose **Take snapshot**, **Back up** or **Snapshots & restore**. Choose an active backup destination on this node. Atlas requests a snapshot-mode backup without pruning. Check available space and task results. A snapshot can share storage with the original, so keep independent backups.
 
 **Restoring a snapshot can stop the machine and permanently discard newer disk and configuration changes.** Review the selected snapshot and external mounts. A snapshot with saved memory can resume a VM. By default, take a safety snapshot and wait for it to complete before confirming the restore. Some storage backends cannot roll back past a newer snapshot. Do not remove recovery points just to proceed. Atlas also allows explicitly skipping the safety snapshot. Read the warning and type the requested phrase only after checking your backup and the exact machine.
+
+## Node checks and diagnostics
+
+Open **Cluster** and inspect the access details for a node to see the current account’s connection and available tools. A failed check on one host does not sign you out of the others. Reboot review lists visible workloads, Atlas containers, backup coverage, active jobs and possible quorum problems. Unknowns require a manual check before proceeding. A visible backup is separate from explicit backup verification. Even a verified snapshot needs a restore test.
+
+In **Preferences → Diagnostics**, review the exact version, counts and feature flags before downloading JSON. The export excludes names, addresses, logs, credentials, paths and machine IDs.
+
+Owners can open **Preferences → Alerts & maintenance** to review recent observed failures or pause Atlas alerts on a specific node for 15 minutes, one hour or four hours. Resume early from the same menu. This does not pause jobs or Proxmox notifications. See [alert delivery](configuration.md#optional-alert-delivery).

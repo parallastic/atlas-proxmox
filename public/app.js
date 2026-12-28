@@ -1,3 +1,6 @@
+import { createPersonalWorkspace } from './workspace.js';
+import { reviewRestart } from './restart.js';
+import { showPreviousOperations } from './package-batch.js';
 import { pageHelp, installPageHelp, disabledAttrs, setDisabled } from './page-help.js';
 import { createNodeOverview, usageAmountLabel } from './overview-nodes.js';
 import { summarize, clusterHistory } from './cluster.js';
@@ -245,6 +248,18 @@ function setCapacity(rows) {
 }
 const activity = trackActivity({ request, login, read, save });
 const helpers = {
+  canEditorConsole(g) {
+    if (!g || helpers.consoleCapacityReason(g)) return false;
+    if (g.type === 'node') return !!helpers.canHostShell(g.node);
+    const current = guestsById(g.vmid);
+    return !!current && current.node === g.node && current.type === g.type &&
+      (current.name ?? '') === (g.name ?? '') && canMachine(g.vmid, 'console');
+  },
+  openEditorConsole(g) {
+    if (!helpers.canEditorConsole(g)) return toast('Console unavailable. Check the machine and your access.');
+    if (overlay.open) overlay.close();
+    return g.type === 'node' ? helpers.hostShell(g.node) : openMachine(g.vmid, 'console');
+  },
   provisionComplete,
   knownAddresses,
   canHostShell: (name) =>
@@ -380,6 +395,15 @@ const helpers = {
   openFiles: (...args) => panels.files(...args),
   canClosePanel: (id, quiet) => panels.canClose(id, quiet),
 };
+const personal = createPersonalWorkspace(helpers, {
+  read, save, rawSeries: (...args) => rawSeries(...args),
+  version: atlasVersion, tasks: () => tasks, refreshed: () => refreshed,
+  updateGroups() {
+    if (filters.state.startsWith('group-')) filters.state = 'all';
+    if (page === 'overview') render();
+  },
+});
+helpers.personal = personal;
 const nodeOverview = createNodeOverview({
   i, esc, bytes, uptime, stateBadge,
   focus: name => selectScope(name || '*'),
@@ -718,6 +742,7 @@ window.addEventListener('popstate', async (event) => {
   restore(event.state.position);
 });
 function resetChart() {
+  chartFlight = null;
   historyData = [];
   chartNode = historyError = '';
   chartTime = nextLive = 0;
@@ -857,6 +882,9 @@ function login(error = '', two = false) {
   folderStep = fileDepth = 0;
   trail = [];
   navId = '';
+  personal.clear();
+  chartFlight = taskFlight = null;
+  taskFailures = taskRetry = nextLive = 0;
   dock.destroy();
   desk.destroy();
   uploads.destroy();
@@ -1112,7 +1140,37 @@ function schedule() {
 // Update data cells in place. Keep selectors, scroll positions, open menus
 // and canvas connections intact. RRD samples have a slower source cadence.
 let nextLive = 0;
+// Tasks are global. Share one request across views, never across sessions.
+let taskFlight, taskRetry = 0, taskFailures = 0;
+async function refreshTasks(manual = false) {
+  if (taskFlight || !user || (!manual && Date.now() < taskRetry)) return;
+  const ticket = taskFlight = {};
+  try {
+    const result = await request('/api/tasks');
+    if (ticket !== taskFlight) return;
+    const next = result.sort((a, b) => b.starttime - a.starttime);
+    const unchanged = !taskError && taskTime && JSON.stringify(tasks) === JSON.stringify(next);
+    tasks = next;
+    taskTime = Date.now();
+    taskFailures = taskRetry = 0;
+    taskError = '';
+    const time = page === 'tasks' && $('.sync time');
+    if (time) time.textContent = 'Updated ' + new Date(taskTime).toLocaleTimeString();
+    if (unchanged) return;
+  } catch {
+    if (ticket !== taskFlight) return;
+    taskRetry = Date.now() + Math.min(60000, 10000 * 2 ** Math.min(3, taskFailures++));
+    taskError = taskTime ? 'Last checked ' + new Date(taskTime).toLocaleTimeString() + ' · Refresh failed' : 'Tasks unavailable';
+  } finally {
+    if (ticket === taskFlight) taskFlight = null;
+  }
+  if (page === 'tasks' && $('#taskRows')) updateTasks();
+  const card = page === 'overview' && $('#main .recent');
+  if (card) card.outerHTML = recent();
+}
 async function liveTick() {
+  if (page === 'tasks') return refreshTasks();
+  if (page === 'overview' && Date.now() - taskTime >= 10000) refreshTasks();
   if (Date.now() < nextLive) return;
   if (page === 'overview' && Date.now() - chartTime >= 60000) updateNodeChart(true,true);
   const token = seq,
@@ -1120,34 +1178,7 @@ async function liveTick() {
     node = currentNode;
   busy = true;
   try {
-    if (view === 'tasks') {
-      const updates = await request('/api/tasks');
-      if (
-        token !== seq ||
-        page !== 'tasks' ||
-        node !== currentNode ||
-        document.hidden ||
-        document.querySelector('dialog[open]')
-      )
-        return;
-      const old = $('#main .log');
-      if (!old || old.contains(document.activeElement)) return;
-      const next = updates.sort((a, b) => b.starttime - a.starttime);
-      if (JSON.stringify(tasks) !== JSON.stringify(next) || taskError) {
-        tasks = next;
-        taskError = '';
-        updateTasks();
-      }
-      taskTime = Date.now();
-      const time = $('.sync time');
-      if (time) time.textContent = 'Updated ' + new Date(taskTime).toLocaleTimeString();
-      return;
-    }
-    const fetchTasks = page === 'overview' && Date.now() - taskTime >= 10000;
-    const [data, jobs] = await Promise.all([
-      request('/api/resources'),
-      fetchTasks ? request('/api/tasks').catch(() => null) : null,
-    ]);
+    const data = await request('/api/resources');
     if (
       seq !== token ||
       node !== currentNode ||
@@ -1161,13 +1192,6 @@ async function liveTick() {
     refreshed = Date.now();
     const n = nodes().find((n) => n.node === node);
     if (!n || same !== JSON.stringify(nodes().map((n) => [n.node, n.status]))) return refresh();
-    if (jobs) {
-      tasks = jobs.sort((a, b) => b.starttime - a.starttime);
-      taskTime = Date.now();
-      taskError = '';
-      const recentList = $('#main .grid > :last-child');
-      if (recentList) recentList.outerHTML = recent();
-    }
     if (view === 'overview') {
       nodeOverview.update($('#main'), resources, combined() ? '' : currentNode);
       const metricRoot = $('#main .metrics');
@@ -1251,39 +1275,22 @@ async function refresh(manual = false) {
       data.find((r) => r.type === 'node' && r.status === 'online') ||
       data.find((r) => r.type === 'node');
     const hosts = data.filter(r => r.type === 'node');
-    const withTasks = ['overview', 'tasks'].includes(page),
-      withChart = page === 'overview',
-      aggregate = withChart && allNodes && hosts.length > 1;
-    const [a, b] = await Promise.allSettled([
-      withTasks ? request('/api/tasks') : null,
-      withChart && !aggregate && n?.status === 'online' ? series(n, period) : [],
-    ]);
-    if (token !== seq) return;
     resources = data;
     const selected = n?.node || data.find((g) => g.node)?.node || '';
     if (selected !== currentNode) resetChart();
     currentNode = selected;
     if (trail[position]) trail[position].node = currentNode;
-    if (withTasks) {
-      tasks = (a.value || []).sort((a, b) => b.starttime - a.starttime);
-      taskError = a.reason?.message || '';
-      taskTime = Date.now();
-    }
-    if (aggregate) {
-      if (chartNode !== '*' || historyHosts !== chartScope(hosts)) resetChart();
-    } else if (withChart) {
-      historyData = b.value || [];
-      historyError = b.reason?.message || (n?.status === 'offline' ? 'Node is offline.' : '');
-      chartTime = Date.now();
-      chartNode = currentNode;
+    if (chartNode && (chartNode !== viewNode() || (combined() && historyHosts !== chartScope(hosts)))) resetChart();
+    if (!combined() && n?.status === 'offline') {
+      resetChart();
+      historyError = 'Node is offline.';
     }
     refreshed = Date.now();
     busy = false;
     shell();
     redrawCurrentPage();
-    if ((page === 'overview' && !withChart) || (page === 'tasks' && !withTasks)) return refresh(manual);
-    // Slow or unavailable host history must never block the inventory.
-    if (aggregate && (manual || Date.now() - chartTime >= 60000)) updateNodeChart(true, true);
+    if (page === 'tasks' || page === 'overview') refreshTasks(manual);
+    if (page === 'overview' && (manual || Date.now() - chartTime >= 60000 || !chartNode)) updateNodeChart(true, true);
     if (manual && showFleetIps()) fetchFleetIps(true);
     if (manual) toast('Data refreshed');
   } catch (e) {
@@ -1628,7 +1635,7 @@ function chartPanel(arr, error, detail = false) {
     ${
       !enough
         ? empty(error || 'No samples for this period')
-        : `<div class="plot">
+        : `${error ? '<small class="task-stale">Earlier samples · Refresh failed</small>' : ''}<div class="plot">
     ${ticks(4, (f) => `<div class="gridline" style="bottom:${f * 100}%"><span>${esc(format(high * f))}</span></div>`)}
     <svg viewBox="0 0 760 200" preserveAspectRatio="none" role="img" aria-label="${labels.join(' and ')} over ${periods[period]}">${paths}</svg>
     <div class="xaxis">${ticks(4, (f) => `<span>${time(arr[Math.round(f * (arr.length - 1))].time)}</span>`)}</div>
@@ -1706,13 +1713,16 @@ function taskRow(t, full) {
     `data-task="${tasks.indexOf(t)}"`,
   );
 }
+function taskNotice() {
+  return taskError ? `<div class="task-stale" role="status">${esc(taskError)} ${btn('retryTasks','Retry','textbtn')}</div>` : '';
+}
 function recent() {
   return `<section class="card recent"><div class="panelhead"><h2>Recent tasks</h2>${btn('page', 'View all', 'textbtn', 'data-page="tasks"')}</div>
-  ${
+  ${taskNotice()}${
     taskList()
       .slice(0, 5)
       .map((t) => taskRow(t, false))
-      .join('') || empty(taskError || 'No recent tasks')
+      .join('') || (taskError ? '' : empty(taskTime ? 'No recent tasks' : 'Loading tasks…'))
   }</section>`;
 }
 function taskMatches() {
@@ -1727,11 +1737,11 @@ function taskMatches() {
   );
 }
 function taskRows(list) {
-  return list.map((t) => taskRow(t, true)).join('') || empty(taskError || 'No matching tasks');
+  return taskNotice() + (list.map((t) => taskRow(t, true)).join('') || (taskError ? '' : empty(taskTime ? 'No matching tasks' : 'Loading tasks…')));
 }
 function taskPage() {
   const list = taskMatches();
-  return `<section class="card log"><div class="panelhead taskfilter"><h2>Recent tasks <small id="taskCount">${list.length}</small></h2><label class="filter">${i('Search', 15)}<input id="taskSearch" type="search" placeholder="Task, user or machine" aria-label="Filter task history" value="${esc(filters.search)}"></label>${select('taskFilter', 'All results', { Success: 'Success', Active: 'Active', Warning: 'Warning', Error: 'Error' }, filters.state)}</div><div id="taskRows">${taskRows(list)}</div></section>`;
+  return `<section class="card log"><div class="panelhead taskfilter"><h2>Recent tasks <small id="taskCount">${list.length}</small></h2>${user === 'root@pam' && config.packageBatchEnabled ? btn('previousOperations','Previous operations','thin') : ''}<label class="filter">${i('Search', 15)}<input id="taskSearch" type="search" placeholder="Task, user or machine" aria-label="Filter task history" value="${esc(filters.search)}"></label>${select('taskFilter', 'All results', { Success: 'Success', Active: 'Active', Warning: 'Warning', Error: 'Error' }, filters.state)}</div><div id="taskRows">${taskRows(list)}</div></section>`;
 }
 const meter = (v, c = 'orange') =>
   `<div class="meter"><b style="width:${clamp(v)}%;background:var(--${v > 90 ? 'red' : c})"></b></div>`;
@@ -1898,12 +1908,13 @@ function listed() {
   const amount = filters[order + 'Unit'] === 'amount';
   const value = (g) => metric ? (amount ? fleetAmount(g, order) : fleetUsage(g, order))
     : order === 'name' ? displayName(g) : g[order];
+  const membership = personal.membership(state);
   return guests()
     .filter(
       (g) =>
         match(g, search) &&
         (kind === 'all' || g.type === kind) &&
-        (state === 'all' || g.status === state || (state === 'pinned' && pinned.includes(g.vmid))),
+        (membership ? membership(g) : state === 'all' || g.status === state || (state === 'pinned' && pinned.includes(g.vmid))),
     )
     .sort((a, b) => {
       const x = value(a),
@@ -1946,8 +1957,8 @@ function guestTable() {
   const hint = cluster ? (showFleetIps() ? 'Name, ID, IP or node' : 'Name, ID or node')
     : showFleetIps() ? 'Name, ID or IP' : 'Filter by name or ID';
   const list = listed();
-  return `<section class="card guests fleet"><div class="panelhead"><h2 tabindex="-1">Containers &amp; VMs <span class="total">${list.length}</span></h2><div class="controls">${canReport()?btn('toggleIps',i('Network',15)+' IPs','thin ip-toggle',`aria-pressed="${overviewIps}" title="Show machine IPs"`):''}<label class="filter">${i('Search', 16)}<input id="filter" aria-label="${hint}" value="${esc(filters.search)}" placeholder="${hint}…" type="search"></label>
-  ${select('kind', 'All types', { qemu: 'VMs', lxc: 'Containers' }, filters.kind)}${select('state', 'All states', { running: 'Running', stopped: 'Stopped', pinned: 'Pinned' }, filters.state)}</div></div>
+  return `<section class="card guests fleet"><div class="panelhead"><h2 tabindex="-1">Containers &amp; VMs <span class="total">${list.length}</span></h2><div class="controls">${btn('trends',i('Activity',15)+' Trends','thin','title="Compare memory and disk usage for these machines"')}${canReport()?btn('toggleIps',i('Network',15)+' IPs','thin ip-toggle',`aria-pressed="${overviewIps}" title="Show machine IPs"`):''}<label class="filter">${i('Search', 16)}<input id="filter" aria-label="${hint}" value="${esc(filters.search)}" placeholder="${hint}…" type="search"></label>
+  ${select('kind', 'All types', { qemu: 'VMs', lxc: 'Containers' }, filters.kind)}${select('state', 'All states', { running: 'Running', stopped: 'Stopped', pinned: 'Pinned', ...personal.groupOptions() }, filters.state)}</div></div>
   <div class="scroll"><table class="fleet-table${cluster ? ' fleet-cluster' : ''}" aria-label="Containers and VMs on ${combined() ? 'all nodes' : esc(currentNode)}"><thead><tr>${fleetHeader(cluster)}</tr></thead>
   <tbody>${rows(list)}</tbody></table></div></section>`;
 }
@@ -2095,15 +2106,19 @@ function search() {
       .join('');
     const hits = resources
       .filter((g) => g.vmid && match(g, f.value))
-      .map((g) =>
-        btn(
-          'guest',
-          typeIcon(g) +
-            `<span>${esc(displayName(g))}</span><small>${esc(g.node)} · ${g.vmid}</small>${stateBadge(g.status)}`,
-          '',
-          `data-id="${g.vmid}"`,
-        ),
-      )
+      .map((g) => {
+        const open = btn('guest', typeIcon(g) +
+          `<span>${esc(displayName(g))}</span><small>${esc(g.node)} · ${g.vmid}</small>${stateBadge(g.status)}`,
+          '', `data-id="${g.vmid}"`);
+        if (!q) return open;
+        const quick = [['console','Console','SquareTerminal'], ['files','Files','FolderOpen'],
+          ['errors','Logs','FileText'], ['reboot','Restart','RotateCw']].map(([kind, label, icon]) => {
+          const reason = machineRestriction(g.vmid, kind);
+          return btn('quickAction', i(icon, 15), 'quick-action',
+            `data-id="${g.vmid}" data-kind="${kind}" title="${esc(reason || label)}" aria-label="${esc(label + ' · ' + displayName(g))}" ${reason ? 'disabled' : ''}`);
+        }).join('');
+        return `<div class="quick-result">${open}${quick}</div>`;
+      })
       .join('');
     $('.results').innerHTML =
       (q ? shortcuts + servers + hits : hits + servers + shortcuts) || empty('No matching pages or machines');
@@ -2111,6 +2126,16 @@ function search() {
   f.onkeydown = (e) => {
     if (e.key === 'Enter') $('.results button')?.click();
     if (e.key === 'ArrowDown') $('.results button')?.focus();
+  };
+  $('.results').onkeydown = e => {
+    if (!['ArrowUp','ArrowDown','ArrowRight','ArrowLeft'].includes(e.key)) return;
+    const buttons = [...$('.results').querySelectorAll('button:not(:disabled)')];
+    const index = buttons.indexOf(e.target);
+    if (index < 0) return;
+    e.preventDefault();
+    const next = index + (['ArrowUp','ArrowLeft'].includes(e.key) ? -1 : 1);
+    if (next < 0) f.focus();
+    else buttons[next]?.focus();
   };
   f.oninput();
   f.focus();
@@ -2166,6 +2191,7 @@ function settings() {
       <select id="idleMinutes" aria-label="Sign out when idle">${Array.from(idleOptions, ([minutes, label]) => `<option value="${minutes}"${minutes === idleValue ? ' selected' : ''}>${label}</option>`).join('')}</select>${i('ChevronDown', 14)}
     </div></div>
     <p>This browser remembers your choice for this account. Only your input resets the timer. Console output and automatic refreshes don’t count. Even with Never, sessions end after 24 hours. Proxmox, the proxy or an Atlas restart can sign you out sooner.</p>
+    <div class="personal-tools">${btn('groups','Machine groups','thin')}${isOwner(helpers) ? btn('alerts','Alerts &amp; maintenance','thin') : ''}${btn('diagnostics','Diagnostics','thin')}</div>
     <form class="setting proxmox-web" id="webLink">
       <label for="proxmoxWeb">Proxmox web URL</label>
       <input id="proxmoxWeb" name="web" type="text" inputmode="url" autocomplete="off" spellcheck="false" maxlength="512"
@@ -2501,7 +2527,7 @@ function restartNode(name) {
   };
   input.oninput();
   send.onclick = async () => {
-    if (!canNode(name) || account !== user || pending || input.value !== phrase || !confirmBox.open) return;
+    if (!impact.valid() || !canNode(name) || account !== user || pending || input.value !== phrase || !confirmBox.open) return;
     pending = input.disabled = send.disabled = cancel.disabled = true;
     try {
       await request('/api/node/reboot', { node: name, confirmation: input.value });
@@ -2517,6 +2543,7 @@ function restartNode(name) {
     }
   };
   confirmBox.showModal();
+  const impact = reviewRestart(confirmBox, name, helpers);
   input.focus();
 }
 function pinButton(g) {
@@ -2618,33 +2645,47 @@ async function refreshDetail() {
 }
 // History has a much slower cadence. Redraw only its plot on a background
 // update, preserving focus, table selection and the rest of the dashboard.
+let chartFlight, sampledPeriod;
 async function updateNodeChart(load, background = false) {
-  const panel = $('#main .grid .chart'),
-    n = nodes().find((row) => row.node === currentNode);
-  if (!panel || !n || (!combined() && n.status !== 'online') || panel.getAttribute('aria-busy') === 'true') return;
-  const requested = period;
+  let panel = $('#main .grid .chart');
+  const n = nodes().find(row => row.node === currentNode);
+  if (!panel || !n || (!combined() && n.status !== 'online')) return;
+  const requested = period, scope = viewNode(), account = config, inventory = chartScope(nodes());
   if (load) {
+    // Keep a single in-flight read even when a timed refresh or a filter
+    // replaces the chart DOM. Recheck scope before publishing any result.
+    if (chartFlight && chartFlight.account === account && chartFlight.scope === scope &&
+        chartFlight.inventory === inventory && chartFlight.requested === requested) return;
+    const ticket = chartFlight = { account, scope, inventory, requested };
     panel.setAttribute('aria-busy', 'true');
+    const current = () => chartFlight === ticket && account === config && scope === viewNode() &&
+      page === 'overview' && requested === period && inventory === chartScope(nodes());
     let next, error;
     try {
       if (combined()) {
-        const account = config;
         next = reduceSamples(await clusterHistory(nodes(), host => {
-          if (account !== config || !panel.isConnected) throw new Error('View changed');
+          if (!current()) throw new Error('View changed');
           return rawSeries(host, requested);
         }));
       } else next = await series(n, requested);
     } catch (e) {
-      next = [];
-      error = e.message;
+      error = e.message || 'History unavailable.';
     }
+    const publish = current();
+    if (chartFlight === ticket) {
+      chartFlight = null;
+      panel.removeAttribute('aria-busy');
+    }
+    if (!publish) return;
+    panel = $('#main .grid .chart');
+    if (!panel) return;
     panel.removeAttribute('aria-busy');
-    if (!panel.isConnected || n.node !== currentNode || page !== 'overview') return;
-    if (requested !== period) return updateNodeChart(true);
-    historyData = next;
+    if (!error) historyData = next;
+    else if (sampledPeriod !== requested) historyData = [];
+    sampledPeriod = requested;
     historyError = error || '';
-    chartNode = viewNode();
-    historyHosts = chartScope(nodes());
+    chartNode = scope;
+    historyHosts = inventory;
     chartTime = Date.now();
   }
   const template = document.createElement('template');
@@ -2652,7 +2693,7 @@ async function updateNodeChart(load, background = false) {
   const fresh = template.content.firstElementChild;
   const focus = panel.contains(document.activeElement);
   const selected = document.activeElement?.dataset?.action;
-  if (background && fresh.className === panel.className) {
+  if (background && fresh.className === panel.className && !panel.querySelector('.task-stale') && !fresh.querySelector('.task-stale')) {
     panel.lastElementChild.replaceWith(fresh.lastElementChild);
     return;
   }
@@ -3101,6 +3142,23 @@ document.addEventListener('click', async (e) => {
     updateNavigation({ mobileOpen: false });
   }
   switch (a) {
+    case 'previousOperations':
+      if (user === 'root@pam' && config.packageBatchEnabled) return showPreviousOperations(helpers);
+      break;
+    case 'retryTasks':
+      return refreshTasks(true);
+    case 'groups':
+      return personal.groups();
+    case 'diagnostics':
+      return personal.diagnostics();
+    case 'alerts':
+      return personal.alerts();
+    case 'trends':
+      return personal.trends(listed());
+    case 'quickAction':
+      if (!overlay.open || !overlay.contains(b) || !$('#find')) return;
+      overlay.close();
+      return openMachine(id, d.kind);
     case 'atlasRelease':
       await releases.show();
       break;

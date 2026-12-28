@@ -63,7 +63,11 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
       'This report requires the host administrator.',
     );
     const { node } = body;
-    only(body, ['errors', 'interfaces'].includes(action) ? ['node', 'type', 'vmid'] : ['node']);
+    // Restart reviews only need guest names and backup coverage. Skip per-VM
+    // configuration reads and reuse the same scoped storage scan and limits.
+    const restart = action === 'health' && body.restart === true;
+    if (restart) check(config.nodeRestartEnabled, 403, 'Node restart is disabled.');
+    only(body, restart ? ['node', 'restart'] : ['errors', 'interfaces'].includes(action) ? ['node', 'type', 'vmid'] : ['node']);
     const base = guestPath({ node, type: 'node' }, true);
     const get = async (path) => {
       active();
@@ -96,7 +100,7 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
       guestPath(body);
       authority?.requireTarget(session, body.vmid);
     }
-    const scope = scoped ? node + '/' + body.type + '/' + body.vmid : node;
+    const scope = restart ? node + '/restart' : scoped ? node + '/' + body.type + '/' + body.vmid : node;
     if (inflight.has(action)) {
       check(inflight.get(action).node === scope, 429, 'Another node is being checked. Try again in a moment.');
       return inflight.get(action).promise;
@@ -235,8 +239,8 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
         return { machines };
       }
       const [status, jobs, stores] = await Promise.all([
-        get(base + '/status'),
-        get('/cluster/backup'),
+        restart ? null : get(base + '/status'),
+        restart ? null : get('/cluster/backup'),
         get(base + '/storage'),
       ]);
       const root = status?.rootfs;
@@ -287,17 +291,28 @@ export function createHealth({ pve, isActive, check, guestPath, only, files, con
               continue;
             }
             const key = (type || '') + id;
-            if (!(backups.get(key)?.time >= time))
-              backups.set(key, { time, size: num(row.size), store: store.storage });
+            const previous = backups.get(key);
+            if (previous?.time > time) continue;
+            const backup = { time, size: num(row.size), store: store.storage };
+            // PVE does not always forward the PBS snapshot verification result.
+            // Only trust the explicit state of this exact typed snapshot. Never
+            // forward the UPID (which contains account and host information).
+            const state = row.verification?.state;
+            if (match?.[2] && ['ok', 'failed'].includes(state)) backup.verification = state;
+            if (previous?.time === time &&
+                (previous.verification === 'failed' || backup.verification === 'ok')) continue;
+            backups.set(key, backup);
           }
         }
       }
-      await Promise.all([readBackups(), worker(), worker()]);
+      if (restart) await readBackups();
+      else await Promise.all([readBackups(), worker(), worker()]);
       for (const g of machines)
         g.backup =
           [backups.get(g.type + g.vmid), backups.get(String(g.vmid))]
             .filter(Boolean)
             .sort((a, b) => b.time - a.time)[0] || null;
+      if (restart) return { machines, names, partial };
       return {
         machines,
         schedules,

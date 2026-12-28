@@ -769,10 +769,10 @@ export function createFiles({
       (g) => g.node === node && g.type === 'lxc' && Number(g.vmid) === id && !g.template && g.status === 'running',
     );
   }
-  async function discover(session) {
+  async function discover(session, scopedNode) {
     if (!targets.size) return { ids: [] };
     const guests = await pve('/cluster/resources?type=vm', session);
-    const ids = guests
+    const ids = scopedNode ? [] : guests
       .filter(
         (g) =>
           ['qemu', 'lxc'].includes(g.type) &&
@@ -784,7 +784,7 @@ export function createFiles({
     const hosts = [];
     if (hostAllowed(session)) {
       for (const target of targets.values()) {
-        if (!target.node || target.container) continue;
+        if (!target.node || target.container || (scopedNode && target.node !== scopedNode)) continue;
         const { node } = target;
         if (!(await permitted(session, '/nodes/' + node, 'Sys.Console'))) continue;
         const record = hostFor(session, node);
@@ -803,6 +803,8 @@ export function createFiles({
         const pythonReadOnly = containers.filter((cid) => mapped(cid).python);
         hosts.push({
           node,
+          ...(scopedNode ? { running: guests.filter(g =>
+            g.node === node && g.type === 'lxc' && !g.template && g.status === 'running').length } : {}),
           ...(namedOwner(session) ? { elevatedAvailable: ceiling?.owner === true } : {}),
           ...(sharedTarget(target, session) ? { session: true } : {}),
           containers,
@@ -813,6 +815,26 @@ export function createFiles({
       }
     }
     return hosts.length ? { ids, hosts } : { ids };
+  }
+
+  // A user-initiated access check reads the existing session only. Never
+  // authenticate, open a file channel or enter a container to build a card.
+  async function nodeAccess(session, node) {
+    const state = await hostSession(session, { node });
+    if (!state.connected) return state;
+    const current = hostFor(session, node);
+    const result = await discover(session, node);
+    check(isActive(session), 401);
+    check(current && current === hostFor(session, node), 409, reconnect);
+    const host = result.hosts?.find(h => h.node === node);
+    check(host, 403, 'Check the Sys.Console permission on this node.');
+    return {
+      connected: true,
+      running: host.running,
+      files: host.containers.length,
+      readOnly: host.readOnly.length,
+      services: host.containers.filter(id => !targets.get('lxc:' + id).serviceReadOnly).length,
+    };
   }
 
   // Below ssh2's conservative 31,952-byte non-OpenSSH packet ceiling.
@@ -1685,7 +1707,7 @@ export function createFiles({
     check(!reason, 403, reason);
     check(fields(options, ['action', 'mode', 'id']));
     const { action, mode, id } = options;
-    check(['start', 'status'].includes(action) && ['refresh', 'upgrade'].includes(mode) &&
+    check(['start', 'status'].includes(action) && ['refresh', 'upgrade', 'security'].includes(mode) &&
       typeof id === 'string' && /^[a-f0-9]{32}$/.test(id));
     const { node, vmid: cid, name } = target;
     const record = hostFor(session, node);
@@ -1808,6 +1830,12 @@ export function createFiles({
     get hostSignInEnabled() { return signIns.enabled; },
     storageFacts,
     hostSession,
+    nodeAccess,
+    // The username is set only after SSH authentication succeeds.
+    connections(session) {
+      if (!isActive(session) || !hostAllowed(session)) return [];
+      return Array.from(hosts.get(session)?.values() || [], r => ({ node: r.node, connected: !!r.username }));
+    },
     configuredNodes: [...targets.values()].filter((t) => t.node && !t.container).map((t) => t.node),
     // Only enrich records already returned under this user's Proxmox ticket.
     // No automatic sign-in, elevation, or calls into individual containers.
@@ -1863,6 +1891,10 @@ export function createFiles({
     containerErrors,
     packageUpdates,
     packageBlockReason,
+    packageBinding(node) {
+      const endpoint = targets.get('node:' + node);
+      return endpoint && [endpoint.host, endpoint.port, endpoint.hostKey];
+    },
     packageStep,
     hasDirectTarget: (id) => targets.has(Number(id)),
     policyEnabled: policy.enabled,

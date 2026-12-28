@@ -1,4 +1,4 @@
-import { pageHelp } from './page-help.js';
+import { pageHelp, setDisabled } from './page-help.js';
 import { hasHostAccess, hostName, isOwner, canUseSudo, featureShortcut } from './access.js';
 import { directoryState, makeExplorer } from './explorer.js';
 import { buildArchive } from './archive.js';
@@ -6,6 +6,7 @@ import { archiveJob, archiveOptions, readArchiveStream } from './packing.js';
 import { buildDisc } from './disc.js';
 import { createManagement } from './management.js';
 import { ask } from './dialogs.js';
+import { attachCodeEditor, codeControls, reviewSave } from './code-editor.js';
 
 function createTools(helpers) {
   const { i, esc, bytes, toast, request, config, guests, target, empty } = helpers;
@@ -2345,6 +2346,7 @@ function createTools(helpers) {
           source === null
             ? `<div class="ed-binary"><span>Binary or non-UTF-8 · First ${Math.min(original.length, 512)} bytes of this section</span><pre>${esc(hexPreview(original, offset))}</pre></div>`
             : `
+          ${codeControls(i)}
           <div class="ed-find" role="search" hidden>
             <input type="search" spellcheck="false" autocomplete="off" aria-label="Find in file" placeholder="Find in file">
             <span role="status"></span>
@@ -2354,7 +2356,10 @@ function createTools(helpers) {
           </div>
           <div class="ed-body">
             <div class="ed-lines" aria-hidden="true"><pre></pre></div>
-            <textarea wrap="off" spellcheck="false" autocapitalize="none" autocomplete="off" autocorrect="off" ${part('editor')} aria-label="File contents"></textarea>
+            <div class="ed-code">
+              <pre aria-hidden="true"></pre>
+              <textarea wrap="off" spellcheck="false" autocapitalize="none" autocomplete="off" autocorrect="off" ${part('editor')} aria-label="File contents"></textarea>
+            </div>
           </div>`
         }
         <div class="ed-foot"><span class="ed-cursor"></span>
@@ -2392,6 +2397,13 @@ function createTools(helpers) {
     const gutter = panel.querySelector('.ed-lines pre');
     const position = panel.querySelector('.ed-cursor');
     const status = panel.querySelector('.ed-state');
+    const refreshCode = attachCodeEditor(panel, area, file, {
+      toast,
+      machine: guestName,
+      canEditInShell: () => ssh() && ['node', 'lxc'].includes(current?.type),
+      canOpen: () => !!helpers.openEditorConsole && !!helpers.canEditorConsole?.(current),
+      terminal: () => helpers.openEditorConsole(current),
+    });
     let save = panel.querySelector('[data-part=save]');
     const tool = (key) => panel.querySelector('[data-ed="' + key + '"]');
     const starts = [],
@@ -2419,11 +2431,13 @@ function createTools(helpers) {
       }
       position.textContent =
         (file.page ? 'Section line ' : 'Ln ') + (line + 1) + ', Col ' + (offset - starts[line] + 1);
+      panel.style.setProperty('--ed-active', 12 + line * leading - area.scrollTop + 'px');
       return line;
     }
     function locate(step) {
       const n = matches.length;
-      tool('prev').disabled = tool('next').disabled = !n;
+      for (const button of [tool('prev'), tool('next')])
+        setDisabled(button, !n && (query.value ? 'No matches in this text.' : 'Enter a search term.'));
       match = n ? (match + step + n) % n : -1;
       find.querySelector('span').textContent = !query.value ? '' : n ? match + 1 + ' of ' + n : 'No matches';
       if (!n) return;
@@ -2470,7 +2484,7 @@ function createTools(helpers) {
       e.preventDefault();
       e.stopPropagation();
     };
-    area.onscroll = numbers;
+    area.onscroll = () => { numbers(); cursor(); };
     area.onselect = area.onkeyup = area.onclick = area.onselectionchange = cursor;
     file.updateAccess = () => {
       file.locked = file.restricted || readOnly();
@@ -2487,7 +2501,9 @@ function createTools(helpers) {
     file.refresh = () => {
       const value = area.value;
       file.dirty = value !== file.original;
-      if (save) save.disabled = file.saving || (!file.dirty && file.revision !== null);
+      refreshCode();
+      if (save) setDisabled(save, file.saving ? 'Save in progress.' :
+        !file.dirty && file.revision !== null && 'Make a change before saving.');
       status.textContent = file.locked
         ? 'Read only · ' + (file.dirty
             ? 'Download your draft or restore write access'
@@ -2733,13 +2749,25 @@ function createTools(helpers) {
           throw Error('Edits to existing VM files are limited to 32 KiB.');
         if (backend === 'agent' && content.length > 40960) throw Error('QEMU agent limit is 40 KiB.');
         if (content.length > 1048576) throw Error('Text editor limit is 1 MiB.');
-        if (!(await approved(`${revision === null ? 'Create' : 'Replace'} ${path} on ${guestName()}?`))) return;
-        if (gen !== version || file !== doc || !area.isConnected) return;
+        const review = await reviewSave(file, val, guestName(), ssh());
+        if (!review || gen !== version || file !== doc || !area.isConnected) return;
+        if (file.locked || area.readOnly || readOnly()) throw Error('Write access changed. Check the connection.');
         if (val !== area.value) throw Error('The text changed. Review it and save again.');
         const data = encode(content);
         area.readOnly = file.saving = true;
         file.refresh();
         try {
+          if (review.backup) {
+            try {
+              await remote('copy', { path, destination: review.backup });
+            } catch (error) {
+              throw Error(`Original not replaced. Check the backup at ${review.backup}. ${error.message}`);
+            }
+            if (gen !== version || file !== doc || !area.isConnected) return;
+            toast('Backup created at ' + review.backup);
+            if (file.locked || readOnly() || val !== area.value)
+              throw Error('The draft or write access changed. Review the file before saving again.');
+          }
           const saved = await remote('write', { path, revision, data });
           if (gen !== version || file !== doc || !area.isConnected) return;
           if (backend === 'vm' && content.length > 32768 && val === area.value) {
@@ -2782,6 +2810,7 @@ function createTools(helpers) {
     navFiles,
     pick,
     getTarget: () => current,
+    getDirectory: () => browsing() ? cwd || '' : '',
     explorerTargets,
     dragSource,
     acceptsDrop,

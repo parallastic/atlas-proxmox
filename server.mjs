@@ -1,3 +1,4 @@
+import { createAlerts } from './src/alerts.mjs';
 import { createLimit } from './src/login-limit.mjs';
 import { createAudit } from './src/audit.mjs';
 import { controlPower, createMachineDeletion } from './src/power.mjs';
@@ -52,6 +53,7 @@ const assets = new Map([
     'overview-nodes.css',
     'viewport.css',
     'updates.css',
+    'workspace.css',
     'machine.css',
     'provision.css',
     'context.css',
@@ -81,6 +83,7 @@ const assets = new Map([
     'viewport.js',
     'updates-ui.js',
     'package-batch.js',
+    'workspace.js', 'restart.js', 'code-editor.js', 'code-syntax.js',
     'dock.js',
     'console-tree.js',
     'access.js',
@@ -341,7 +344,13 @@ export function createAtlas(env = process.env) {
   };
   const consoles = createConsole({ ...options, protectedIds: [] });
   const files = createFiles(options);
-  const packageBatch = createPackageBatch({ ...options, files, audit });
+  const alerts = createAlerts(env);
+  const packageBatch = createPackageBatch({ ...options, files, audit: {
+    packageResult(session, item, mode) {
+      audit.packageResult(session, item, mode);
+      alerts.packages(item);
+    },
+  } });
   const terminals = createTerminal({ ...options, files });
   const infrastructure = createInfrastructure(options);
   const addresses = createAddresses(options);
@@ -603,6 +612,18 @@ export function createAtlas(env = process.env) {
 
     check(isActive(session), 401, 'Sign in to continue.');
     try {
+      if (route === 'POST /api/alerts') {
+        check(isOwner(session), 403, 'Atlas owner access is required.');
+        const data = await jsonBody(req, 1024);
+        only(data, ['node', 'minutes']);
+        const names = (await pve('/cluster/resources', session)).filter(r => r.type === 'node').map(r => r.node);
+        check(isActive(session) && isOwner(session), 401, 'Session expired.');
+        if (Object.keys(data).length) {
+          check(names.includes(data.node) && [0, 15, 60, 240].includes(data.minutes));
+          alerts.maintenance(data.node, data.minutes);
+        }
+        return alerts.status(names);
+      }
       if (route === 'POST /api/atlas-release/check') {
         check(isOwner(session), 403, 'Atlas owner access is required.');
         only(await jsonBody(req), []);
@@ -695,6 +716,7 @@ export function createAtlas(env = process.env) {
           return { username: session.username };
         case 'GET /api/resources': {
           const rows = await pve('/cluster/resources', session);
+          if (isOwner(session) && isActive(session)) alerts.resources(rows);
           return files.liveMetrics(session, rows, req.headers['x-atlas-live']);
         }
         case 'GET /api/workspace-metrics':
@@ -728,8 +750,11 @@ export function createAtlas(env = process.env) {
           await pve(path + '/status', session, { command: 'reboot' });
           return { ok: true };
         }
-        case 'GET /api/tasks':
-          return await pve('/cluster/tasks', session);
+        case 'GET /api/tasks': {
+          const jobs = await pve('/cluster/tasks', session);
+          if (isOwner(session) && isActive(session)) alerts.tasks(jobs);
+          return jobs;
+        }
         case 'GET /api/history':
           only(query, ['type', 'node', 'vmid', 'period']);
           check(['hour', 'day', 'week', 'month', 'year'].includes(query.period));

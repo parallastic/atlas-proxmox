@@ -70,7 +70,7 @@ test('the sign-in page serves its styles and complete local module graph before 
   }
   // Guard against dropping an entry point as well as missing server allowlist entries.
   const required = [
-    'page-help.js', 'archive.js', 'tar.js',
+    'page-help.js', 'archive.js', 'tar.js', 'workspace.js', 'workspace.css', 'restart.js', 'code-editor.js',
     'app.js', 'nav.js', 'react.js', 'react-ui.js',
     'explorers.js', 'explorer-picker.js', 'explorers.css',
     'overview-nodes.js', 'overview-nodes.css', 'cluster.js',
@@ -78,6 +78,9 @@ test('the sign-in page serves its styles and complete local module graph before 
   ];
   for (const file of required)
     assert.ok(visited.has(prefix + file), 'not reachable from index.html: ' + file);
+  const worker = await fetch(root + prefix + 'code-syntax.js');
+  assert.equal(worker.status, 200);
+  assert.match(worker.headers.get('content-type'), /^text\/javascript/);
   const stale = await fetch(root + '/assets/0.0.1/app.js', { redirect: 'manual' });
   assert.equal(stale.status, 307);
   assert.equal(stale.headers.get('location'), prefix + 'app.js');
@@ -267,6 +270,22 @@ test('constrained Proxmox gateway', async (t) => {
       assert.ok(config.headers.get('cache-control').includes('no-store'));
     },
   );
+
+  await t.test('only owners can pause alerts, on visible nodes and for preset durations', async () => {
+    const read = await launch();
+    const pause = async (cookie, body) => read('alerts', { cookie, body });
+    assert.equal((await pause(null,{})).status,401);
+    const operator = await read('login',{body:credentials});
+    assert.equal((await pause(operator.cookie,{})).status,403);
+    const {cookie} = await read('login',{body:{...credentials,username:'root@pam'}});
+    for (const body of [{node:'other',minutes:60},{node:'pve',minutes:-1},{node:'pve',minutes:'60'},
+        {node:'pve',minutes:60,webhook:'bad'},{minutes:0}])
+      assert.equal((await pause(cookie,body)).status,400);
+    const result = await pause(cookie,{node:'pve',minutes:15});
+    assert.equal(result.status,200);
+    assert.ok(result.data.nodes[0].until > Date.now());
+    assert.equal((await pause(cookie,{node:'pve',minutes:0})).data.nodes[0].until,0);
+  });
 
   await t.test('Atlas release polling is local, read-only and restricted to verified owners', async (t) => {
     const path = join(tmp, 'release.json');

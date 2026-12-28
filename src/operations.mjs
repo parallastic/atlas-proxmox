@@ -4,6 +4,10 @@ import { randomUUID } from 'node:crypto';
 // Return a projection of each API only. Failures on one source must never
 // turn an unavailable node or an unreadable rule set into an empty one.
 const views = {
+  restart: [
+    ['membership', '/cluster/status', 'name type quorate nodes online'],
+    ['tasks', '/tasks?source=active&limit=100', 'type id status endtime'],
+  ],
   cluster: [
     ['membership', '/cluster/status', 'name type quorate nodes online nodeid ip local version'],
     ['ha', '/cluster/ha/resources', 'sid group state max_restart max_relocate'],
@@ -149,7 +153,7 @@ export function createOperations({ pve, check, only, guestPath, isActive, config
   return async (session, body) => {
     check(isActive(session), 401);
     check(
-      isOwner(session) || (canUseHost(session) && body.view === 'cluster'),
+      isOwner(session) || (canUseHost(session) && ['cluster', 'access'].includes(body.view)),
       403,
       'Host administrator access required.',
     );
@@ -157,6 +161,7 @@ export function createOperations({ pve, check, only, guestPath, isActive, config
     const base = guestPath({ type: 'node', node }, true);
     if (view === 'capacity' || view === 'grow') return capacity(session, body, base);
     only(body, ['node', 'view']);
+    if (view === 'access') return files.nodeAccess(session, node);
     if (view === 'status') {
       const r = await pve(base + '/status', session);
       check(isActive(session), 401);
@@ -170,11 +175,16 @@ export function createOperations({ pve, check, only, guestPath, isActive, config
       };
     }
     check(typeof view === 'string' && Object.hasOwn(views, view));
+    if (view === 'restart') check(config.nodeRestartEnabled, 403, 'Node restart is disabled.');
     const output = {};
     await Promise.all(
       views[view].map(async ([key, path, list]) => {
         try {
           const data = await pve((path.startsWith('/cluster/') ? '' : base) + path, session);
+          if (view === 'restart' && !Array.isArray(data)) {
+            output[key] = null;
+            return;
+          }
           output[key] = (Array.isArray(data) ? data : [data]).map((row) => fields(row, list));
         } catch (err) {
           if (err.status === 401) throw err;
@@ -183,6 +193,7 @@ export function createOperations({ pve, check, only, guestPath, isActive, config
       }),
     );
     check(isActive(session), 401);
+    if (view === 'cluster' && files.connections) output.connections = files.connections(session);
     return output;
   };
 }

@@ -200,3 +200,9 @@ Enable the QEMU guest agent in Proxmox and run its service inside the VM. The tw
 - Set `ENABLE_AGENT_FILES=1` to enable **By path**. Supply an existing path such as `/etc/hosts` or `C:\Temp\notes.txt`. Proxmox must allow agent file reads and, for edits, writes. Atlas checks the revision before saving and verifies the result afterward. The agent writes in place.
 
 **Interrupted VM transfers.** When creating a file through **Browse VM**, Atlas stages its contents in the destination directory and checks them before publishing the file. If the VM becomes unreachable or the session expires, a temporary file named `.atlas-<id>.part` can remain. Reconnect and check the destination before retrying. Remove a leftover file only after confirming that it belongs to the interrupted transfer and no active transfer is using it.
+
+## Optional alert delivery
+
+Delivery is off by default. An administrator can set `ATLAS_ALERT_WEBHOOK` in the service environment to a trusted HTTPS endpoint that accepts a JSON `content` field, such as a Discord webhook. Use a direct URL without redirects, embedded credentials or query parameters. Keep webhook URLs private. Native installs with a configured local `/usr/sbin/sendmail` may also set `ATLAS_ALERT_EMAIL` to one plain recipient address. Apply changes during a planned Atlas restart.
+
+Atlas observes online-to-offline transitions and new failed Proxmox tasks when an owner refreshes inventory or tasks. Package failures also come from the running Atlas queue. This is not continuous monitoring. Use native Proxmox notifications for unattended coverage. Only a generic message leaves Atlas. Names and logs stay out of the message. Repeated events of the same type on a node are suppressed for five minutes. Outbound sends are limited to one event every ten seconds. No delivery retries are queued. Recent alerts, delivery status and maintenance pauses live in memory until Atlas restarts.

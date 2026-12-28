@@ -585,3 +585,105 @@ dialog.op-setup-dialog { width: min(680px, calc(100vw - 24px)); }
   .op-command code { width: 100%; flex-basis: auto; }
   .op-command button { align-self: end; }
 }
+
+/* Keep expanded access details local to the selected node. */
+.op-cards {
+  align-items: start;
+}
+.op-access {
+  min-width: 0;
+  font-size: 0.82rem;
+  background: var(--soft);
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+}
+.op-access summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px;
+  border-radius: inherit;
+  transition: background-color 150ms;
+}
+.op-access summary::-webkit-details-marker {
+  display: none;
+}
+.op-access summary:hover {
+  background: var(--tint);
+}
+.op-access summary small {
+  margin-left: auto;
+}
+.op-access summary svg {
+  transition: transform 160ms ease-out;
+}
+.op-access[open] summary svg {
+  transform: rotate(180deg);
+}
+.op-connected {
+  color: var(--green);
+}
+.op-access section {
+  border-top: 1px solid var(--rule);
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.op-access dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px 12px;
+  line-height: 1.4;
+}
+.op-access dd {
+  text-align: right;
+  margin: 0;
+}
+.op-access dt, .op-access p, .restart-review {
+  color: var(--dim);
+}
+.op-access p {
+  margin: 8px 0;
+  line-height: 1.45;
+}
+.op-access .op-links:empty {
+  display: none;
+}
+dialog:has(.restart-review) {
+  width: min(540px, 94vw);
+}
+.restart-review {
+  display: grid;
+  gap: 7px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  margin-block: 12px;
+}
+.restart-review > b {
+  color: var(--orange);
+}
+.restart-review .restart-risk {
+  color: var(--fg);
+  border-inline-start: 2px solid var(--orange);
+  padding-inline-start: 9px;
+}
+.restart-review ul {
+  margin: 0;
+  max-height: min(8rem, 18dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  padding: 7px 10px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  color: var(--fg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .op-access summary, .op-access summary svg {
+    transition: none;
+  }
+}

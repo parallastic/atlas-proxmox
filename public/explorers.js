@@ -27,10 +27,12 @@ export function createExplorers(h) {
     root = el;
     root.innerHTML = `<div class="title ex-title xf-title"><div><div class="page-label"><h1>File explorer</h1>${pageHelp('files')}</div>
       <div class="sub">Drag files between explorers to copy them. Drag a pane’s number to reorder.</div></div>
+      ${h.personal ? '<button type="button" class="thin" data-xf-layouts>Layouts</button>' : ''}
       <button type="button" class="primary" data-xf-add>${h.i('Plus', 16)}Add explorer</button></div>
       <div class="xf-grid"></div>`;
     grid = root.querySelector('.xf-grid');
     root.querySelector('[data-xf-add]').onclick = () => chooseExplorer(h, panes, add, maxPanes);
+    if (h.personal) root.querySelector('[data-xf-layouts]').onclick = () => h.personal.layouts(panes, add, maxPanes);
     add();
   }
   function controls() {
@@ -227,7 +229,7 @@ export function createExplorers(h) {
     if (!panes.includes(p)) throw Error('File pane closed.');
     return h.request(path, p.channel ? { ...body, pane: p.channel } : body);
   }
-  function add(target) {
+  function add(target, directory) {
     if (!grid || panes.length >= maxPanes) return;
     const first = panes.length === 0;
     const animate = first ? null : capturePanes(grid);
@@ -277,7 +279,7 @@ export function createExplorers(h) {
     animate?.();
     if (target) {
       focus(p);
-      p.ready = p.tools.pick(target).then(() => {
+      p.ready = p.tools.pick(target, [], directory).then(() => {
         if (
           p === active &&
           !el.closest('[hidden]') &&

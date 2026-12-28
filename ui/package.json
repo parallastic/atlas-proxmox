@@ -8,6 +8,8 @@
     "test": "node --test *.test.mjs"
   },
   "devDependencies": {
+    "@codemirror/legacy-modes": "6.5.5",
+    "@codemirror/streamparser": "6.0.0",
     "esbuild": "0.25.12",
     "jsdom": "31.3.0",
     "react": "19.2.4",

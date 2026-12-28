@@ -50,7 +50,72 @@ with tempfile.TemporaryDirectory() as d:
         assert "%" not in worker and "$" not in worker
         calls.append("start")
         return types.SimpleNamespace(returncode=1 if scenario=="unclear" else 0)
+    def security(args):
+        import platform
+        assert args[:5] == ["/usr/bin/python3", "-I", "-S", "-B", "-c"]
+        calls.append("security")
+        progress.append(json.loads((directory / nonce).read_text())["phase"])
+        obj = types.SimpleNamespace
+        distro = "ubuntu" if scenario.startswith("ubuntu") else "debian"
+        platform.freedesktop_os_release = lambda: {"ID":distro, "VERSION_CODENAME":"noble" if distro=="ubuntu" else "trixie"}
+        good = obj(origin="Debian", label="Debian-Security", archive="stable-security", trusted=True)
+        if distro=="ubuntu": good = obj(origin="Ubuntu", label="Ubuntu", archive="noble-security", trusted=True)
+        other = obj(origin="Debian", label="Debian", archive="stable", trusted=True)
+        changes = []
+        def pkg(name, origins, held=False):
+            p = obj(fullname=name+":amd64", is_installed=True, is_upgradable=True, marked_upgrade=True,
+                    marked_delete=False, marked_downgrade=False, _pkg=obj(selected_state=1 if held else 0),
+                    installed=obj(architecture="amd64", version="1.0"),
+                    candidate=obj(version="1.1", origins=origins,architecture="amd64", downloadable=scenario!="offline"))
+            def mark_install(**options):
+                assert options == dict(auto_fix=False,auto_inst=False,from_user=False)
+                changes.append(p)
+                if scenario=="new-dependency": changes.append(regular)
+                if scenario=="removal": p.marked_delete=True
+                if scenario=="downgrade": p.marked_downgrade=True
+                if scenario=="replacement": p.candidate.version="2.0"
+            p.mark_install=mark_install
+            return p
+        regular = pkg("regular",[other])
+        items = [regular,pkg("held",[good],True)]
+        if scenario=="untrusted": good.trusted=False
+        if scenario!="none":
+            origins = [good, other] if scenario=="mixed" else [] if scenario=="missing-origin" else [good]
+            if scenario.startswith("ubuntu-mirror"):
+                origins.append(obj(origin="Ubuntu",label="Ubuntu",archive="noble-updates",trusted=True))
+            items.append(pkg("secure",origins))
+        class Records:
+            def __init__(self,cache): pass
+            def lookup(self, ref):
+                self.record = {"SHA256": ("f" if ref and scenario=="ubuntu-mirror-conflict" else "a") * 64}
+                return True
+        class Cache:
+            dpkg_journal_dirty = scenario=="dirty"
+            broken_count = 0
+            _depcache = obj(get_candidate_ver=lambda pkg:obj(file_list=[0,1]))
+            _cache = obj(file_list=[other] if scenario=="no-security-index" else [good,other])
+            def __iter__(self): return iter(items)
+            def get_changes(self): return changes
+            def commit(self, **options):
+                calls.append("commit")
+                assert options==dict(allow_unauthenticated=False)
+                assert [p.fullname for p in changes]==["secure:amd64"]
+                return scenario!="commit-failed"
+        # Installing either stub must precede executing the program so the
+        # developer's real Python APT modules can never be imported.
+        sys.modules["apt"] = None if scenario=="missing-apt" else obj(Cache=Cache)
+        sys.modules["apt_pkg"] = obj(SELSTATE_HOLD=1, config=obj(set=lambda *args:None),
+            version_compare=lambda a,b:1, TagSection=lambda row:row, PackageRecords=Records,
+            SystemLock=contextlib.nullcontext,SourceList=lambda:obj(read_main_list=lambda:True,
+            find_index=lambda f:obj(is_trusted=scenario!="bad-index")))
+        code = 0
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            try: exec(args[5], {})
+            except SystemExit as e: code=e.code
+            return types.SimpleNamespace(stdout=io.BytesIO(output.getvalue().encode()), wait=lambda:code)
     def apt(args, **opts):
+        if args[0] == "/usr/bin/python3":
+            return security(args)
         if scenario == "full-run":
             # Simulate an intermittent failed write while APT owns the pipe.
             previous = os.replace
@@ -190,4 +255,33 @@ test('untrusted machine output is bounded and cannot imply success without a cle
   assert.ok(out.log.length <= 12000);
   assert.match(out.log, /red/);
   assert.doesNotMatch(JSON.stringify(out), /hunter|a\.test|hidden|forwarded|\\u001b|\\u0000/);
+});
+
+test('security-only commits precisely marked trusted candidates with no regular upgrade or held changes', () => {
+  for (const scenario of ['debian', 'ubuntu', 'ubuntu-mirror']) {
+    const result = simulate(scenario, 'security');
+    assert.deepEqual(result.progress, ['refresh', 'security']);
+    assert.deepEqual(result.calls, ['start', 'update', 'security', 'commit']);
+    assert.equal(result.last.state, 'succeeded');
+    assert.match(result.last.log, /Verified security upgrades: 1 +Held: 1/);
+  }
+  const empty = simulate('none', 'security');
+  assert.equal(empty.last.state, 'succeeded');
+  assert.deepEqual(empty.calls, ['start', 'update', 'security']);
+  assert.match(empty.last.log, /Verified security upgrades: 0/);
+  assert.equal(simulate('commit-failed', 'security').last.state, 'failed');
+});
+
+test('security-only refuses missing or ambiguous metadata, broken APT, changed plans and extra dependencies', () => {
+  const failed = simulate('fail-update', 'security');
+  assert.deepEqual(failed.calls, ['start', 'update']);
+  assert.equal(failed.last.state, 'failed');
+  for (const scenario of ['no-security-index', 'bad-index', 'ubuntu-mirror-conflict', 'offline', 'missing-origin', 'mixed', 'untrusted',
+    'new-dependency', 'removal', 'downgrade', 'replacement', 'dirty', 'missing-apt']) {
+    const result = simulate(scenario, 'security');
+    assert.deepEqual(result.calls, ['start', 'update', 'security'], scenario);
+    assert.equal(result.last.state, 'failed', scenario);
+    assert.equal(result.last.phase, 'security');
+    assert.match(result.last.log, /trusted|origin|Repair|python3-apt|Additional changes|architecture/);
+  }
 });

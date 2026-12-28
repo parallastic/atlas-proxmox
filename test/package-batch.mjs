@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as settle } from 'node:timers/promises';
 import { createPackageBatch } from '../src/package-batch.mjs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createAudit } from '../src/audit.mjs';
 
 class Problem extends Error {
@@ -21,17 +24,17 @@ const request = (review, targets = ['node:lab', 'lxc:101']) =>
 const states = job => job.targets.map(t => t.state);
 
 // Controlled inventory, time and SSH responses. No external services or real delays.
-function setup() {
+function setup({ policy, base = 'https://pve.test', pin = 'private-host-pin' } = {}) {
   const session = root(), calls = [], entries = [];
   const node = { type: 'node', node: 'lab', status: 'online' };
   const guest = { type: 'lxc', vmid: 101, node: 'lab', name: 'private-name', status: 'running' };
   const rows = [node, guest, { ...node, node: 'lab2' }];
-  const config = { consoleEnabled: true, nodeShellEnabled: true }, env = {};
+  const config = { consoleEnabled: true, nodeShellEnabled: true }, env = { ATLAS_ACCESS_POLICY: policy };
   const fake = {
     time: 0, inventory: () => rows, blocked: () => '', step: () => success, pause: () => {},
   };
   const handle = createPackageBatch({
-    config, env, Problem, check, isActive: s => s.active,
+    config, env, base, Problem, check, isActive: s => s.active,
     only: (body, allowed) => check(Object.keys(body).every(key => allowed.includes(key))),
     now: () => fake.time, pause: () => fake.pause(),
     audit: createAudit(line => entries.push(JSON.parse(line))),
@@ -40,6 +43,7 @@ function setup() {
       return fake.inventory(s);
     },
     files: {
+      packageBinding: node => [node + '.internal', 22, pin],
       packageBlockReason: (s, target) => fake.blocked(target, s),
       packageStep(s, target, options) {
         calls.push({ key: target.key, ...options });
@@ -66,7 +70,7 @@ test('only active root sessions with package, console and host shell access can 
   ]) {
     const f = setup(), body = request(await f.review());
     disable(f);
-    for (const path of ['plan', 'start', 'stop', 'status'])
+    for (const path of ['plan', 'start', 'stop', 'status', 'previous', 'check'])
       await assert.rejects(f.call(path, path === 'start' ? body : {}), { status: f.session.active ? 403 : 401 });
     assert.deepEqual(f.calls, []);
   }
@@ -256,4 +260,95 @@ test('compact polls omit only acknowledged, completed logs for the current job a
   assert.deepEqual(logs(await status({ id, completed: 2 })), [undefined, undefined]);
   assert.deepEqual(logs(await status({ id: '0'.repeat(32), completed: 2 })), [success.log, success.log]);
   assert.deepEqual(logs(await status()), [success.log, success.log]);
+});
+
+function storage(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'atlas-package-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return join(dir, 'access');
+}
+
+test('interrupted security jobs survive a restart as private receipts with no replay, user details or output', async t => {
+  const policy = storage(t), f = setup({ policy }), poll = Promise.withResolvers();
+  f.fake.step = () => running;
+  f.fake.pause = () => poll.promise;
+  await f.call('start', { ...request(await f.review()), mode: 'security' });
+  await settle();
+  const [dispatch] = f.calls;
+  assert.equal(dispatch.mode, 'security');
+  assert.deepEqual(await f.call('status', {}, root()), {});
+  for (const s of [f.session, root()]) {
+    assert.deepEqual(await f.call('status', { summary: true }, s), { activeNodes: ['lab'] });
+    await assert.rejects(f.call('status', { summary: false }, s), { status: 400 });
+    await assert.rejects(f.call('status', { summary: true, completed: 1 }, s), { status: 400 });
+  }
+  const path = policy + '.packages';
+  const raw = readFileSync(path, 'utf8');
+  assert.equal(statSync(path).mode & 0o777, 0o600);
+  assert.equal(JSON.parse(raw).length, 1, 'queued host must have no receipt');
+  assert.doesNotMatch(raw, /private|progress|lab|101|root|internal|ticket|log|username|node/);
+  const other = setup({ policy });
+  const previous = await other.call('previous');
+  assert.equal(previous.durable, true);
+  assert.deepEqual(previous.items, [{ key: 'lxc:101', name: 'private-name', type: 'lxc', node: 'lab', vmid: 101,
+    state: 'running', mode: 'security', id: dispatch.id, started: 0 }]);
+  assert.deepEqual(await other.status(), {});
+  assert.deepEqual(await other.status({ summary: true }), { activeNodes: [] });
+  assert.deepEqual(other.calls, []);
+  assert.deepEqual(await other.call('check', { id: dispatch.id }), success);
+  assert.deepEqual(other.calls, [{ ...dispatch, action: 'status' }]);
+  assert.equal(readFileSync(path, 'utf8'), raw);
+  f.session.active = false;
+  poll.resolve();
+  await settle();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.entries[0].mode, 'security');
+  assert.equal((await f.call('previous', {}, root())).items[0].state, 'unknown');
+});
+
+test('report lookup requires the same cluster, pinned endpoint and exact current identity', async t => {
+  const policy = storage(t), f = setup({ policy });
+  await f.call('start', request(await f.review(), ['lxc:101']));
+  await f.status();
+  const id = f.calls[0].id;
+  for (const [options, change] of [
+    [{ pin: 'other' }], [{ base: 'https://different.test' }], [{}, x => { x.guest.node = 'lab2'; }],
+    [{}, x => { x.guest.name = 'replacement'; }], [{}, x => { x.guest.type = 'qemu'; }],
+    [{}, x => { x.fake.time += 86400_000; }],
+  ]) {
+    const other = setup({ policy, ...options });
+    change?.(other);
+    assert.deepEqual((await other.call('previous')).items, []);
+    await assert.rejects(other.call('check', { id }), { status: 409 });
+    assert.deepEqual(other.calls, []);
+  }
+  for (const body of [{}, { id, action: 'start' }, { id, mode: 'upgrade' }, { id, vmid: 102 }, { id: ['a'.repeat(32)] }])
+    await assert.rejects(f.call('check', body), { status: 400 });
+  await assert.rejects(f.call('check', { id: 'f'.repeat(32) }), { status: 409 });
+  f.fake.blocked = () => 'Reconnect first';
+  await assert.rejects(f.call('check', { id }), { status: 403, message: 'Reconnect first' });
+  assert.equal(f.calls.length, 1);
+  f.fake.blocked = () => '';
+  f.fake.step = () => { f.session.active = false; return success; };
+  await assert.rejects(f.call('check', { id }), { status: 401 });
+});
+
+test('unusable storage remains untouched and session changes still permit read-only recovery in memory', async t => {
+  for (const scenario of ['malformed', 'public', 'symlink']) {
+    const policy = storage(t), path = policy + '.packages';
+    const data = scenario === 'malformed' ? '[{}]' : '[]';
+    const dest = scenario === 'symlink' ? policy + '.other' : path;
+    writeFileSync(dest, data, { mode: 0o600 });
+    if (scenario === 'public') chmodSync(path, 0o644);
+    if (scenario === 'symlink') symlinkSync(dest, path);
+    const f = setup({ policy });
+    await f.call('start', request(await f.review(), ['node:lab']));
+    await f.status();
+    const other = root(), { durable, items } = await f.call('previous', {}, other);
+    assert.equal(durable, false);
+    assert.equal(items.length, 1);
+    await f.call('check', { id: items[0].id }, other);
+    assert.deepEqual(f.calls.map(c => c.action), ['start', 'status']);
+    assert.equal(readFileSync(path, 'utf8'), data);
+  }
 });

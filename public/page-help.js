@@ -9,7 +9,7 @@ const help = {
   storage: 'Check storage capacity and view volumes on this node. Manage ISO images and container templates when uploads and deletion are enabled.',
   health: 'Check root disk space, backup jobs, the latest visible backups and VM guest access. A listed backup does not confirm that it can be restored.',
   errors: 'Review recent errors reported by the node and its machines. Filter the log to investigate one machine or time period.',
-  updates: 'Check local APT lists without installing anything. Update all lets root@pam review machines across nodes, refresh lists or install upgrades and follow the output. Use the sidebar version to update Atlas itself.',
+  updates: 'Check local APT lists without installing anything. Update packages lets root@pam review machines across nodes, refresh lists or install upgrades and follow the output. Use the sidebar version to update Atlas itself.',
   tasks: 'Review Proxmox jobs such as backups, starts and shutdowns. Open a task to see its outcome and log.',
   users: 'Review Proxmox accounts, groups and permissions for the cluster. Account changes depend on your role and installation settings.',
   cluster: 'See which hosts belong to this Proxmox cluster, review cluster jobs and set up host access for files and package checks.',

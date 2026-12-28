@@ -70,6 +70,10 @@ function make() {
       return value;
     },
     files: {
+      async nodeAccess(account, which) {
+        f.probes.push([account, which]);
+        return { connected: false };
+      },
       async runStorageProbe(s, which, command) {
         assert.equal(which, node);
         const payload = JSON.parse(Buffer.from(command.split(' ').at(-1), 'base64'));
@@ -100,6 +104,19 @@ test('operations reject unavailable sessions, unsolicited keys and unsupported s
     await assert.rejects(f.call(req), { status: 400 });
   assert.deepEqual(f.requests, []);
   assert.deepEqual(f.probes, []);
+});
+
+test('access reports only accept the signed-in host user and one validated node, never credentials', async () => {
+  const f = make();
+  const query = { view: 'access', node };
+  const operator = { username: 'helper@pam', active: true, hostAccess: true };
+  await assert.rejects(f.call(query, { ...operator, hostAccess: false }), { status: 403 });
+  await assert.rejects(f.call(query, { ...operator, active: false }), { status: 401 });
+  await assert.rejects(f.call({ ...query, password: 'ignored' }, operator), { status: 400 });
+  await assert.rejects(f.call({ ...query, node: '../other' }, operator), { status: 400 });
+  assert.deepEqual(await f.call(query, operator), { connected: false });
+  assert.deepEqual(f.probes, [[operator, node]]);
+  assert.deepEqual(f.requests, []);
 });
 
 test('node status exposes only documented metrics and three load averages', async () => {
@@ -359,4 +376,26 @@ test('synthetic LVM probe preserves 8 GiB, rejects device drift or incompatible 
   assert.deepEqual(result.runs, [
     ['/usr/sbin/lvextend', '--resizefs', '--yes', '--size', String(42 * GiB) + 'B', '/dev/lab/root'],
   ]);
+});
+
+test('restart review projects only membership and active job details under owner permissions', async () => {
+  const f = make();
+  const query = { node, view: 'restart' };
+  await assert.rejects(f.call(query), { status: 403 });
+  f.config.nodeRestartEnabled = true;
+  await assert.rejects(f.call(query, { active: true, username: 'admin@pam', hostAccess: true }), { status: 403 });
+  await assert.rejects(f.call({ ...query, command: 'reboot' }), { status: 400 });
+  assert.deepEqual(f.requests, []);
+  const active = base + '/tasks?source=active&limit=100';
+  f.routes['/cluster/status'] = [{ type: 'cluster', nodes: 2, quorate: 1, ip: 'private' }];
+  f.routes[active] = [{ type: 'vzdump', id: '104', upid: 'private', user: 'private' }];
+  assert.deepEqual(await f.call(query), {
+    membership: [{ type: 'cluster', nodes: 2, quorate: 1 }],
+    tasks: [{ type: 'vzdump', id: '104' }],
+  });
+  f.routes[active] = Object.assign(new Error('denied'), { status: 403 });
+  assert.equal((await f.call(query)).tasks, null);
+  f.routes[active].status = 401;
+  await assert.rejects(f.call(query), { status: 401 });
+  assert.deepEqual(f.probes, []);
 });

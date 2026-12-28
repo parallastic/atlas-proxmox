@@ -74,7 +74,7 @@ atlas_send_lxc() (
     src/file-access.mjs src/file-attributes.mjs src/health.mjs src/host-bridge.mjs
     src/idle.mjs src/infrastructure.mjs src/live.mjs src/lxc-read-only.mjs src/machine.mjs src/manage.mjs src/media.mjs src/operations.mjs src/power.mjs src/provision.mjs src/recovery.mjs src/release.mjs
     server.mjs src/sftp.mjs src/space.mjs src/storage.mjs src/terminal.mjs src/transfers.mjs src/updates.mjs
-    src/host-sign-in.mjs src/package-batch.mjs src/package-runner.mjs
+    src/alerts.mjs src/host-sign-in.mjs src/package-receipts.mjs src/package-batch.mjs src/package-runner.mjs
     src/vm-files.mjs public/index.html public/logo.svg public/*.css public/*.js)
   [[ ! -L scripts && ! -L src && ! -L public ]] || fail 'Unsafe release directory.'
   for f in "${files[@]}"; do

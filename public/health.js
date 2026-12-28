@@ -116,6 +116,10 @@ const find = (h, placeholder) =>
 const refresh = (h) => action('refresh', h.i('RefreshCw', 15) + 'Refresh');
 const note = (h, msg) => `<div class="hr-note">${h.i('Info', 15)}<span>${msg}</span></div>`;
 const empty = (msg) => `<div class="hr-empty">${msg}</div>`;
+const integrity = b => b.verification === 'failed' ? 'Verification failed'
+  : b.verification === 'ok' ? 'Verified' : 'Integrity unknown';
+const backupTone = b => b?.verification === 'failed' ? 'hr-red'
+  : !b || now() - b.time > 604800 ? 'hr-amber' : b.verification === 'ok' ? 'hr-green' : '';
 function overview(data, h) {
   const { i, bytes, esc } = h;
   const { root, machines, names, schedules, partial } = data;
@@ -126,12 +130,13 @@ function overview(data, h) {
       ? Math.ceil((100 * used) / (used + available))
       : null;
   const count = machines.filter((g) => g.backup).length,
+    failed = machines.filter(g => g.backup?.verification === 'failed').length,
     enabled = schedules?.filter((s) => s.enabled).length;
   const vms = machines.filter((g) => g.type === 'qemu');
   const agents = vms.filter((g) => g.access?.agent).length;
   return `<div class="hr-stats">
  ${metric(i('HardDrive', 17), 'Host root disk', pct === null ? 'Unknown' : pct + '% used', pct === null ? 'Capacity unavailable' : bytes(available) + ' available · ' + bytes(root.total) + ' total', pct >= 90 ? 'red' : pct >= 80 ? 'amber' : 'fg', pct === null ? null : pct / 100)}
- ${metric(i('Archive', 17), 'Backup found', count + ' / ' + machines.length, partial ? 'Some stores unavailable' : names.length ? 'Checked ' + esc(names.join(', ')) : 'No backup stores', count === machines.length && !partial ? 'green' : 'amber', names.length && !partial && machines.length ? count / machines.length : null)}
+ ${metric(i('Archive', 17), 'Backup found', count + ' / ' + machines.length, failed ? failed + ' failed verification' : partial ? 'Some stores unavailable' : names.length ? 'Checked ' + esc(names.join(', ')) : 'No backup stores', failed ? 'red' : count === machines.length && !partial ? 'fg' : 'amber', names.length && !partial && machines.length ? count / machines.length : null)}
  ${metric(i('Clock', 17), 'Backup jobs', schedules ? enabled + ' enabled' : 'Unknown', schedules ? schedules.length + ' configured for this node' : 'Schedules unavailable', enabled ? 'fg' : 'amber', schedules ? enabled / (schedules.length || 1) : null)}
  ${metric(i('Monitor', 17), 'VM guest agent', agents + ' / ' + vms.length, 'Enabled in VM settings', 'fg', agents / vms.length)}
  </div>${pct >= 85 ? note(h, 'Low root disk space. Available space excludes reserved blocks. ' + action('space', 'Find large folders')) : ''}
@@ -626,7 +631,7 @@ function backupViews(root, h, data, initial) {
               : '',
           ].join('')
         : '';
-    const healthy = b && now() - b.time <= 604800;
+    const tone = backupTone(b);
     const label = b
       ? 'Latest backup · ' + h.age(b.time)
       : missing === 'Unverified'
@@ -644,8 +649,8 @@ function backupViews(root, h, data, initial) {
     return `<div class="hr-machine-head">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 42)}
       <div><strong>${esc(name(g))}</strong><small><span class="${g.status === 'running' ? 'hr-green' : ''}">${esc(g.status)}</span> · ${machine(g)} · ${esc(h.currentNode())}</small></div>
       ${action('detail', i('Info', 17), 'title="Machine details" aria-label="Machine details" data-id="' + g.vmid + '"')}</div>
-      <div class="hr-backup-result"><strong class="${healthy ? 'hr-green' : 'hr-amber'}">${i(healthy ? 'CircleCheck' : 'TriangleAlert', 18)}${esc(label)}</strong>
-        <dl>${b ? row('Clock', 'Created', stamp(b.time)) + row('Database', 'Storage', b.store) + row('HardDrive', 'Size', bytes(b.size)) : row('Database', 'Checked stores', data.names.join(', ') || 'None available')}
+      <div class="hr-backup-result"><strong class="${tone}">${i(tone === 'hr-green' ? 'CircleCheck' : tone ? 'TriangleAlert' : 'Archive', 18)}${esc(label)}</strong>
+        <dl>${b ? row('Clock', 'Created', stamp(b.time)) + row('Database', 'Storage', b.store) + row('HardDrive', 'Size', bytes(b.size)) + row('Info', 'Integrity', integrity(b)) : row('Database', 'Checked stores', data.names.join(', ') || 'None available')}
           ${row('History', 'Node schedules', jobs ? (jobs.length ? jobs.filter((j) => j.enabled).length + ' of ' + jobs.length + ' enabled' : 'None configured') : 'Unavailable')}</dl>
         ${backup(g, true)}</div>
       ${gauges ? '<div class="hr-gauges">' + gauges + '</div>' : ''}
@@ -672,7 +677,7 @@ function backupViews(root, h, data, initial) {
         const b = g.backup;
         const status = canSummarize
           ? ''
-          : `<span class="hr-last ${!b || now() - b.time > 604800 ? 'hr-amber' : 'hr-green'}" title="${b ? esc(stamp(b.time) + ' · ' + b.store + ' · ' + bytes(b.size)) : missing}">${b ? esc(h.age(b.time)) : missing}</span>`;
+          : `<span class="hr-last ${backupTone(b)}" title="${b ? esc(stamp(b.time) + ' · ' + b.store + ' · ' + bytes(b.size)) : missing}">${b ? esc(h.age(b.time)) + ' · ' + integrity(b) : missing}</span>`;
         const detail = compact ? `data-detail="${g.vmid}"` : `data-hr="inspect" data-id="${g.vmid}"`;
         return `<div class="hr-row" data-vmid="${g.vmid}"><button type="button" class="hr-name" ${detail} title="${esc(name(g) + ' · ' + g.status)}">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 16)}<span>${esc(name(g))}</span><small>${machine(g)}</small>${status}${compact ? '' : i('ChevronRight', 14)}</button>${compact ? backup(g) || action('detail', 'Details', 'data-id="' + g.vmid + '"') : ''}</div>`;
       })
@@ -707,7 +712,7 @@ function backupViews(root, h, data, initial) {
 function machinesView(root, h, data, reload, initial) {
   const { i, esc, bytes, select } = h,
     all = data.machines;
-  const filters = { missing: 'No visible backup', old: 'Over 7 days old', found: 'Backup found' };
+  const filters = { missing: 'No visible backup', old: 'Over 7 days old', found: 'Backup found', failed: 'Verification failed', unknown: 'Verification unavailable', verified: 'Verified' };
   root.innerHTML = `${overview(data, h)}<div class="hr-backup-layout"><section class="card hr-section">
  <div class="panelhead"><div class="controls">${action('backup', 'Backups', 'aria-pressed="true"') + action('access', 'VM access', 'aria-pressed="false"')}</div>
  <div class="controls">${find(h, 'Machine or ID')}${select('reportFilter', 'All machines', filters, 'all')}<div class="select"><select id="backupView" aria-label="Backup layout"><option value="table">Table</option><option value="compact">Compact</option><option value="inspector">Inspector</option></select>${i('ChevronDown', 14)}</div>${refresh(h)}</div></div>
@@ -738,6 +743,9 @@ function machinesView(root, h, data, reload, initial) {
           missing: !g.backup,
           old: g.backup && now() - g.backup.time > 604800,
           found: g.backup,
+          failed: g.backup?.verification === 'failed',
+          unknown: g.backup && !g.backup.verification,
+          verified: g.backup?.verification === 'ok',
         }[filter.value],
       );
     });
@@ -756,7 +764,7 @@ function machinesView(root, h, data, reload, initial) {
       access
         ? 'These are VM settings. File browsing requires a running QEMU agent and guest tools. Clipboard sync requires a compatible guest agent.'
         : (data.partial ? 'Some stores could not be checked. ' : '') +
-            'Shows the latest backup for each machine ID on storage you can access. Restores haven’t been tested.',
+            'Latest visible backup per machine ID. Verified means Proxmox reported a successful integrity check. Restores haven’t been tested.',
     );
     if (!access && views.chooser.value !== 'table') return views.paint(rows);
     list.className = 'hr-list ' + (access ? 'hr-access' : 'hr-backup');
@@ -788,7 +796,7 @@ function machinesView(root, h, data, reload, initial) {
               cell(
                 1,
                 b
-                  ? `<time class="${now() - b.time > 604800 ? 'hr-amber' : ''}">${esc(stamp(b.time))}<small>${h.age(b.time)}</small></time>`
+                  ? `<time class="${backupTone(b)}">${esc(stamp(b.time))}<small>${h.age(b.time)} · ${integrity(b)}</small></time>`
                   : `<span class="hr-amber">${data.partial || !data.names.length ? 'Unverified' : 'None found'}</span>`,
               ) +
               cell(2, esc(b?.store || '—')) +

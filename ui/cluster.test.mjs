@@ -63,6 +63,9 @@ globalThis.fetch = async (path, options = {}) => {
     case '/api/resources': return json([...nodes, ...guests.filter(included)]);
     case '/api/tasks': return json([]);
     case '/api/operations': return json({ membership: [], ha: [], replication: [] });
+    case '/api/health':
+      assert.equal(body.restart, true);
+      return json({ machines: guests.filter(g => g.node === body.node), names: [], partial: true });
     case '/api/interfaces': return json({ addresses: [] });
     case '/api/status': return json(guests.find(g => g.vmid === Number(url.searchParams.get('vmid'))) || {});
     case '/api/history':
@@ -495,6 +498,15 @@ for (const count of [1, 2, 3]) {
     assert.equal($('#confirm').open, true);
     assert.equal($('#confirm .restart-confirm').disabled, true);
     assert.equal($('#confirm strong').textContent, 'RESTART ' + (count > 1 ? 'alpha' : 'zeta'));
+    const impact = $('#confirm .restart-review');
+    assert.match(impact.textContent, count > 1 ? /VM 102 · db/ : /LXC 101 · mail/);
+    assert.doesNotMatch(impact.textContent, count > 1 ? /mail|mirror/ : /db/);
+    assert.match(impact.textContent, /Backup coverage unknown/);
+    if (count === 2) assert.match(impact.textContent, /break quorum/);
+    const input = $('#confirm input');
+    input.value = $('#confirm strong').textContent;
+    input.dispatchEvent(new Event('input'));
+    assert.equal($('#confirm .restart-confirm').disabled, false);
     await click('#confirm [data-action=cancel]');
   });
 }
@@ -515,4 +527,87 @@ test('page help works with hover, Escape, focus and click, including explorer an
     assert.equal($('#atlas-page-help'), null);
   }
   assert.ok($('[data-page-help=files]'));
+});
+
+test('slow tasks and RRD cannot block inventory, and repeated refreshes share the same reads', async t => {
+  const fetch = globalThis.fetch;
+  const calls = { tasks:0, history:0 };
+  const pending = [];
+  t.after(() => { globalThis.fetch = fetch; });
+  globalThis.fetch = async (path, opts) => {
+    const key = new URL(path, location.href).pathname.slice(5);
+    if (!(key in calls)) return fetch(path, opts);
+    calls[key]++;
+    return new Promise(resolve => pending.push(() => resolve(Response.json(key === 'history'
+      ? [{time:1,cpu:.4},{time:2,cpu:.3}] : [{type:'vzdump',node:'zeta',id:'101',status:'OK',starttime:1}]))));
+  };
+  await signIn(1);
+  expectFleet(101,103);
+  assert.match($('.recent').textContent,/Loading tasks/);
+  await click('header [data-action=refresh]');
+  assert.deepEqual(calls,{tasks:1,history:1});
+  pending.forEach(done => done());
+  await settle();
+  assert.match($('.recent').textContent,/Backup/);
+  assert.ok($('.chart .plot'));
+});
+
+test('Live keeps checking resources during task failures, backs off, and Retry bypasses the delay', async t => {
+  const fetch = globalThis.fetch;
+  const clock = Date.now;
+  let now = clock(), tick, calls = 0, inventory = 0, failed = false;
+  const interval = globalThis.setInterval;
+  t.after(() => {
+    globalThis.fetch = fetch;
+    Date.now = clock;
+    globalThis.setInterval = interval;
+    localStorage.setItem('atlas.refresh','0');
+    window.dispatchEvent(new window.StorageEvent('storage',{key:'atlas.refresh'}));
+  });
+  Date.now = () => now;
+  globalThis.setInterval = (fn, ms, ...rest) => {
+    if (ms === 1000) { tick = fn; return 0; }
+    return interval(fn,ms,...rest);
+  };
+  globalThis.fetch = async (path, opts) => {
+    if (path === '/api/resources') inventory++;
+    if (path === '/api/tasks') {
+      calls++;
+      if (failed) return Response.json({error:'down'},{status:502});
+      return Response.json([{type:'vzdump',node:'zeta',id:'101',status:'OK',starttime:1}]);
+    }
+    return fetch(path,opts);
+  };
+  await signIn(1);
+  localStorage.setItem('atlas.refresh','1');
+  window.dispatchEvent(new window.StorageEvent('storage',{key:'atlas.refresh'}));
+  assert.ok(tick);
+  failed = true;
+  calls = inventory = 0;
+  for (let i = 0; i < 120; i++) { now += 1000; tick(); await settle(); }
+  assert.equal(inventory,120);
+  assert.equal(calls,4);
+  assert.match($('.recent').textContent,/Refresh failed/);
+  assert.match($('.recent').textContent,/Backup/);
+  failed = false;
+  await click('[data-action=retryTasks]');
+  assert.equal(calls,5);
+  assert.equal($('.task-stale'),null);
+});
+
+test('machine groups are exact and tab-only sessions forget them at sign-out', async () => {
+  await signIn(2);
+  await click('aside [data-action=settings]');
+  await click('#overlay [data-action=groups]');
+  $('.collections input[name=title]').value = 'DB <test>';
+  $('.collection-members input[value="1"]').checked = true;
+  await click('.collections [type=submit]');
+  await click('#overlay [data-action=close]');
+  assert.equal($('#state option[value="group-0"]').textContent,'Group · DB <test>');
+  await select('#state','group-0');
+  expectFleet(102);
+  assert.equal(localStorage.getItem('atlas.groups.root@pam'),null);
+  await click('aside [data-action=logout]');
+  await signIn(2);
+  assert.equal($('#state option[value="group-0"]'),null);
 });

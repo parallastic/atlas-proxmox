@@ -24,6 +24,10 @@
 
 <p align="center"><sub>Consoles and files &nbsp; · &nbsp; Startup order &nbsp; · &nbsp; Backups<br>Sample data only. Select an image to enlarge it.</sub></p>
 
+## New in 5.0
+
+Compare memory and disk growth on **Overview**, open machine actions with **Ctrl+K**, and save groups and file layouts. The [editor](docs/guide.md#editing-code) highlights code locally and previews changes before saving. [Package updates](docs/guide.md#package-updates) can target selected containers or verified security upgrades. [Check a release](qa/README.md) using simulated hosts in Chromium and Firefox.
+
 ## Get started
 
 Run Atlas alongside Proxmox on a separate HTTPS address. Sign in with your Proxmox account. SSH is optional for inventory and consoles.

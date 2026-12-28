@@ -17,6 +17,12 @@ const find = selector => document.querySelector(selector);
 const all = selector => [...document.querySelectorAll(selector)];
 const control = key => find('[data-batch="' + key + '"]');
 const target = key => find('[data-target="' + key + '"]');
+function changeScope(value) {
+  const scope = find('dialog select');
+  scope.value = value;
+  assert.equal(scope.value, value, 'Unavailable scope ' + value);
+  flushSync(() => scope.dispatchEvent(new Event('change', { bubbles: true })));
+}
 const selected = () => all('[data-target]:checked').map(el => el.dataset.target);
 const settle = async () => { await turn(); await turn(); };
 async function click(el) {
@@ -37,7 +43,7 @@ let view;
 afterEach(() => {
   view?.unmount();
   view = undefined;
-  assert.equal(find('dialog'), null);
+  assert.ok(!find('dialog'), 'Unexpected open package dialog');
   assert.deepEqual(errors.splice(0), []);
 });
 after(() => window.close());
@@ -106,7 +112,7 @@ test('old lists alone show their age and a cancellable refresh for just this LXC
   assert.equal(find('dialog input[type=radio]'), null);
   assert.ok(control('start'));
   await click('back');
-  assert.equal(find('dialog'), null);
+  assert.ok(!find('dialog'), 'Unexpected open package dialog');
   assert.deepEqual(f.calls, [['status', {}], ['plan', {}]]);
   assert.deepEqual(f.scans, []);
 });
@@ -120,11 +126,13 @@ test('confirmed list refresh never upgrades and automatically checks only the re
   ]);
   assert.deepEqual(f.scans, []);
   f.job = { ...makeJob([inventory[1]], 'finished'), mode: 'refresh' };
-  for (let attempts = 0; !f.scans.length && attempts < 60; attempts++)
+  // The request callback can run before React commits the dialog close.
+  // Wait for both observations and bound failures without dumping a DOM tree.
+  for (let attempts = 0; (!f.scans.length || find('dialog')) && attempts < 60; attempts++)
     await new Promise(resolve => setTimeout(resolve, 60));
   assert.deepEqual(f.invalidations, ['job']);
   assert.deepEqual(f.scans, [[1]]);
-  assert.equal(find('dialog'), null);
+  assert.ok(!find('dialog'), 'Unexpected open package dialog');
 });
 
 test('a failed list refresh keeps its error in view without scheduling another check', async () => {
@@ -174,6 +182,7 @@ test('connect a missing host in the chooser and keep the original selection and 
     ready();
   };
   await click('open');
+  changeScope(':all');
   await click(find('input[value="refresh"]'));
   await click(target('node:alpha'));
   await click('access');
@@ -187,6 +196,7 @@ test('review spans nodes, excludes disabled machines and requires explicit host 
   const f = await fixture();
   assert.ok(find('[data-access=setup]'), 'a missing host on the current page must not hide other nodes');
   await click('open');
+  changeScope(':all');
   assert.deepEqual(selected(), ['lxc:101', 'lxc:201']);
   assert.ok(target('lxc:102').disabled && target('qemu:202').disabled);
   assert.match(find('dialog').textContent, /Protected machine/);
@@ -204,7 +214,7 @@ test('review spans nodes, excludes disabled machines and requires explicit host 
   assert.deepEqual(f.calls[2], ['start', { review: 'review', targets: ['node:alpha', 'lxc:101', 'lxc:201'], mode: 'upgrade', confirm: true }]);
   assert.equal(all('.ub-output').length, 3);
   await click('done');
-  assert.equal(find('dialog'), null);
+  assert.ok(!find('dialog'), 'Unexpected open package dialog');
   assert.equal(control('open'), null);
   await click('output');
   await click('stop');
@@ -215,11 +225,10 @@ test('review spans nodes, excludes disabled machines and requires explicit host 
 test('changing scope removes hidden targets and deselects hosts, refresh-only is distinct from upgrade', async () => {
   const f = await fixture();
   await click('open');
+  changeScope(':all');
   await click(target('node:alpha'));
   await click(target('node:beta'));
-  const scope = find('dialog select');
-  scope.value = 'beta';
-  flushSync(() => scope.dispatchEvent(new Event('change', { bubbles: true })));
+  changeScope('beta');
   assert.deepEqual(selected(), ['lxc:201']);
   await click(find('input[value=refresh]'));
   await click('review');
@@ -228,7 +237,7 @@ test('changing scope removes hidden targets and deselects hosts, refresh-only is
   await click('start');
   assert.deepEqual(f.calls[2][1], { review: 'review', targets: ['lxc:201'], mode: 'refresh', confirm: true });
   await click('shell');
-  assert.equal(find('dialog'), null);
+  assert.ok(!find('dialog'), 'Unexpected open package dialog');
   assert.deepEqual(f.shells, [['lxc:201']]);
 });
 
@@ -249,6 +258,7 @@ test('a lost start response checks the existing job without resubmitting or exec
   const post = Promise.withResolvers();
   f.start = () => post.promise;
   await click('open');
+  changeScope(':all');
   await click('review');
   const start = control('start');
   flushSync(() => { start.click(); start.click(); });
@@ -274,7 +284,7 @@ test('a failed inventory can be retried and dismissing a pending review ignores 
   await click('open');
   post.reject(Error('Late failure'));
   await settle();
-  assert.deepEqual(selected(), ['lxc:101', 'lxc:201']);
+  assert.deepEqual(selected(), ['lxc:101']);
   assert.equal(find('[role=alert]'), null);
   assert.deepEqual(f.calls.map(c => c[0]), ['status', 'plan', 'plan', 'plan']);
 });
@@ -311,6 +321,7 @@ test('live status follows the current job while hidden, stops polling on complet
     return f.job;
   };
   await click('open');
+  changeScope(':all');
   await click('review');
   await click('start');
   await click('done');
@@ -343,12 +354,13 @@ test('single-machine shortcut and post-update recheck use the exact target on th
   await f.open();
   await click('output');
   await click('recheck');
-  assert.equal(find('dialog'), null);
+  assert.ok(!find('dialog'), 'Unexpected open package dialog');
   assert.deepEqual(f.scans, [[0]]);
 });
 
 test('large selections enforce server and shell limits separately from the output grid', async () => {
   const f = await fixture();
+  f.model.node = 'east';
   f.inventory = Array.from({ length: 129 }, (_, i) => machine('east', i + 100));
   await click('open');
   assert.ok(control('review').disabled);
@@ -360,4 +372,113 @@ test('large selections enforce server and shell limits separately from the outpu
   assert.match(control('shells').getAttribute('aria-description'), /12 consoles/);
   await click('layout');
   assert.equal(all('.ub-output').length, 128);
+});
+
+test('new reviews are local, only a deliberate All nodes choice includes another node and hosts stay opt-in', async () => {
+  const f = await fixture();
+  await click('open');
+  assert.equal(find('dialog select').value, 'alpha');
+  assert.deepEqual(selected(), ['lxc:101']);
+  assert.equal(target('lxc:201'), null);
+  changeScope(':all');
+  assert.deepEqual(selected(), ['lxc:101', 'lxc:201']);
+  await click(target('node:beta'));
+  changeScope('alpha');
+  assert.deepEqual(selected(), ['lxc:101']);
+  await click('review');
+  await click('start');
+  assert.deepEqual(f.calls.at(-1)[1].targets, ['lxc:101']);
+});
+
+test('filtered review binds to exact visible identities and never falls back to other eligible LXCs', async () => {
+  const f = await fixture();
+  f.model.mapped = undefined;
+  f.model.machines = inventory.slice(0, 3);
+  f.inventory = [...inventory, machine('alpha', 103)];
+  await f.open();
+  const search = find('[aria-label="Machine or ID"]');
+  const narrow = term => {
+    search.value = term;
+    flushSync(() => search.dispatchEvent(new Event('input', { bubbles: true })));
+  };
+  narrow('app-101');
+  assert.equal(control('open').textContent, 'Update filtered');
+  await click('open');
+  assert.equal(find('dialog select').value, ':filtered');
+  assert.deepEqual(selected(), ['lxc:101']);
+  assert.equal(target('lxc:103'), null);
+  changeScope(':selected');
+  assert.deepEqual(selected(), ['lxc:101']);
+  changeScope(':all');
+  assert.deepEqual(selected(), ['lxc:101', 'lxc:103', 'lxc:201']);
+  changeScope(':filtered');
+  assert.deepEqual(selected(), ['lxc:101']);
+  await click('close');
+  f.inventory = f.inventory.map(t => t.vmid === 101 ? { ...t, name: 'replacement' } : t);
+  await click('open');
+  assert.equal(control('review').disabled, true);
+  assert.equal(control('only'), null);
+  assert.deepEqual(selected(), []);
+  await click('close');
+  narrow('absent');
+  await click('open');
+  assert.equal(control('review').disabled, true);
+  assert.deepEqual(selected(), []);
+  assert.ok(!f.calls.some(([op]) => op === 'start'));
+});
+
+test('list refresh and security filters select the corresponding operation until explicitly changed', async () => {
+  const f = await staleLists();
+  await click(find('[data-scope=refresh]'));
+  await click('open');
+  assert.ok(find('input[value=refresh]').checked);
+  assert.deepEqual(selected(), ['lxc:101']);
+  await click('close');
+  f.model.results(inventory[1]).packages.push({ name: 'sample', security: true });
+  await click(find('[data-scope=security]'));
+  await click('open');
+  assert.ok(find('input[value=security]').checked);
+  assert.match(find('dialog').textContent, /python3-apt/);
+  assert.deepEqual(selected(), ['lxc:101']);
+  await click('review');
+  assert.match(find('dialog').textContent, /verified security upgrades only/);
+  assert.equal(control('start').textContent, 'Install security updates');
+  await click('start');
+  assert.deepEqual(f.calls.at(-1), ['start', { targets: ['lxc:101'], review: 'review', mode: 'security', confirm: true }]);
+  assert.match(find('dialog').textContent, /Security only/);
+});
+
+test('previous operations checks only the requested worker, leaves denied targets disabled and renders logs as text', async () => {
+  const f = await fixture();
+  const overlay = document.createElement('dialog');
+  document.body.append(overlay);
+  try {
+    const original = f.model.helpers.request;
+    const id = 'a'.repeat(32);
+    Object.assign(f.model.helpers, {
+      modal: (_, markup) => { overlay.innerHTML = markup; overlay.showModal(); },
+      overlay,
+      request: async (path, body) => {
+        if (path.endsWith('/status')) return original(path, body);
+        f.calls.push([path, body]);
+        if (path.endsWith('/previous')) return { durable: false, items: [
+          { ...machine('alpha', 101), id, state: 'unknown', started: 1234, mode: 'security' },
+          { ...host('beta'), id: 'b'.repeat(32), state: 'running', started: 5678, mode: 'refresh', reason: 'Connect first' },
+        ] };
+        return { state: 'succeeded', log: '<img src=x onerror=alert(1)>', rebootRequired: true };
+      },
+    });
+    await f.open();
+    await click('previous');
+    assert.match(overlay.textContent, /clears when Atlas restarts/);
+    const buttons = all('.ub-history button');
+    assert.equal(buttons[1].disabled, true);
+    await click(buttons[0]);
+    assert.match(overlay.textContent, /img src=x/);
+    assert.match(overlay.textContent, /Reboot required/);
+    assert.equal(overlay.querySelector('img'), null);
+    assert.deepEqual(f.calls.slice(2), [['/api/updates/previous', {}], ['/api/updates/check', { id }]]);
+  } finally {
+    overlay.remove();
+  }
 });

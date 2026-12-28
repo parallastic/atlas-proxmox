@@ -297,6 +297,91 @@ export function showNodeSetup(node, h, vmid) {
   instructions('native');
 }
 
+function accessPanel(h, n, mapped) {
+  if (!hasHostAccess(h)) return '<small>Ask an owner to enable host access for your PAM account.</small>';
+  if (!mapped) return '<small>' + (isOwner(h)
+    ? 'Set up SSH for files, container services and package checks.'
+    : 'Ask an owner to set up SSH for files, container services and package checks.') + '</small>';
+  if (n.status !== 'online') return '<small>Bring the node online to check SSH, files and services.</small>';
+  return `<details class="op-access">
+    <summary title="Check this account’s access"><span data-ssh>SSH · checking</span><small data-preference></small>${h.i('ChevronDown', 15)}</summary>
+    <section aria-live="polite" data-access-report></section>
+  </details>`;
+}
+
+function bindAccess(card, h, active, nav) {
+  const panel = card.querySelector('.op-access');
+  if (!panel) return;
+  const node = card.dataset.nodeCard;
+  const status = panel.querySelector('[data-ssh]');
+  const result = panel.querySelector('[data-access-report]');
+  let checked = false;
+  function summary(ssh) {
+    status.textContent = 'SSH · ' + ssh;
+    status.classList.toggle('op-connected', ssh === 'Connected');
+    const automatic = h.config().automaticNodes?.includes(node);
+    panel.querySelector('[data-preference]').textContent = automatic ? 'Automatic sign-in' : 'Manual sign-in';
+  }
+  summary('Checking');
+  const row = (label, text) => '<dt>' + label + '</dt><dd>' + h.esc(text) + '</dd>';
+  async function refresh() {
+    if (!active() || result.hasAttribute('aria-busy')) return;
+    checked = true;
+    summary('Checking');
+    result.setAttribute('aria-busy', 'true');
+    result.textContent = 'Checking access for ' + h.user() + '…';
+    let report, error;
+    try {
+      report = await inspect(h, 'access', node);
+    } catch (e) {
+      error = e.message;
+    }
+    if (!active()) return;
+    result.removeAttribute('aria-busy');
+    const connected = report?.connected === true;
+    summary(connected ? 'Connected' : report?.connected === false ? 'Disconnected' : 'Unknown');
+    const lxcs = report?.running;
+    const eligible = count => count + ' of ' + lxcs + ' running LXCs';
+    const ready = connected && Number.isInteger(lxcs) && Number.isInteger(report.files) && Number.isInteger(report.services);
+    const advice = error || report?.failure || (!connected ? 'Connect with your own PAM account to check access.'
+      : !ready ? 'Refresh to check your file permissions.'
+      : !canUseSudo(h) && lxcs ? 'Ask an owner for Atlas sudo access and the host helper to inspect containers.'
+      : report.files < lxcs ? 'For missing LXCs check the node file map, VM.Console and any sudo helper limits.'
+      : report.services < report.files ? 'Files-only mappings do not allow container service checks.'
+      : 'Open a tool to test its connection. These permissions can change.');
+    const files = ready ? eligible(report.files) + (report.readOnly ? ' · ' + report.readOnly + ' read-only' : '') : 'Unknown';
+    const services = !ready ? 'Unknown' : !lxcs ? 'No running LXCs' : !canUseSudo(h) ? 'Requires sudo' : eligible(report.services);
+    const tools = connected
+      ? row('Host files', 'SSH ready') + row('LXC files', files) + row('LXC services', services) +
+        row('Package checks', 'Ready to check host')
+      : row('Files, services and package checks', error ? 'Unknown' : 'Needs SSH');
+    result.innerHTML = `<div class="op-line"><small>${h.esc(h.user())} · ${time(Date.now())}</small>
+      <button class="thin" type="button" data-recheck>Recheck</button></div>
+      <dl>${row('Proxmox API', report ? 'Responding' : 'Not confirmed')}
+        ${tools}
+      </dl><p>${h.esc(advice)}</p>
+      <div class="op-links">
+        ${connected ? nav('Files', 'files', node) + nav('Updates', 'updates', node)
+          : !error ? '<button type="button" class="primary" data-connect-host>Connect host</button>' : ''}
+        ${isOwner(h) ? '<button type="button" class="thin" data-manage-node>Manage access</button>' : ''}
+      </div>`;
+    result.querySelector('[data-recheck]').onclick = refresh;
+    const connect = result.querySelector('[data-connect-host]');
+    if (connect) connect.onclick = () => active() && connectHost(node, h, refresh);
+    const manage = result.querySelector('[data-manage-node]');
+    if (manage) manage.onclick = () => active() && showNodeSetup(node, h);
+  }
+  panel.ontoggle = () => { if (panel.open) refresh(); };
+  card.querySelector('[data-action=hostSession]')?.addEventListener('click', () => {
+    h.overlay.addEventListener('close', refresh, { once: true });
+  });
+  return connections => {
+    if (checked || !active()) return;
+    const match = connections?.find(c => c.node === node);
+    summary(!connections ? 'Unknown' : match?.connected ? 'Connected' : match ? 'Connecting' : 'Disconnected');
+  };
+}
+
 export async function showOperations(el, view, h) {
   if (view !== 'cluster') return showInfrastructure(el, view, h);
   const { i, esc, currentNode, nodes, guests, bytes, pct, fmtPct, btn } = h;
@@ -337,6 +422,7 @@ export async function showOperations(el, view, h) {
       return `<section class="card op-node" data-node-card="${esc(n.node)}" ${selected ? 'aria-current="true"' : ''}><div class="op-caption">${btn('node', i('Server', 16) + esc(n.node), 'thin', 'data-node="' + esc(n.node) + '"')}${selected ? '<small class="op-selected">Selected</small>' : ''}${h.stateBadge(n.status)}</div>
     ${meter('CPU · ' + (n.maxcpu || '—') + ' logical', n.cpu, 1, 'orange')}${meter('RAM · ' + bytes(n.mem) + ' / ' + bytes(n.maxmem), n.mem, n.maxmem, 'purple')}${meter('Root disk · ' + bytes(n.disk) + ' / ' + bytes(n.maxdisk), n.disk, n.maxdisk, 'blue')}
     <div class="op-caption"><small>${running} running</small><small>${h.uptime(n.uptime)}</small></div>
+    ${accessPanel(h, n, mapped.has(n.node))}
     <div class="op-links">${links}</div></section>`;
     })
     .join('');
@@ -349,6 +435,8 @@ export async function showOperations(el, view, h) {
   };
   const box = el.querySelector('[data-report]');
   const active = () => box.isConnected && account === h.user() && node === currentNode();
+  const summaries = Array.from(cardsElement.querySelectorAll('[data-node-card]'),
+    card => bindAccess(card, h, active, nav)).filter(Boolean);
   function table(title, rows, cols) {
     if (!rows) return '<h3>' + title + '</h3><p>Proxmox didn’t return data for this section.</p>';
     if (!rows.length) return '<h3>' + title + '</h3><p>No entries.</p>';
@@ -373,6 +461,7 @@ export async function showOperations(el, view, h) {
   try {
     const r = await inspect(h, view, node);
     if (!active()) return;
+    for (const summary of summaries) summary(r.connections);
     box.innerHTML =
       table('Membership', r.membership, {
         name: 'Name',
@@ -413,6 +502,7 @@ export async function showOperations(el, view, h) {
     };
     search.oninput();
   } catch (e) {
+    for (const summary of summaries) summary(null);
     if (active()) box.textContent = e.message;
   }
 }

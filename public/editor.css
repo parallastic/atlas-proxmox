@@ -202,3 +202,156 @@
     flex-basis: 100%;
   }
 }
+
+/* Native textarea above an inert, same-metrics syntax view. Keep text visible
+   when coloring is off, during composition, and in high contrast mode. */
+.ed-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.76rem;
+  padding: 0 16px 10px;
+}
+.fileedit .ed-controls :is(.select, .thin) {
+  min-height: 28px;
+  height: 28px;
+  font-size: inherit;
+  border-radius: 6px;
+}
+.fileedit .ed-controls .thin { padding: 3px 8px; gap: 5px; }
+.fileedit .ed-controls .thin[hidden] { display: none; }
+.fileedit .ed-controls .thin:disabled { opacity: .55; cursor: not-allowed; }
+.fileedit .ed-controls .select select { padding: 3px 26px 3px 8px; font-size: inherit; }
+.fileedit .ed-controls .select svg { right: 7px; }
+.ed-hint { color: var(--dim); }
+.ed-hint:empty { display: none; }
+.ed-code {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+:is(#files, .file-root) .fileedit .ed-code [data-part='editor'],
+.ed-code pre {
+  margin: 0;
+  border: 0;
+  padding: 12px;
+  font: 14px / var(--ed-leading) 'Atlas Mono', ui-monospace, 'Liberation Mono', monospace;
+  font-variant-ligatures: none;
+  font-variant-numeric: normal;
+  tab-size: var(--ed-tab);
+  letter-spacing: normal;
+  white-space: pre;
+  text-align: left;
+  direction: ltr;
+  text-transform: none;
+}
+.ed-code pre {
+  display: none;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+.ed-code pre > div {
+  height: var(--ed-leading);
+  unicode-bidi: plaintext;
+}
+:is(#files, .file-root) .fileedit .ed-code [data-part='editor'] {
+  position: relative;
+  display: block;
+  width: 100%;
+  overflow: auto;
+  background: transparent;
+  caret-color: var(--fg);
+}
+.ed-code:focus-within::before {
+  content: '';
+  position: absolute;
+  top: var(--ed-active);
+  width: 100%;
+  height: var(--ed-leading);
+  background: color-mix(in srgb, var(--blue) 7%, transparent);
+}
+@media (forced-colors: none) {
+  .ed-painted:not(.ed-composing) pre { display: block; }
+  :is(#files, .file-root) .fileedit .ed-painted:not(.ed-composing) [data-part='editor'] {
+    color: transparent;
+  }
+  .fileedit .ed-painted [data-part='editor']::selection {
+    color: var(--fg);
+    background: color-mix(in srgb, var(--blue) 33%, var(--bg));
+  }
+}
+.ed-code .syn-comment { color: var(--muted); }
+.ed-code :is(.syn-string, .syn-string-2, .syn-quote, .syn-regexp) { color: var(--green); }
+.ed-code :is(.syn-keyword, .syn-meta, .syn-operator, .syn-builtin) { color: var(--purple); }
+.ed-code :is(.syn-number, .syn-atom, .syn-type, .syn-header, .syn-qualifier) { color: var(--orange); }
+.ed-code :is(.syn-property, .syn-tag, .syn-attribute, .syn-variable-2, .syn-def) { color: var(--blue); }
+.ed-code .syn-error { color: var(--red); }
+@container editor (max-width: 570px) {
+  .ed-controls { padding-inline: 10px; }
+}
+.atlas-ask:has(.ed-review) { width: min(660px, 94vw); }
+.ed-review,
+.ed-terminal {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: .86rem;
+}
+.ed-terminal { flex-direction: row; flex-wrap: wrap; }
+.ed-terminal code {
+  width: 100%;
+  padding: 10px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  user-select: all;
+  white-space: pre-wrap;
+}
+:is(.ed-terminal, .ed-review) label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  cursor: pointer;
+}
+:is(.ed-terminal, .ed-review) small {
+  display: block;
+  color: var(--dim);
+  font-size: .78rem;
+  overflow-wrap: anywhere;
+}
+.ed-review small:empty { display: none; }
+.ed-review details {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.ed-review details small { padding: 9px 12px; }
+.ed-review summary { cursor: pointer; padding: 10px 12px; }
+.ed-review summary span {
+  float: right;
+  color: var(--dim);
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+.ed-diff {
+  overflow: auto;
+  max-height: 32dvh;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  font: 13px / 1.65 'Atlas Mono', ui-monospace, monospace;
+}
+.ed-diff div {
+  padding: 3px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.ed-minus { color: var(--red); }
+.ed-plus { color: var(--green); }

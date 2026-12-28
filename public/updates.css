@@ -229,7 +229,7 @@
 .ub-modes {
   display: grid;
   gap: 10px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 5px 0;
 }
 .ub-modes label {
@@ -241,7 +241,10 @@
   border-radius: 10px;
   cursor: pointer;
   background: var(--soft);
+  transition: background-color .16s ease, border-color .16s ease;
 }
+.ub-modes label:hover { border-color: var(--dim); }
+@media (prefers-reduced-motion: reduce) { .ub-modes label { transition: none; } }
 .ub-modes label:has(:checked) {
   background: var(--tint);
   border-color: color-mix(in srgb, var(--orange) 60%, var(--line));
@@ -383,3 +386,10 @@ label.ub-target:has(input:enabled):hover { background: var(--hover); }
   .ub-intro { font-size: .82rem; padding-block: 12px; }
   .ub-dialog .ub-foot { padding-block: 10px; }
 }
+
+.ub-history { display: grid; gap: 10px; overflow-wrap: anywhere; }
+.ub-history section { border-top: 1px solid var(--rule); padding-top: 10px; min-width: 0; }
+.ub-history section > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ub-history p { margin: 0; color: var(--dim); }
+.ub-history section p:not(:empty) { margin-top: 6px; color: var(--fg); }
+.ub-history pre { overflow: auto; max-height: 14rem; white-space: pre-wrap; padding: 10px; background: var(--soft); border-radius: 8px; }

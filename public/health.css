@@ -1174,11 +1174,14 @@
   min-height: 27px;
   font-size: 0.76rem;
 }
-.hr-last {
+.hr-name .hr-last {
   font-weight: 500;
   margin-left: auto;
   font-size: 0.774rem;
-  min-width: max-content !important;
+  flex: none;
+  max-width: 50%;
+  text-align: right;
+  white-space: normal;
 }
 .hr-machine-list {
   position: relative;
@@ -1414,6 +1417,8 @@
   .hr-name .hr-last {
     grid-column: 2/-1;
     margin-left: 0;
+    max-width: 100%;
+    text-align: left;
     justify-self: start;
   }
   .hr-machine-list .hr-name > svg:last-child {

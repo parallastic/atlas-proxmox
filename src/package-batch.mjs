@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as wait } from 'node:timers/promises';
+import { createPackageReceipts } from './package-receipts.mjs';
 import { isRoot } from './authority.mjs';
 
 const token = () => randomBytes(16).toString('hex');
@@ -16,9 +17,10 @@ export function packageBatchReason(session, config, env) {
 
 // The browser selects keys from a short-lived inventory, never commands or
 // machine details. The SSH bridge rechecks access and placement at dispatch.
-export function createPackageBatch({ pve, files, isActive, check, Problem, only, config, env, audit,
+export function createPackageBatch({ pve, files, isActive, check, Problem, only, config, env, audit, base,
   now = Date.now, pause = () => wait(2000, undefined, { ref: false }) }) {
   const reviews = new WeakMap(), jobs = new WeakMap();
+  const receipts = createPackageReceipts({ base, files, env, now });
   let running = null;
   function authorize(session) {
     check(isActive(session), 401, 'Sign in again.');
@@ -80,6 +82,12 @@ export function createPackageBatch({ pve, files, isActive, check, Problem, only,
     const id = token(), until = now() + monitorMs;
     item.state = 'running';
     item.phase = 'starting';
+    const receipt = receipts.record(session, item, mode, id);
+    const result = await monitor(session, item, mode, id, until);
+    receipts.finish(receipt, result.state);
+    return result;
+  }
+  async function monitor(session, item, mode, id, until) {
     let action = 'start';
     try {
       for (;;) {
@@ -132,7 +140,28 @@ export function createPackageBatch({ pve, files, isActive, check, Problem, only,
   return async function handle(session, path, body) {
     authorize(session);
     const job = jobs.get(session);
+    if (path === 'previous' || path === 'check') {
+      only(body, path === 'previous' ? [] : ['id']);
+      if (path === 'check')
+        check(typeof body.id === 'string' && /^[a-f0-9]{32}$/.test(body.id), 400, 'Invalid operation.');
+      const history = receipts.list(session, await inventory(session));
+      if (path === 'previous') return history;
+      const target = history.items.find(t => t.id === body.id);
+      check(target, 409, 'The operation expired or the machine changed. Check it directly.');
+      check(!target.reason, 403, target.reason);
+      // No start path, retries or queue restoration. The bridge checks the
+      // current SSH session, console permissions and identity again.
+      const report = await files.packageStep(session, target, { id: target.id, mode: target.mode, action: 'status' });
+      authorize(session);
+      return report;
+    }
     if (path === 'status') {
+      if ('summary' in body) {
+        only(body, ['summary']);
+        check(body.summary === true, 400, 'Invalid update summary.');
+        const active = running?.targets.filter(t => t.state === 'running' || t.state === 'queued') || [];
+        return { activeNodes: [...new Set(active.map(t => t.node))] };
+      }
       only(body, ['id', 'completed']);
       if ('id' in body || 'completed' in body) {
         check(typeof body.id === 'string' && /^[a-f0-9]{32}$/.test(body.id) &&
@@ -159,7 +188,7 @@ export function createPackageBatch({ pve, files, isActive, check, Problem, only,
     }
     only(body, ['review', 'targets', 'mode', 'confirm']);
     const { targets, mode } = body;
-    check(body.confirm === true && ['refresh', 'upgrade'].includes(mode), 400, 'Review and confirm the package operation.');
+    check(body.confirm === true && ['refresh', 'upgrade', 'security'].includes(mode), 400, 'Review and confirm the package operation.');
     check(Array.isArray(targets) && targets.length > 0 && targets.length <= 128 &&
       targets.every(key => typeof key === 'string') && new Set(targets).size === targets.length,
       400, 'Choose between 1 and 128 distinct machines.');

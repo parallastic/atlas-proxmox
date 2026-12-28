@@ -585,6 +585,8 @@ function Updates({ model }) {
     setQuery(text);
   }
   const batch = usePackageBatch({ model, verify, machine: machines[displayed], checking: pending != null,
+    filtered: query.trim() || scope !== 'all' ? visible.map(idx => machines[idx]) : null,
+    initialMode: scope === 'security' || filters.filter === 'security' ? 'security' : scope === 'refresh' ? 'refresh' : 'upgrade',
     recheck: ready && pending == null && (targets => {
       narrow('all', '');
       run(machines.flatMap((machine, idx) => targets.some(t => t.node === node && t.type === machine.type &&

@@ -17,6 +17,7 @@ const events = new Map([
   ['/api/manage/write', 'file.agent.write'],
   ['/api/upload/finish', 'storage.upload'],
   ['/api/node/reboot', 'node.reboot'],
+  ['/api/alerts', 'alerts.settings'],
   ['/api/updates/start', 'packages.start'],
   ['/api/updates/stop', 'packages.stop'],
   ['/api/power', 'machine.power'],
@@ -70,6 +71,7 @@ function mutation(event, body) {
   switch (event) {
     case 'auth.host':
       return Object.hasOwn(body, 'password');
+    case 'alerts.settings':
     case 'policy.files':
     case 'policy.host':
       return Object.keys(body).length > 0;
@@ -136,7 +138,7 @@ export function createAudit(write = (line) => console.log(line)) {
   function packageResult(session, machine, mode) {
     const record = { event: 'packages.result', actor: account(session.username) };
     target(record, machine);
-    if (['refresh', 'upgrade'].includes(mode)) record.mode = mode;
+    if (['refresh', 'upgrade', 'security'].includes(mode)) record.mode = mode;
     const outcome = ['succeeded', 'failed'].includes(machine.state) ? machine.state : 'unknown';
     try {
       write(JSON.stringify({ source: 'atlas-audit', time: new Date().toISOString(), ...record, outcome }));

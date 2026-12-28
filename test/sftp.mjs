@@ -1376,6 +1376,10 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         assert.equal(await app.signIn(user, 'sample'), true);
         assert.equal((await app.hostSession(user, { node: 'pve' })).connected, true);
         assert.equal((await status()).connected, false);
+        assert.deepEqual(app.connections(user), [{ node: 'pve', connected: true }]);
+        assert.deepEqual(await app.nodeAccess(user, 'other'), { connected: false });
+        assert.deepEqual(app.connections(other), []);
+        await assert.rejects(app.nodeAccess(operator, 'other'), { status: 403 });
         await run('connect', primary);
         const original = await read(primary);
         assert.notEqual(original, 'second');
@@ -1405,6 +1409,11 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         assert.equal(secondAuth, 1);
         assert.equal((await status()).connected, true);
         assert.equal((await status(other)).connected, false);
+        assert.deepEqual(await app.nodeAccess(user, 'other'), {
+          connected: true, running: 1, files: 1, readOnly: 0, services: 1,
+        });
+        assert.deepEqual(await app.nodeAccess(other, 'other'), { connected: false });
+        assert.equal(secondAuth, 1, 'access reports must never try an additional sign-in');
         assert.deepEqual(
           (await run('targets')).hosts.map((h) => [h.node, h.containers, h.session]),
           [
@@ -1425,6 +1434,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         );
         assert.match(remoteCommands[0], /lxc-attach -n 103 /);
         allowed = false;
+        await assert.rejects(app.nodeAccess(user, 'other'), { status: 403 });
         assert.match((await app.runningServices(user, 'other', 103)).reason, /Sys\.Console/);
         await assert.rejects(read(extra), { status: 403 });
         assert.equal(await read(primary), original);
@@ -1442,6 +1452,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         user.expired = true;
         app.prune();
         await logout;
+        assert.deepEqual(app.connections(user), []);
         await assert.rejects(status(), { status: 403 });
         assert.match((await app.runningServices(user, 'other', 103)).reason, /Sign in/);
         await assert.rejects(read(primary), { status: 401 });

@@ -523,3 +523,45 @@ test('startup exposes edit versions only for eligible mapped machines on the sel
   assert.equal(data.machines[0].boot.locked, true);
   assert.equal(data.machines[0].boot.digest, undefined);
 });
+
+test('snapshot integrity is tied to the selected PBS snapshot, not the newest timestamp alone', async t => {
+  const list = base + '/storage/pbs/content?content=backup';
+  const row = (volid, time, state) => ({
+    volid, ctime: time, verification: { state, upid: 'private' }, notes: 'private',
+  });
+  const { run, replies } = fixture(t, {
+    [base + '/storage']: [{ storage: 'pbs', active: 1, content: 'backup' }],
+    [list]: [
+      row('pbs:backup/ct/101/a', start, 'ok'),
+      row('pbs:backup/ct/101/b', start + 1, 'failed'),
+      row('pbs:backup/ct/101/c', start + 1, 'ok'),
+      row('pbs:backup/vm/102/a', start, 'ok'),
+      row('pbs:backup/vm/101/d', start + 3, 'ok'),
+    ],
+  });
+  const report = await run('health');
+  assert.deepEqual(report.machines.map(g => g.backup.verification), ['failed', 'ok']);
+  assert.ok(!JSON.stringify(report).includes('private'));
+  replies[list].push(row('pbs:backup/ct/101/d', start + 2, 'finished'),
+    row('pbs:backup/vzdump-qemu-102-2025.vma.zst', start + 2, 'ok'));
+  const updated = await run('health');
+  assert.ok(updated.machines.every(g => g.backup.time === start + 2 && !g.backup.verification));
+});
+
+test('restart coverage requires an owner and enabled restart, skips VM configuration and unrelated reports', async t => {
+  const body = { ...host, restart: true };
+  const disabled = fixture(t);
+  await assert.rejects(disabled.run('health', body), { status: 403 });
+  assert.deepEqual(disabled.calls, []);
+  const { session, run, calls } = fixture(t, {}, { nodeRestartEnabled: true });
+  session.username = 'admin@pam';
+  session.hostAccess = true;
+  await assert.rejects(run('health', body), { status: 403 });
+  session.username = 'root@pam';
+  await assert.rejects(run('health', { ...host, restart: 1 }), { status: 400 });
+  const report = await run('health', body);
+  assert.deepEqual(calls, [machineList, base + '/storage']);
+  assert.deepEqual(report.machines.map(g => g.vmid), [101, 102]);
+  assert.deepEqual(Object.keys(report).sort(), ['machines', 'names', 'partial']);
+  assert.ok(!JSON.stringify(report).includes('private'));
+});
