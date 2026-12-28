@@ -176,6 +176,12 @@ function commands(target, helpers) {
       const control = (name) => row.querySelector('[data-f="' + name + '"]');
       const checked = row?.querySelector('[data-pick]');
       const group = toolbar || (checked?.checked && Number(list.querySelector('[data-part=exSelection]')?.dataset.count) > 1);
+      const addDelete = (label, control) => {
+        if (!list.classList.contains('ex-readonly')) return add(label, 'Trash2', control, undefined, undefined, 'danger');
+        if (!available(group ? file('deselect') : checked)) return;
+        const reason = list.querySelector('.ex-read-reason span')?.textContent || 'Read only · Reconnect to continue.';
+        rows.push({ label, symbol: 'Trash2', tone: '', reason });
+      };
       if (group) {
         heading = list.querySelector('[data-part=exSelection] strong')?.textContent;
         add(file('take')?.textContent.trim(), 'Download', file('take'));
@@ -189,7 +195,7 @@ function commands(target, helpers) {
           list.querySelector('[data-part=exSelection] [data-f=transfer]'),
         );
         add('Clear selection', 'X', file('deselect'));
-        add('Delete selected…', 'Trash2', file('deleteSelected'), undefined, undefined, 'danger');
+        addDelete('Delete selected…', file('deleteSelected'));
       } else {
         add(row.hasAttribute('data-folder') ? 'Open folder' : 'Open file', 'FolderOpen', control('open'));
         add(row.hasAttribute('data-folder') ? 'Download ZIP' : 'Download', 'Download', control('get'));
@@ -200,7 +206,7 @@ function commands(target, helpers) {
         add('Copy to another machine', 'Copy', control('transfer'));
         add('Rename or move…', 'FolderInput', control('move'));
         add(checked?.checked ? 'Deselect' : 'Select', 'Check', checked);
-        add(row.hasAttribute('data-folder') ? 'Delete folder…' : 'Delete file…', 'Trash2', control('delete'), undefined, undefined, 'danger');
+        addDelete(row.hasAttribute('data-folder') ? 'Delete folder…' : 'Delete file…', control('delete'));
       }
     } else if (target.closest('.ex-main,.ex-body,.ex-foot,.ex-actions,.ex-path')) {
       heading = 'This folder';
@@ -413,7 +419,7 @@ function commands(target, helpers) {
     add('Add user…', 'Plus', account.closest('.mg-accounts')?.querySelector('[data-mg=add]'));
     add('Switch account…', 'LogIn', account.closest('.mg-accounts')?.querySelector('[data-mg=switch]'));
   }
-  return rows.length ? { rows, heading } : null;
+  return rows.length ? { rows, heading, explain: !!list } : null;
 }
 
 function showMenu({ rows, heading, explain = false }, x, y) {

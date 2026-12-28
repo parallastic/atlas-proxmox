@@ -896,6 +896,7 @@ export function createFiles({
         }
         const writableProtected = containers.filter((cid) => mapped(cid).fileOverride);
         const pythonReadOnly = containers.filter((cid) => mapped(cid).python);
+        const helperReadOnly = containers.filter((cid) => ceiling?.readOnly.has(cid));
         hosts.push({
           node,
           ...(scopedNode ? { running: guests.filter(g =>
@@ -906,6 +907,7 @@ export function createFiles({
           readOnly: containers.filter((cid) => mapped(cid).readOnly),
           ...(writableProtected.length ? { writableProtected } : {}),
           ...(pythonReadOnly.length ? { pythonReadOnly } : {}),
+          ...(helperReadOnly.length ? { helperReadOnly } : {}),
         });
       }
     }
@@ -2022,6 +2024,7 @@ export function createFiles({
     packageStep,
     hasDirectTarget: (id) => targets.has(Number(id)),
     policyEnabled: policy.enabled,
+    get policyRevision() { return policy.enabled ? policy.revision : undefined; },
     access: policy.handle,
     sessionEnabled: !!hostTarget || signIns.enabled,
     enabled: targets.size > 0,

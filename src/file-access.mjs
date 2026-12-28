@@ -131,5 +131,5 @@ export function createFileAccess({ env, targets, permitted, check, isActive, pve
     for (const [owner, links] of affected) close(owner, links);
     return snapshot(visible);
   }
-  return { enabled, handle };
+  return { enabled, handle, get revision() { return revision; } };
 }

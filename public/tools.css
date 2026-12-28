@@ -539,7 +539,7 @@
 }
 .ex-crumbs button:hover,
 .ex-link:hover,
-.ex-tool:hover {
+.ex-tool:hover:not(:disabled) {
   background: var(--soft);
   color: var(--fg);
 }
@@ -1408,7 +1408,7 @@
 .filelist button.ex-delete {
   color: var(--red);
 }
-.filelist button.ex-delete:hover,
+.filelist button.ex-delete:hover:not(:disabled),
 .filelist button.ex-delete:focus-visible {
   color: var(--red);
   background: color-mix(in srgb, var(--red) 13%, transparent);
@@ -1582,7 +1582,7 @@
 .filelist .ex-actions .ex-delete:not(:disabled) {
   background: color-mix(in srgb, var(--red) 10%, transparent);
 }
-.filelist .ex-actions .ex-delete:disabled {
+.filelist button.ex-delete:disabled {
   color: var(--dim);
   opacity: .62;
 }

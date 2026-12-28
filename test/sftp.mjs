@@ -1483,6 +1483,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         await assert.rejects(hostApi.access(root, {}), { status: 403 });
         await assert.rejects(auto.access(operator, {}), { status: 403 });
         const { revision, rows } = await auto.access(user, {});
+        assert.equal(auto.policyRevision, revision);
         assert.deepEqual(
           rows.map((r) => [r.vmid, r.writable, r.protected]),
           [
@@ -1506,6 +1507,8 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         await run('connect', protectedTarget);
         assert.equal(commands.at(-1), cmd.replace('101', '102') + ' -R');
         const saved = await auto.access(user, body);
+        assert.notEqual(auto.policyRevision, revision);
+        assert.equal(auto.policyRevision, saved.revision);
         assert.equal(saved.rows[1].writable, true);
         assert.equal(saved.rows[1].defaultWritable, false);
         await assert.rejects(run('read', { ...protectedTarget, path }), { status: 409 });
@@ -1533,6 +1536,32 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       }
     },
   );
+  await t.test('a named owner still sees the host helper restriction after enabling file writes', async () => {
+    const env = {
+      ...autoOptions.env, ATLAS_OWNERS: 'tester@pam', ATLAS_SUDO_USERS: 'tester@pam',
+      ATLAS_FILE_POLICY: join(tmp, 'named-policy.json'),
+    };
+    const app = createFiles({ ...autoOptions, env });
+    const user = { username: 'tester@pam', atlasOwner: true, hostAccess: true, sudoEnabled: true };
+    gate.helper = { ok: true, owner: true, write: [101], readOnly: [102], pythonReadOnly: [] };
+    try {
+      assert.ok(await app.signIn(user, 'sample'));
+      const { revision } = await app.access(user, {});
+      const saved = await app.access(user, { revision, vmid: 102, node: 'pve', mode: 'write', confirm: true });
+      assert.ok(saved.rows.find(r => r.vmid === 102).writable);
+      const [host] = (await send(app, 'targets', {}, user)).hosts;
+      assert.deepEqual(host.readOnly, [102]);
+      assert.deepEqual(host.helperReadOnly, [102]);
+      assert.equal(host.writableProtected, undefined);
+      await send(app, 'connect', protectedTarget, user);
+      assert.match(commands.at(-1), /files-ro 102$/);
+      await assert.rejects(send(app, 'write', { ...protectedTarget, path }, user), { status: 403 });
+    } finally {
+      user.expired = true;
+      app.prune();
+      delete gate.helper;
+    }
+  });
   await t.test('automatic sign-in never submits credentials when the SSH fingerprint changes', async () => {
     const map = join(tmp, 'mismatch.json');
     writeFileSync(map, JSON.stringify({ 'node:pve': { ...target, hostKey: 'SHA256:' + 'A'.repeat(43) } }));

@@ -71,7 +71,7 @@ test('the sign-in page serves its styles and complete local module graph before 
   // Guard against dropping an entry point as well as missing server allowlist entries.
   const required = [
     'page-help.js', 'archive.js', 'tar.js', 'workspace.js', 'workspace.css', 'restart.js', 'code-editor.js',
-    'app.js', 'nav.js', 'react.js', 'react-ui.js',
+    'app.js', 'page-refresh.js', 'nav.js', 'react.js', 'react-ui.js',
     'explorers.js', 'explorer-picker.js', 'explorers.css',
     'overview-nodes.js', 'overview-nodes.css', 'cluster.js',
     'viewport.js', 'viewport.css', 'updates-ui.js', 'package-batch.js', 'updates.css',

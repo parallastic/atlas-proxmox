@@ -70,6 +70,7 @@ const assets = new Map([
   ...[
     'page-help.js',
     'app.js',
+    'page-refresh.js',
     'overview-nodes.js',
     'cluster.js',
     'provision.js',
@@ -497,6 +498,7 @@ export function createAtlas(env = process.env) {
         independentShellEnabled: config.independentShellEnabled && isOwner(viewer),
         hostAccess: canUseHost(viewer),
         ...(canUseHost(viewer) ? {
+          filePolicyRevision: files.policyRevision,
           hostSignInEnabled: files.hostSignInEnabled,
           primarySignInNode: env.FILE_SESSION_NODE || '',
           automaticNodes: files.automaticNodes(viewer),

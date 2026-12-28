@@ -674,7 +674,7 @@ export function createUploads({
     section.scrollIntoView({ block: 'start' });
     picker.focus({ preventScroll: true });
   }
-  return { render, destroy, browse, limitsChanged() {
+  return { render, destroy, browse, busy: () => !!(transfer || removal), limitsChanged() {
     if (section?.isConnected) paintTransfer();
   } };
 }

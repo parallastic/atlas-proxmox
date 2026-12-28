@@ -8,7 +8,7 @@ const effective = (row, mode) => (mode === 'default' ? row.defaultWritable : mod
 const identity = (row) => 'LXC ' + row.vmid + ' · ' + row.node;
 const policy = (row, mode) => (mode === 'default' ? 'Default · ' : '') + access(effective(row, mode));
 
-export async function showFilePermissions(h, onChange, back) {
+export async function showFilePermissions(h, onChange, back, accessId) {
   const { modal, overlay, i, esc, request, user } = h;
   const account = user();
   if (!isOwner(h)) return;
@@ -33,6 +33,7 @@ export async function showFilePermissions(h, onChange, back) {
     reload = root.querySelector('button');
   const list = root.querySelector('.fp-list'),
     status = root.querySelector('.fp-status');
+  if (/^\d+$/.test(accessId)) filter.value = accessId;
   let snapshot,
     busy = false;
   overlay.querySelector('[data-fp-back]').onclick = () => {
@@ -49,7 +50,9 @@ export async function showFilePermissions(h, onChange, back) {
     const query = filter.value.trim().toLowerCase();
     let count = 0;
     for (const el of list.children) {
-      el.hidden = !el.querySelector('.fp-name').textContent.toLowerCase().includes(query);
+      el.hidden = accessId && query === accessId
+        ? el.dataset.vmid !== accessId
+        : !el.querySelector('.fp-name').textContent.toLowerCase().includes(query);
       if (!el.hidden) count++;
     }
     status.textContent = !snapshot.rows.length

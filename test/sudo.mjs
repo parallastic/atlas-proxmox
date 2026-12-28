@@ -305,7 +305,7 @@ test('service IDs reserve direct and bridged files, services and diagnostics des
   assert.equal(await api.signIn(user, 'operator-sample'), true);
   assert.deepEqual(await call(user, 'targets'), {
     ids: [],
-    hosts: [{ node: 'pve', session: true, containers: [103], readOnly: [103] }],
+    hosts: [{ node: 'pve', session: true, containers: [103], readOnly: [103], helperReadOnly: [103] }],
   });
   for (const vmid of [101, '101', 'lxc:101', 'lxc:102', 'lxc:104']) {
     await assert.rejects(call(user, 'connect', { vmid }), { status: 403 });

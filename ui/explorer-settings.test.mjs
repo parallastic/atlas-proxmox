@@ -4,6 +4,7 @@ import { setImmediate as settle } from 'node:timers/promises';
 import { JSDOM } from 'jsdom';
 import { packZip } from '../public/archive.js';
 import { applyArchiveLimits } from '../public/archive-limits.js';
+import { dismissContext, installContext } from '../public/context.js';
 import { dismissDialogs } from '../public/dialogs.js';
 import { directoryState } from '../public/explorer.js';
 import { createTools } from '../public/tools.js';
@@ -138,6 +139,39 @@ test('read-only panes can change the filter and show live archive limits', async
   await click('[data-f=compress]');
   assert.match(find('dialog').textContent, /6 items and 4 KiB unpacked.*4 levels/);
   await click('dialog .thin');
+});
+
+test('read-only files, folders and selections explain Delete without exposing a write action', async t => {
+  const { find, click, requests } = await pane(t, {}, { readOnly: true });
+  window.HTMLElement.prototype.getClientRects = function () { return this.isConnected ? [{}] : []; };
+  installContext();
+  const checkMenu = (selector, label) => {
+    find(selector).dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+    const menu = find('.atlas-context[open]');
+    const item = menu.querySelector('[role=menuitem][aria-disabled=true]');
+    assert.ok(item.textContent.startsWith(label));
+    assert.match(item.querySelector('small').textContent, /Read only.*browsing and downloads only/);
+    menu.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    assert.equal(document.activeElement, item);
+    item.click();
+    assert.equal(menu.open, true);
+    menu.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    assert.equal(document.activeElement, menu.querySelector('[role=menuitem]'));
+    dismissContext();
+  };
+  checkMenu('.fileline[title="docs"]', 'Delete folder');
+  checkMenu('.fileline[title="alpha"]', 'Delete file');
+  await click('[data-pick="0"]');
+  const locked = find('[data-part=exSelection] .ex-delete');
+  assert.equal(locked.disabled, true);
+  assert.match(locked.textContent, /Delete.*Read only/);
+  locked.click();
+  await click('[data-pick="2"]');
+  checkMenu('.fileline[title="alpha"]', 'Delete selected');
+  checkMenu('[data-part=exSelection] strong', 'Delete selected');
+  await settle();
+  assert.equal(find('dialog[open]'), null);
+  assert.equal(requests.some(r => r.route.endsWith('/delete')), false);
 });
 
 test('SFTP writes honor low byte limits, zero removes the optional cap, and staged files are rechecked', async t => {

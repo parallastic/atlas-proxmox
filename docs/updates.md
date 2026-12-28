@@ -6,6 +6,8 @@ Click the version beside the Atlas logo or open **Preferences → Maintenance �
 
 **Save open files and finish transfers first.** Restarting Atlas signs everyone out and disconnects all consoles. Your VMs and containers continue running.
 
+Starting with 5.1.1, an open tab checks the installed version when you return to it or reconnect, and once a minute while visible. This works with dashboard refresh set to **Manual**. If the version changed and your session is still valid, Atlas reloads the page when you finish your edits, transfers and dialogs and close any consoles. An update notice alone never reloads the page. If a restart ended your session, sign in again to load the current version.
+
 ### Stuck on “Atlas was updated” after installing 4.9.3
 
 Atlas 4.9.3 shipped with a browser version label from 4.9.2. Refreshing alone cannot repair that release. Use the [checkout instructions](#manual-checkout-updates) or [standalone LXC updater](#standalone-lxc-updates) from a terminal to install 4.9.4 or later. You can update without signing into the dashboard.

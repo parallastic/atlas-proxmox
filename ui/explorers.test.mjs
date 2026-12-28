@@ -453,11 +453,149 @@ test('machine menu follows its own explorer across splits, scrolling, reordering
 test('preferences explains the Atlas and Python locks without granting a write switch', async () => {
   await signIn(true, 'atlas');
   await click('aside [data-action=settings]');
-  await click('[data-action=filePermissions]');
+  await click('#overlay [data-action=filePermissions]');
   assert.match($('.fp-row[data-vmid="103"] .fp-locked').textContent, /runs Atlas/);
   assert.match($('.fp-row[data-vmid="102"] .fp-locked').textContent, /Python reader/);
   assert.equal($('.fp-row select'), null);
   await click('#overlay [data-action=close]');
+});
+
+function editablePolicy() {
+  const respond = server.respond;
+  const policy = { mode: 'default', helper: false, revision: 0 };
+  policy.set = mode => {
+    policy.mode = mode;
+    policy.revision++;
+    for (const [pane, target] of server.channels)
+      if (target === 'lxc:103') server.channels.delete(pane);
+  };
+  server.respond = async (route, body) => {
+    if (route === '/api/file-access') {
+      if (body.confirm) {
+        assert.equal(body.vmid, 103);
+        assert.equal(body.node, 'south');
+        assert.equal(body.revision, String(policy.revision));
+        policy.set(body.mode);
+      }
+      return { revision: String(policy.revision), rows: [
+        { vmid: 103, node: 'south', mode: policy.mode, protected: true,
+          writable: policy.mode === 'write', locked: false, defaultWritable: false },
+      ] };
+    }
+    const result = await respond(route, body);
+    if (route !== '/api/sftp/targets') return result;
+    const fresh = structuredClone(result);
+    const host = fresh.hosts.find(h => h.node === 'south');
+    if (policy.helper) host.helperReadOnly = [103];
+    else if (policy.mode === 'write') {
+      host.readOnly = [];
+      host.writableProtected = [103];
+    }
+    return fresh;
+  };
+  return policy;
+}
+
+async function changeFileAccess(mode) {
+  await click('aside [data-action=settings]');
+  await click('#overlay [data-action=filePermissions]');
+  const select = $('.fp-row[data-vmid="103"] select');
+  select.value = mode;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+  await click('.atlas-ask[open] .primary');
+  await click('#overlay [data-action=close]');
+}
+
+test('Manage access opens the exact protected LXC and clearing the filter shows all rows', async () => {
+  await signIn(true, 'protected');
+  const pane = await add('archive');
+  const respond = server.respond;
+  server.respond = async (route, body) => {
+    const result = await respond(route, body);
+    if (route === '/api/file-access') {
+      result.rows[1].locked = false;
+      result.rows.push({ ...result.rows[0], vmid: 1030 });
+    }
+    return result;
+  };
+  await click('.ex-read-reason [data-action=filePermissions][data-access-id="103"]', pane);
+  const filter = $('.fp-controls input');
+  const rows = () => all('.fp-row:not([hidden])').map(el => el.dataset.vmid);
+  assert.equal(filter.value, '103');
+  assert.deepEqual(rows(), ['103']);
+  assert.ok($('.fp-row:not([hidden]) select'));
+  input(filter, '');
+  assert.deepEqual(rows(), ['102', '103', '1030']);
+  await click('#overlay [data-action=close]');
+});
+
+test('owner changes reconnect both protected panes and a refresh keeps host restrictions', async () => {
+  const first = await signIn(true, 'protected');
+  const left = await add('archive'), right = await add('archive');
+  const policy = editablePolicy();
+  await click('[data-f=open][title=docs]', right);
+  const start = server.calls.length;
+  await changeFileAccess('write');
+  assert.equal(server.calls.slice(start).filter(c => c.route === '/api/sftp/targets').length, 1);
+  assert.equal(server.calls.slice(start).filter(c => c.route === '/api/sftp/connect').length, 2);
+  assert.equal(path(first), '/');
+  assert.equal(path(right), '/docs');
+  for (const pane of [left, right]) assert.ok($('[data-f=upload]', pane));
+  policy.set('read');
+  await click('[data-f=reload]', right);
+  assert.equal(path(right), '/docs');
+  assert.ok($('.ex-read-reason', right));
+  assert.equal($('[data-f=upload]', right), null);
+  policy.helper = true;
+  await changeFileAccess('write');
+  for (const pane of [left, right]) {
+    assert.match($('.ex-read-reason', pane).textContent, /host helper/i);
+    assert.equal($('[data-f=upload]', pane), null);
+    assert.equal($('.ex-read-reason [data-action=filePermissions]', pane), null);
+  }
+});
+
+test('focus and restored pages adopt another tab’s permissions without reopening unchanged channels', async () => {
+  await signIn(true, 'protected');
+  const pane = await add('archive');
+  const policy = editablePolicy();
+  const connections = () => server.calls.filter(c => c.route === '/api/sftp/connect').length;
+  const start = connections();
+  policy.set('write');
+  window.dispatchEvent(new Event('focus'));
+  await settle();
+  assert.equal(connections(), start + 1);
+  assert.ok($('[data-f=upload]', pane));
+  window.dispatchEvent(new Event('focus'));
+  await settle();
+  assert.equal(connections(), start + 1);
+  policy.set('read');
+  window.dispatchEvent(new window.PageTransitionEvent('pageshow', { persisted: true }));
+  await settle();
+  assert.equal(connections(), start + 2);
+  assert.ok($('.ex-read-reason', pane));
+  assert.equal($('[data-f=upload]', pane), null);
+});
+
+test('read-only changes preserve a draft and restore Save without replaying the edit', async () => {
+  await signIn(true, 'protected');
+  const pane = await add('archive');
+  editablePolicy();
+  await changeFileAccess('write');
+  await click('.fileline[title="103.txt"]', pane);
+  const draft = $('[data-part=editor]', pane);
+  input(draft, 'Keep this draft');
+  await changeFileAccess('read');
+  assert.equal(draft.readOnly, true);
+  assert.equal($('[data-part=save]', pane), null);
+  assert.match($('.ed-state', pane).textContent, /draft/i);
+  await changeFileAccess('write');
+  assert.equal($('[data-part=editor]', pane), draft);
+  assert.equal(draft.value, 'Keep this draft');
+  assert.equal(draft.readOnly, false);
+  assert.ok($('[data-part=save]', pane));
+  assert.equal(server.calls.some(c => c.route.endsWith('/write')), false);
 });
 
 for (const [mode, reason] of [

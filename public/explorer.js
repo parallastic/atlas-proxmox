@@ -422,7 +422,11 @@ export function makeExplorer({
       ${button('duplicate', i('Copy', 15) + 'Copy', 'ex-tool')}`
       }
       ${button('transfer', i('FolderInput', 16) + 'Copy across machines', 'ex-tool')}
-      ${!readOnly() && [...v.selected].every((k) => canDelete(entries[k])) ? button('deleteSelected', i('Trash2', 15) + 'Delete', 'ex-tool ex-delete') : ''}
+      ${readOnly()
+        ? `<button type="button" class="ex-tool ex-delete" disabled>${i('Trash2', 15)}Delete · Read only</button>`
+        : [...v.selected].every((k) => canDelete(entries[k]))
+          ? button('deleteSelected', i('Trash2', 15) + 'Delete', 'ex-tool ex-delete')
+          : ''}
       ${icon('deselect', 'X', 'Clear selection')}`
         : '') +
       (basket

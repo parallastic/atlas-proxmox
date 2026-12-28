@@ -68,6 +68,39 @@ async function launch() {
   };
 }
 
+async function installedUpdate(page, withDialog) {
+  if (withDialog) {
+    await page.click('aside [data-action=settings]');
+    await page.fill('#prefSearch', 'limits');
+  }
+  // Only the mounted tab sees a changed version. The next document boots
+  // from the unmodified fixture so it can check the real session again.
+  const next = (Number(version.split('.')[0]) + 1) + '.0.0';
+  await page.route('**/api/config', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), atlasVersion: next } });
+  }, { times: 1 });
+  const documents = [];
+  const record = req => {
+    if (req.isNavigationRequest() && req.frame() === page.mainFrame()) documents.push(req.url());
+  };
+  page.on('request', record);
+  const focus = async () => {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    if (withDialog) {
+      await page.waitForSelector('#refreshPending:not([hidden])');
+      assert.equal(await page.inputValue('dialog.preferences[open] #prefSearch'), 'limits');
+      assert.equal(documents.length, 0);
+      await page.click('#overlay [data-action=close]');
+    }
+  };
+  await Promise.all([page.waitForEvent('load'), focus()]);
+  await page.waitForSelector('html[data-atlas-version="' + version + '"] .fleet-table tr[data-id="101"]');
+  page.off('request', record);
+  assert.equal(documents.length, 1);
+  assert.doesNotMatch(page.url(), /atlasRefresh/);
+}
+
 async function dashboard(page, multi) {
   count = multi ? 2 : 1;
   await page.addInitScript(() => localStorage.setItem('atlas.refresh','0'));
@@ -170,6 +203,7 @@ async function dashboard(page, multi) {
   assert.equal(JSON.parse(snapshot).nodes,count);
   assert.doesNotMatch(snapshot,/north|web"|pam|cache|south|127\.0\.0\.1/);
   await closeModal();
+  await installedUpdate(page, multi);
   await page.keyboard.press('Control+k');
   await page.fill('#find','web');
   assert.equal(await page.locator('.quick-action').count(),4);
@@ -205,6 +239,16 @@ async function dashboard(page, multi) {
     assert.equal(await page.locator('.ac-switch h2').first().textContent(),'cache');
   }
   await click('aside [data-page=overview]');
+  // A console still running behind Overview must also delay a refresh.
+  await page.route('**/api/config', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), atlasVersion: version + '0' } });
+  }, { times: 1 });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.locator('#refreshPending').filter({ hasText: 'Close your consoles' }).waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForSelector('#refreshPending[hidden]', { state: 'attached' });
+  assert.equal(await page.locator('.xterm-screen').count(), 1);
   await page.setViewportSize({width:390,height:844});
   await page.waitForSelector('.fleet-table tr[data-id="101"]');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
@@ -213,7 +257,11 @@ async function dashboard(page, multi) {
   await page.waitForSelector('#sign');
   await login();
   assert.equal(await page.locator('#state [value=group-0]').count(),1);
-  await click('aside [data-action=logout]');
+  if (multi) {
+    // A gateway restart loses the in-memory session. Do not replay credentials.
+    await page.context().clearCookies();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  } else await click('aside [data-action=logout]');
   await page.waitForSelector('#sign');
   assert.deepEqual(faults,[]);
 }

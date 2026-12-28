@@ -61,16 +61,22 @@ function createTools(helpers) {
     if (g.type === 'node') return hostSession(g) ? 'Host files' : 'Host SFTP';
     return g.type === 'lxc' ? 'Container login' : 'VM login';
   };
-  const readOnly = () => reopen || (viaHost() && !!bridge(current)?.readOnly?.includes(+current.vmid));
+  const readOnly = () => {
+    if (reopen || !viaHost()) return !!reopen;
+    const host = bridge(current);
+    return !host || !!host.readOnly?.includes(+current.vmid);
+  };
   const ssh = () => backend === 'sftp' || viaHost() || elevated();
   const browsing = () => ssh() || backend === 'vm';
   const MiB = 1024 ** 2;
   const vmLimit = MiB;
   const pythonReader = () => viaHost() && bridge(current)?.pythonReadOnly?.includes(+current.vmid);
+  const helperReadOnly = () => viaHost() && bridge(current)?.helperReadOnly?.includes(+current.vmid);
   function readReason() {
     if (reopen) return 'Reconnect to continue.';
     if (atlasLxc(current)) return 'This container runs Atlas. Changes could interrupt the service.';
     if (pythonReader()) return 'The Python file reader can only browse and download files.';
+    if (helperReadOnly()) return 'The host helper allows this account to browse and download files only.';
     if (protectedGuest(current)) return 'This container is protected against changes.';
     return 'Your host connection allows browsing and downloads only.';
   }
@@ -110,22 +116,26 @@ function createTools(helpers) {
       }
     }
   }
-  async function accessFor(key, gen) {
-    if (lastRequest?.key === key && lastRequest.gen === gen) return lastRequest.task;
-    const task = (async () => {
-      const result = config().sftpEnabled ? await request('/api/sftp/targets', {}, key) : { ids: [] };
-      if (gen !== version || key !== stamp()) return;
+  async function accessFor(key, gen, change) {
+    if (!change && lastRequest?.key === key && lastRequest.gen === gen) return lastRequest.task;
+    // A confirmed save invalidates an in-flight discovery, even if the
+    // inventory itself did not change. Share one fresh lookup across panes.
+    const lookup = lastRequest = { key, gen };
+    lookup.task = (async () => {
+      const query = change ? key + '/' + change.revision : key;
+      const result = config().sftpEnabled ? await request('/api/sftp/targets', {}, query) : { ids: [] };
+      if (gen !== version || key !== stamp() || lastRequest !== lookup) return;
+      const previous = bridgeMode();
       hosts = result.hosts || [];
-      if (lastRequest?.snapshot) updateHosts(lastRequest.snapshot);
       ids = result.ids || [];
       inventoryStamp = key;
       options();
+      return reconcileAccess(previous, change);
     })();
-    lastRequest = { key, task, gen };
     try {
-      await task;
+      await lookup.task;
     } finally {
-      if (lastRequest?.task === task) lastRequest = null;
+      if (lastRequest === lookup) lastRequest = null;
     }
   }
 
@@ -1128,40 +1138,43 @@ function createTools(helpers) {
         ${form}</section>`;
   }
 
-  // Several panels can share the same inventory response. Copy the changed
-  // rows without granting any new connection or altering a direct login.
-  function updateHosts(snapshot) {
-    const rows = new Map(snapshot.rows.map((row) => [row.vmid, row]));
-    hosts = hosts.map((host) => {
-      const flag = (id, key, enabled) => {
-        const row = rows.get(id);
-        return row?.node === host.node ? enabled(row) : host[key]?.includes(id);
-      };
-      return {
-        ...host,
-        readOnly: host.containers.filter((id) => flag(id, 'readOnly', (row) => !row.writable)),
-        writableProtected: host.containers.filter((id) =>
-          flag(id, 'writableProtected', (row) => row.protected && row.writable),
-        ),
-      };
-    });
+  // The installation setting is only one of the two permission checks.
+  // Discover the actual rights for this account, including the host helper.
+  function bridgeMode() {
+    const host = bridge(current);
+    if (!host) return 'unavailable';
+    if (helperReadOnly()) return 'helper';
+    if (pythonReader()) return 'python';
+    return bridgeLabel(current);
   }
   function applyFileAccess(snapshot, vmid) {
-    if (!root || !Array.isArray(snapshot?.rows) || !isOwner(helpers)) return;
-    {
-      if (lastRequest) lastRequest.snapshot = snapshot;
-      updateHosts(snapshot);
+    if (!Array.isArray(snapshot?.rows) || !isOwner(helpers)) return;
+    const row = snapshot.rows.find(r => r.vmid === +vmid);
+    if (row) return refreshFileAccess({ node: row.node, vmid: row.vmid, revision: snapshot.revision });
+  }
+  async function refreshFileAccess(change) {
+    if (!root || !config().sftpEnabled || (!ids && !lastRequest)) return;
+    const gen = version;
+    try {
+      await accessFor(stamp(), gen, change);
+    } catch (error) {
+      if (gen !== version || !root || !viaHost() || !cwd) return;
+      // A saved change has already closed this channel. Never display a
+      // writable editor against an unverified replacement connection.
+      if (change?.node === current.node && change.vmid === +current.vmid) promptReconnect();
+      $('[data-part=fileError]').textContent = 'Could not refresh file permissions. ' + error.message;
+      return false;
     }
+  }
+  function reconcileAccess(previous, change) {
     if (!current) return $('.ex-landing') ? landing() : undefined;
-    if (
-      current.type !== 'lxc' ||
-      +current.vmid !== +vmid ||
-      !snapshot.rows.some((r) => r.node === current.node && r.vmid === +vmid)
-    )
-      return;
+    if (current.type !== 'lxc') return;
     const badge = $('[data-part=methods] [data-f=bridge]');
     if (badge) badge.textContent = bridgeLabel(current);
     if (!viaHost()) return;
+    const invalidated = change?.node === current.node && change.vmid === +current.vmid;
+    if (previous === bridgeMode() && !invalidated) return;
+    if (reopen) return renderAccess();
     if (lock) {
       pendingAccess = current;
       if (sending && readOnly()) sending.stopped = true;
@@ -1211,13 +1224,17 @@ function createTools(helpers) {
   }
   function updateAccess(preserveError = false) {
     if (!cwd || !viaHost()) return;
-
-    if (!usingSession()) return promptReconnect();
+    if (!bridge(current)) return promptReconnect('SFTP_HOST_REQUIRED');
+    if (!usingSession() || connectedAs) return promptReconnect();
     renderAccess();
     return run(() => reopenHost(), preserveError);
   }
   async function reopenHost(data = {}) {
     const gen = version;
+    if (reopen && viaHost()) {
+      const refreshed = await refreshFileAccess();
+      if (gen !== version || refreshed === false) return;
+    }
     let home;
     if (!online(current.node) || !running().some(g =>
         g.vmid === current.vmid && g.node === current.node && g.type === current.type))
@@ -1468,9 +1485,15 @@ function createTools(helpers) {
   function folderHint() {
     $('.filelist').classList.toggle('ex-readonly', !!readOnly());
     $('.ex-read-reason')?.remove();
-    if (readOnly() && !reopen)
+    if (readOnly() && !reopen) {
+      const canManage = isOwner(helpers) && config().filePermissionsEnabled && bridge(current) &&
+        !atlasLxc(current) && !pythonReader() && !helperReadOnly();
+      const manage = canManage
+        ? `<button type="button" class="textbtn" data-action="filePermissions" data-access-id="${+current.vmid}">Manage access</button>`
+        : '';
       $('.ex-actions').insertAdjacentHTML('afterbegin',
-        `<small class="ex-read-reason" role="status">${i('LockKeyhole', 14)}<span><strong>Read only</strong> · ${readReason()}</span></small>`);
+        `<small class="ex-read-reason" role="status">${i('LockKeyhole', 14)}<span><strong>Read only</strong> · ${readReason()}</span>${manage}</small>`);
+    }
     if (windowsRoot()) {
       for (const b of root.querySelectorAll('.ex-actions :is([data-f=mkdir],[data-f=new])')) b.disabled = true;
     }
@@ -2954,6 +2977,11 @@ function createTools(helpers) {
       case 'up':
         return list(parent(cwd));
       case 'reload':
+        if (viaHost()) {
+          const gen = version;
+          const refreshed = await refreshFileAccess();
+          if (gen !== version || refreshed === false || pendingAccess || reopen) return;
+        }
         return list(cwd);
       case 'open': {
         const f = listing[d.key],
@@ -3092,6 +3120,7 @@ function createTools(helpers) {
     mount,
     files,
     applyFileAccess,
+    refreshFileAccess,
     fileDepth: () =>
       Math.max(0, view.step(0).index) + ($('.fileedit, [data-part=create], [data-part=relocate]') ? 1 : 0),
     canNavigateFiles: (delta) => !!fileNavAction(delta),

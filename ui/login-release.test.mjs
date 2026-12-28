@@ -17,10 +17,16 @@ test('a packaged release opens Overview after sign-in and reload and bounds stal
   const getPage = fetch;
   const username = 'reader@pam';
   const errors = [], accounts = [], activity = [];
+  let failOnce = false;
   let signedIn = false, boots = 0, url = new URL(origin), storage = {}, release = version;
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     switch (new URL(path, location.href).pathname) {
-      case '/api/session': return signedIn ? Response.json({ username }) : Response.json({}, { status: 401 });
+      case '/api/session':
+        if (failOnce) {
+          failOnce = false;
+          return Response.json({}, { status: 503 });
+        }
+        return signedIn ? Response.json({ username }) : Response.json({}, { status: 401 });
       case '/api/login':
         signedIn = true;
         return Response.json({ username });
@@ -76,9 +82,26 @@ test('a packaged release opens Overview after sign-in and reload and bounds stal
       Object.assign(sessionStorage, storage);
       assert.equal(document.documentElement.dataset.atlasVersion, signedIn ? version : undefined);
       assert.equal(document.querySelector('script[type=module]').src, origin + '/assets/' + (signedIn ? version : 'login') + '/app.js');
-      // Run the production entry point again with the same server session.
+      // Simulate one read during a restart without repeating the sign-in.
+      let retry;
+      const shown = new Promise(resolve => window.addEventListener('pageshow', resolve, { once: true }));
+      if (phase === 'restore') {
+        failOnce = true;
+        const schedule = window.setTimeout.bind(window);
+        window.setTimeout = (fn, ms, ...args) => {
+          if (ms !== 1500) return schedule(fn, ms, ...args);
+          retry = fn;
+        };
+      }
       await import('../public/app.js?' + phase);
       await nextTurn();
+      if (phase === 'restore') {
+        assert.match(document.querySelector('#root').textContent, /Reconnecting/);
+        assert.equal(redirect, undefined);
+        await shown;
+        await retry();
+        await nextTurn();
+      }
       if (phase === 'login') {
         assert.equal(document.querySelector('.authhead .brand')?.textContent, 'Atlas');
         assert.equal(document.querySelector('.atlas-version'), null);

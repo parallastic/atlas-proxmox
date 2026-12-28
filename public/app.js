@@ -9,6 +9,7 @@ import { createNodeOverview } from './overview-nodes.js';
 import { summarize, clusterHistory, cpuPercent, hostCpuPercent } from './cluster.js';
 import { savePosition, restorePosition, cancelRestore } from './viewport.js';
 import { reveal, captureSize, pageMotion, settlePage, switchPage, stopPageSwitch } from './motion.js';
+import { watchPage, validVersion, freshPage } from './page-refresh.js';
 import { trackActivity } from './activity.js';
 import { createReleaseNotice } from './release.js';
 import { isOwner, hasHostAccess, canReadErrors, hostName, canUseSudo, atlasContainer, featureCommand, featureShortcut, copyToConsole } from './access.js';
@@ -712,6 +713,7 @@ function applyHistory(index) {
   shell();
   render(true);
   restorePosition($('#main'), entry);
+  if (page === 'files') syncFileAccess();
   if (page === 'consoles') {
     if (entry.tile && desk.list().some((t) => String(t.vmid) === String(entry.tile))) desk.jump(entry.tile);
     else desk.grid();
@@ -804,6 +806,7 @@ function go(destination, options = {}) {
   shell();
   render();
   restorePosition($('#main'));
+  if (next === 'files') syncFileAccess();
   if (next === 'consoles' && !tile) desk.grid();
   refreshOnEntry(switched);
   if (inventory && next === 'overview') {
@@ -849,7 +852,17 @@ if (accounts)
   accounts.onmessage = () => {
     if (user) login('Your session changed in another tab. Reload to use the current account.');
   };
+let stopPageRefresh, pendingActions = 0;
 async function request(path, body, expected = user) {
+  const action = body && path !== '/api/activity';
+  if (action) pendingActions++;
+  try {
+    return await sendRequest(path, body, expected);
+  } finally {
+    if (action) pendingActions--;
+  }
+}
+async function sendRequest(path, body, expected) {
   const account = user;
   const binary = body instanceof Blob;
   const fileChannel = path.startsWith('/api/sftp/') || path.startsWith('/api/file-chunk/');
@@ -904,6 +917,8 @@ function login(error = '', two = false) {
   cancelRestore();
   unmountUpdates();
   disposeNavigation();
+  stopPageRefresh?.();
+  stopPageRefresh = null;
   releases.stop();
   activity.stop();
   dismissContext();
@@ -1026,28 +1041,62 @@ function login(error = '', two = false) {
     }
   };
 }
-// Only change documents after authentication, before opening any workspace.
+function syncFileAccess() {
+  if (!user || document.hidden) return;
+  mainTools.refreshFileAccess();
+  panels.refreshFileAccess();
+}
+function syncGateway(data, resumed) {
+  // An Atlas restart ends the server session. Require a fresh login as usual.
+  if (atlasVersion && data.atlas === true && !data.atlasVersion && !Array.isArray(data.protectedIds))
+    return login('Sign in again to reconnect to Atlas.');
+  if (data?.atlasVersion !== atlasVersion) return;
+  // Discovery checks each mapped guest with Proxmox. Skip that work on
+  // routine interval ticks unless the server's file policy actually changed.
+  const changed = config.filePolicyRevision !== data.filePolicyRevision;
+  config.filePolicyRevision = data.filePolicyRevision;
+  if (changed || (resumed && filesVisible())) syncFileAccess();
+  if (overlay.open || uploads.busy() || mainTools.filesBusy() || panels.filesBusy()) return;
+  if (Number.isSafeInteger(data.uploadMaxBytes) && Number.isSafeInteger(data.listingMaxEntries) &&
+      (data.transferLimits?.revision !== config.transferLimits?.revision ||
+       data.uploadMaxBytes !== config.uploadMaxBytes || data.listingMaxEntries !== config.listingMaxEntries)) {
+    for (const key of ['transferLimits', 'uploadMaxBytes', 'listingMaxEntries']) config[key] = data[key];
+    uploads.limitsChanged();
+    refreshFileViews();
+  }
+}
+function refreshBlocker() {
+  if (pending || pendingActions || deletions.size || uploads.busy() || mainTools.filesBusy() || panels.filesBusy())
+    return 'Finish any transfers or operations first.';
+  if (helpers.startupDrafts.size || mainTools.unsaved() || panels.unsaved() ||
+      $('form[data-part=create], form[data-part=relocate]') ||
+      [...document.querySelectorAll('form[data-part=guestLogin] input[type=password]')].some(input => input.value))
+    return 'Finish or discard your edits and queued files first.';
+  if (desk.slots()) return 'Close your consoles when ready.';
+  if ($('dialog[open]') || document.activeElement?.matches('input, textarea, [contenteditable=true]'))
+    return 'Finish editing and close any open dialogs first.';
+}
+// Check the initial document before opening any workspace.
 // The URL bounds automatic retries even if session storage is unavailable.
 function start(username, fresh = false) {
   const expected = config.atlasVersion;
-  if (typeof expected === 'string' && /^\d+\.\d+\.\d+$/.test(expected)) {
+  if (validVersion(expected)) {
     const url = new URL(location.href);
     const marker = url.searchParams.get('atlasRefresh');
     const loginKey = 'atlas.loginRefresh';
     if (fresh || atlasVersion !== expected) {
-      const next = expected + '-' + Date.now();
-      url.searchParams.set('atlasRefresh', next);
+      const freshUrl = freshPage(expected);
       if (!fresh && marker?.startsWith(expected + '-')) {
         root.innerHTML = '<main class="loading">The browser received a different Atlas version. ' +
           '<a>Retry with fresh files</a></main>';
-        root.querySelector('a').href = url.href;
+        root.querySelector('a').href = freshUrl.href;
         return;
       }
       // Carry the fresh-login idle preference through this navigation only.
       if (fresh) {
-        try { sessionStorage.setItem(loginKey, next); } catch {}
+        try { sessionStorage.setItem(loginKey, freshUrl.searchParams.get('atlasRefresh')); } catch {}
       }
-      location.replace(url.href);
+      location.replace(freshUrl.href);
       return;
     }
     if (marker !== null) {
@@ -1077,6 +1126,13 @@ function start(username, fresh = false) {
   desk.mount($('#desk'));
   dock.mount($('#desk'));
   mountFiles();
+  stopPageRefresh = watchPage({
+    version: atlasVersion,
+    notice: $('#refreshPending'),
+    readConfig: () => request('/api/config', undefined, username),
+    sync: syncGateway,
+    blocked: refreshBlocker,
+  });
   shell();
   schedule();
   return refresh();
@@ -3433,10 +3489,12 @@ document.addEventListener('click', async (e) => {
           helpers,
           (snapshot, vmid) => {
             if (account !== user) return;
+            config.filePolicyRevision = snapshot.revision;
             mainTools.applyFileAccess(snapshot, vmid);
             panels.applyFileAccess(snapshot, vmid);
           },
           settings,
+          d.accessId,
         );
       }
       break;
@@ -3496,15 +3554,27 @@ document.addEventListener('click', async (e) => {
       break;
   }
 });
-async function init() {
+async function init(attempt = 0) {
+  let session;
   try {
-    const session = await request('/api/session').catch(() => null);
+    session = await request('/api/session').catch(error => {
+      if (error.status !== 401) throw error;
+      return null;
+    });
     config = await request('/api/config', undefined, session?.username);
-    if (session) return start(session.username);
-    login();
-  } catch {
-    root.innerHTML = `<main class="loading">Atlas could not reach the gateway. <a href="./">Try again</a></main>`;
+  } catch (error) {
+    // Only repeat the two startup reads. Never resubmit a password or action.
+    const delay = [1500, 3000, 6000, 12000][attempt];
+    if (delay && (!error.status || error.status >= 500)) {
+      root.innerHTML = '<main class="loading" role="status">Reconnecting to Atlas… <a href="./">Try now</a></main>';
+      window.setTimeout(() => init(attempt + 1), delay);
+      return;
+    }
+    root.innerHTML = '<main class="loading">Atlas could not reach the gateway. <a href="./">Try again</a></main>';
+    return;
   }
+  if (session && Array.isArray(config.protectedIds)) return start(session.username);
+  login();
 }
 const closePageHelp = installPageHelp();
 installDialogs();

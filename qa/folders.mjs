@@ -10,11 +10,11 @@ export async function testFolders(page) {
   ].map(r => ({ ...r, cpu: .2, maxcpu: 4, mem: 2 ** 30, maxmem: 2 ** 32, uptime: 5000 }));
   const mock = {
     session: { username: 'root@pam' }, resources, tasks: [], history: [],
-    config: { atlas: true, hostAccess: true, sftpEnabled: true, protectedIds: [],
+    config: { atlas: true, hostAccess: true, sftpEnabled: true, filePermissionsEnabled: true, protectedIds: [101],
       configuredNodes: [node], persistWorkspace: false },
     'atlas-release': { status: 'disabled' }, idle: { minutes: 0 },
     addresses: { rows: [], gateways: [], checkedAt: Date.now() },
-    'sftp/targets': { ids: [], hosts: [{ node, session: true, containers: [101] }] },
+    'sftp/targets': { ids: [], hosts: [{ node, session: true, containers: [101], readOnly: [101] }] },
     'sftp/connect': { cwd: '/' },
   };
   const tree = new Map([
@@ -55,7 +55,24 @@ export async function testFolders(page) {
   const row = page.locator('.filerow[data-folder="/project"]');
   const dialog = page.locator('.atlas-ask[open]');
   const remove = row.locator('[data-f=delete]');
+  await page.getByRole('button', { name: 'Manage access' }).waitFor();
+  await row.locator('.fileline').click({ button: 'right' });
+  const locked = page.getByRole('menuitem', { name: /Delete folder/ });
+  assert.ok(await locked.isDisabled());
+  assert.match(await locked.innerText(), /protected against changes/);
+  await page.keyboard.press('Escape');
+  await row.locator('[data-pick]').check();
+  assert.ok(await page.getByRole('button', { name: 'Delete · Read only' }).isDisabled());
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Another tab grants write access. Keep this page and its selection in place.
+  Object.assign(mock['sftp/targets'].hosts[0], { readOnly: [], writableProtected: [101] });
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await remove.waitFor();
+  assert.ok(await row.locator('[data-pick]').isChecked());
+  assert.ok(await page.locator('.ex-actions [data-f=trash]').isEnabled());
+  assert.deepEqual(removals, []);
   await row.locator('.fileline').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete folder…' }).waitFor();
   await page.getByRole('menuitem', { name: 'Download ZIP' }).waitFor();
