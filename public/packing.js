@@ -1,7 +1,6 @@
 // Archives never run shell commands on guests. Both formats use the same
 // portable path rules and the explorer's existing per-pane file operations.
-const MiB = 1024 ** 2;
-const maxTotal = 128 * MiB, maxEntries = 1024;
+import { maxBytes as maxTotal, maxEntries, maxArchive } from './archive-limits.js';
 const encoder = new TextEncoder();
 const extension = /\.(zip|tar\.gz|tgz|tar)$/i;
 export const archiveType = name => extension.exec(name)?.[1].toLowerCase();
@@ -31,7 +30,7 @@ export function planEntries(entries, perFile = maxTotal) {
   const result = new Map();
   let total = 0;
   if (!entries.length) throw Error('This archive is empty.');
-  if (entries.length > maxEntries) throw Error('An archive can contain at most 1,024 items.');
+  if (entries.length > maxEntries) throw Error('An archive can contain at most 100,000 items.');
   for (const entry of entries) {
     const parts = checkPath(entry.path);
     let path = '';
@@ -43,13 +42,13 @@ export function planEntries(entries, perFile = maxTotal) {
         throw Error('This archive has duplicate or conflicting paths.');
       if (last) result.set(normalized, entry);
       else if (!prior) result.set(normalized, { path, directory: true, implicit: true });
-      if (result.size > maxEntries) throw Error('An archive can contain at most 1,024 items including folders.');
+      if (result.size > maxEntries) throw Error('An archive can contain at most 100,000 items including folders.');
     }
     if (!entry.directory) {
       if (!(entry.blob instanceof Blob)) throw Error('Unsupported archive entry.');
       if (entry.blob.size > perFile) throw Error('A file exceeds the size limit of this connection.');
       total += entry.blob.size;
-      if (total > maxTotal) throw Error('Unpacked files must fit in 128 MiB.');
+      if (total > maxTotal) throw Error('Unpacked files must fit in 8 GiB.');
     }
   }
   return [...result.values()];
@@ -64,7 +63,7 @@ export async function collectEntries(items, io) {
       safeName(item.name);
       const path = parent ? parent + '/' + item.name : item.name;
       checkPath(path);
-      if (entries.length >= maxEntries) throw Error('Select at most 1,024 files and folders including their contents.');
+      if (entries.length >= maxEntries) throw Error('Select at most 100,000 files and folders including their contents.');
       io.progress('Reading ' + path);
       if (item.type === 'dir') {
         entries.push({ path, directory: true });
@@ -72,7 +71,7 @@ export async function collectEntries(items, io) {
       } else {
         if (item.type !== 'file') throw Error('Links and special files cannot be archived. Check ' + path + '.');
         if (!Number.isSafeInteger(item.size) || item.size < 0 || (total += item.size) > maxTotal)
-          throw Error('Choose files with known sizes totaling at most 128 MiB.');
+          throw Error('Choose files with known sizes totaling at most 8 GiB.');
         const blob = await io.read(path, item.size);
         if (blob.size !== item.size) throw Error('A file changed. Refresh the folder and try again.');
         entries.push({ path, directory: false, blob });
@@ -83,9 +82,9 @@ export async function collectEntries(items, io) {
   return planEntries(entries);
 }
 
-async function encode(entries, format) {
-  if (format === 'zip') return (await import('./archive.js')).packZip(entries);
-  if (format === 'tar' || format === 'tar.gz') return (await import('./tar.js')).packTar(entries, format !== 'tar');
+async function encode(entries, format, io) {
+  if (format === 'zip') return (await import('./archive.js')).packZip(entries, io);
+  if (format === 'tar' || format === 'tar.gz') return (await import('./tar.js')).packTar(entries, format !== 'tar', io);
   throw Error('Choose ZIP, TAR or TAR.GZ.');
 }
 
@@ -93,14 +92,14 @@ async function decode(item, io) {
   const format = archiveType(item.name);
   if (!format || item.type !== 'file') throw Error('Choose a ZIP, TAR, TAR.GZ or TGZ file.');
   safeName(item.name);
-  if (!Number.isSafeInteger(item.size) || item.size <= 0 || item.size > maxTotal + 4 * MiB)
-    throw Error('The archive is empty, has no known size or exceeds 132 MiB.');
+  if (!Number.isSafeInteger(item.size) || item.size <= 0 || item.size > maxArchive)
+    throw Error('The archive is empty, has no known size or exceeds 8.25 GiB.');
   const file = await io.read(item.name, item.size);
   io.check();
   if (file.size !== item.size) throw Error('The archive changed. Refresh before extracting.');
   io.progress('Checking archive contents…');
-  const entries = format === 'zip' ? await (await import('./archive.js')).unpackZip(file)
-    : await (await import('./tar.js')).unpackTar(file, format !== 'tar');
+  const entries = format === 'zip' ? await (await import('./archive.js')).unpackZip(file, io)
+    : await (await import('./tar.js')).unpackTar(file, format !== 'tar', io);
   return planEntries(entries, io.limit);
 }
 
@@ -124,7 +123,7 @@ export async function archiveJob(items, options, io) {
     const entries = await collectEntries(items, io);
     io.check();
     io.progress('Creating ' + output + '…');
-    const archive = await encode(entries, format);
+    const archive = await encode(entries, format, io);
     io.check();
     if (download) return io.download(output, archive);
     if (archive.size > io.limit) throw Error('The archive exceeds this connection’s file size limit. Choose Download instead.');
@@ -139,16 +138,35 @@ export async function archiveJob(items, options, io) {
   await io.mkdir(output);
   let done = 0;
   try {
-    for (const entry of entries) {
+    while (done < entries.length) {
       io.check();
+      const entry = entries[done];
       const path = output + '/' + entry.path;
       io.progress(`Extracting ${done + 1} of ${entries.length} · ${entry.path}`);
       if (entry.directory) await io.mkdir(path);
-      else await io.write(path, entry.blob);
+      else {
+        // Limit each HTTP request, never the number of batches. Never replay
+        // a failed write since the server may have created some of the files.
+        const batch = [];
+        const dir = path.slice(0, path.lastIndexOf('/'));
+        let bytes = 0;
+        if (io.writeBatch) for (let i = done; i < entries.length && batch.length < 64; i++) {
+          const next = entries[i], dest = output + '/' + next.path;
+          if (next.directory || next.blob.size > 65536 || (bytes += next.blob.size) > 1024 ** 2 ||
+              dest.slice(0, dest.lastIndexOf('/')) !== dir) break;
+          batch.push({ name: dest.slice(dir.length + 1), blob: next.blob });
+        }
+        if (batch.length > 1) {
+          await io.writeBatch(dir, batch);
+          done += batch.length;
+          continue;
+        }
+        await io.write(path, entry.blob);
+      }
       done++;
     }
   } catch (error) {
-    throw Error(`Extraction stopped after ${done} of ${entries.length} items. Check “${output}” for partial results. ${error.message}`);
+    throw Error(`Extraction stopped. Confirmed ${done} of ${entries.length} items. Check “${output}” for partial results. ${error.message}`);
   }
 }
 
@@ -187,29 +205,32 @@ export function archiveOptions(items, extract, listing, readOnly) {
 
 // Use the existing single-use SFTP ticket for files over the inline read
 // limit. Re-check the transferred bytes even when the listing looked small.
-export async function readArchiveStream(token, size, check, signal) {
+export async function readArchiveStream(token, size, check, signal, progress) {
   if (!/^[a-f0-9]{48}$/.test(token)) throw Error('Invalid file download ticket.');
   const response = await fetch('/api/file-download/' + token, {
     credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal,
   });
-  const reader = response.body?.getReader();
-  if (!reader || !response.ok || response.headers.get('Content-Length') !== String(size)) {
-    await reader?.cancel();
+  if (!response.body || !response.ok || response.headers.get('Content-Length') !== String(size)) {
+    await response.body?.cancel();
     throw Error('The file changed or could not be downloaded. Refresh and try again.');
   }
-  const chunks = [];
-  let received = 0;
-  try {
-    for (;;) {
+  // Let the browser back a large Blob with temporary storage instead of
+  // retaining every network chunk in JavaScript until the download ends.
+  let received = 0, next = 0;
+  const stream = response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
       check();
-      const { value, done } = await reader.read();
-      if (done) break;
-      if ((received += value.length) > size) throw Error('The file grew during download.');
-      chunks.push(value);
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  if (received !== size) throw Error('The download ended early.');
-  return new Blob(chunks);
+      received += chunk.byteLength;
+      if (received > size) throw Error('The file grew during download.');
+      if (received >= next || received === size) {
+        progress?.(received);
+        next = received + 1024 ** 2;
+      }
+      controller.enqueue(chunk);
+    },
+  }));
+  const blob = await new Response(stream).blob();
+  check();
+  if (blob.size !== size) throw Error('The download ended early.');
+  return blob;
 }

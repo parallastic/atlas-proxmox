@@ -14,7 +14,7 @@ export function createExplorers(h) {
   const closing = new Map();
   const fileClipboard = h.fileClipboard || {};
   const management = createManagement(h);
-  let root, grid, active, inventory, moving, drag, hot;
+  let root, grid, active, inventory, refreshPicker, moving, drag, hot;
 
   function activate(p) {
     if (!p || active === p) return;
@@ -31,7 +31,14 @@ export function createExplorers(h) {
       <button type="button" class="primary" data-xf-add>${h.i('Plus', 16)}Add explorer</button></div>
       <div class="xf-grid"></div>`;
     grid = root.querySelector('.xf-grid');
-    root.querySelector('[data-xf-add]').onclick = () => chooseExplorer(h, panes, add, maxPanes);
+    root.querySelector('[data-xf-add]').onclick = async () => {
+      const refresh = await chooseExplorer(h, panes, add, maxPanes);
+      if (!refresh) return;
+      refreshPicker = refresh;
+      h.overlay.addEventListener('close', () => {
+        if (refreshPicker === refresh) refreshPicker = null;
+      }, { once: true });
+    };
     if (h.personal) root.querySelector('[data-xf-layouts]').onclick = () => h.personal.layouts(panes, add, maxPanes);
     add();
   }
@@ -212,16 +219,16 @@ export function createExplorers(h) {
         tools.dropFiles(source, folder);
       });
   }
-  async function request(p, path, body) {
+  async function request(p, path, body, key) {
     if (!panes.includes(p)) throw Error('File pane closed.');
     if (path === '/api/sftp/targets') {
-      if (!inventory) {
+      if (!inventory || inventory.key !== key) {
         const task = h.request(path, {}).finally(() => {
-          if (inventory === task) inventory = null;
+          if (inventory?.task === task) inventory = null;
         });
-        inventory = task;
+        inventory = { key, task };
       }
-      return inventory;
+      return inventory.task;
     }
     if (!path.startsWith('/api/sftp/')) return h.request(path, body);
     // Do not let a late close from a formerly occupied slot tear down its replacement.
@@ -248,7 +255,7 @@ export function createExplorers(h) {
       fileSuffix: slot ? '-explorer-' + slot : '',
       multipleExplorers: () => panes.length > 1,
       isActivePane: () => active === p,
-      request: (path, body) => request(p, path, body),
+      request: (path, body, key) => request(p, path, body, key),
       fileNavChanged: () => {
         if (p === active) h.fileNavChanged?.();
       },
@@ -310,14 +317,17 @@ export function createExplorers(h) {
     panes[0]?.tools.clearTransfer();
     for (const p of panes.splice(0)) p.tools.destroy();
     root?.replaceChildren();
-    inventory = active = root = grid = null;
+    inventory = refreshPicker = active = root = grid = null;
     closing.clear();
   }
   return {
     mount,
     pick,
     destroy,
-    files: () => panes.forEach(p => p.tools.files()),
+    files() {
+      panes.forEach(p => p.tools.files());
+      refreshPicker?.();
+    },
     users: management.users,
     inspect: management.inspect,
     fileDepth: () => active?.tools.fileDepth() || 0,

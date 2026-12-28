@@ -1,3 +1,4 @@
+import { maxEntries, maxBytes, maxOverhead, maxArchive } from '../public/archive-limits.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -94,29 +95,33 @@ test('reject links, devices, sparse records, global metadata and unsafe extended
 });
 
 test('TAR size, overhead and entry limits apply to packing and unpacking', async () => {
-  const over = /128 MiB/;
-  const oversized = Object.defineProperty(new Blob(), 'size', { value: 128 * 1024 ** 2 + 1 });
+  const over = /8 GiB/;
+  const oversized = Object.defineProperty(new Blob(), 'size', { value: maxBytes + 1 });
   await assert.rejects(packTar([{ path: 'file', blob: oversized, directory: false }]), over);
   await assert.rejects(packTar([{ ...file('folder', 'body'), directory: true }]), /file or folder/);
-  await assert.rejects(unpackTar({ size: 132 * 1024 ** 2 + 1 }, true), over);
-  await assert.rejects(unpack(gzipSync(Buffer.alloc(4 * 1024 ** 2 + 512)), true), over);
+  await assert.rejects(unpackTar({ size: maxArchive + 1 }, true), over);
+  await assert.rejects(unpackTar({size: maxOverhead + 512, slice: () => new Blob([Buffer.alloc(512)])}), over);
   const data = await bytes(await packTar([file('test')]));
-  data.write((128 * 1024 ** 2 + 1).toString(8).padStart(11, '0'), 124);
+  data.write((maxBytes + 1).toString(8).padStart(11, '0'), 124);
   await assert.rejects(unpack(checksum(data)), over);
-  const many = Array.from({ length: 1024 }, (_, i) => folder('folder-' + i));
-  const tar = await packTar(many);
-  assert.equal((await unpackTar(tar)).length, 1024);
-  await assert.rejects(packTar([...many, file('extra')]), over);
-  await assert.rejects(unpackTar(new Blob([tar.slice(0, 512), tar])), over);
+  const many = Array.from({ length: 2050 }, (_, i) => folder('folder-' + i));
+  for (const gzip of [false, true]) {
+    const tar = await packTar(many, gzip);
+    assert.equal((await unpackTar(tar, gzip)).length, many.length);
+    await assert.rejects(unpackTar(tar, gzip, { check() { throw Error('Cancelled'); } }), /Cancelled/);
+  }
+  await assert.rejects(packTar(Array(maxEntries + 1)), over);
+  const boundary = Object.defineProperty(new Blob(), 'size', { value: maxBytes });
+  await assert.rejects(packTar([{ path: 'eight', blob: boundary, directory: false }]), /Use ZIP/);
 });
 
 test('TAR stops reading a gzip stream when the decompressed limit is exceeded', async () => {
   let cancelled = false;
   const reader = {
-    read: async () => ({ value: { byteLength: 132 * 1024 ** 2 + 1 } }),
+    read: async () => ({ value: { byteLength: maxArchive + 1 } }),
     cancel: async () => { cancelled = true; },
   };
   const stream = () => ({ pipeThrough: () => ({ getReader: () => reader }) });
-  await assert.rejects(unpackTar({ size: 1024, stream }, true), /128 MiB/);
+  await assert.rejects(unpackTar({ size: 1024, stream }, true), /8 GiB/);
   assert.ok(cancelled);
 });

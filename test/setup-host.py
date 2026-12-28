@@ -2,8 +2,11 @@
 import base64
 import hashlib
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -112,13 +115,13 @@ class Native(unittest.TestCase):
         self.wizard('')
         self.assertEqual(saved, host.snapshot())
         host.restart.assert_called_once()
-        self.wizard('', '', '1', 'y', source=())
+        self.wizard('', '', '', '1', 'y', source=())
         self.assertNotIn(b'FILE_SESSION_NODE=', host.ENV.read_bytes())
         self.assertEqual(host.MAP.read_bytes(), saved[1])
 
     def test_prior_session_can_add_self_and_enable_login_without_new_summary(self):
         self.run_setup(True, '', first, 'all', '', '', 'y')
-        self.wizard('', '119', '2', 'y', source=())
+        self.wizard('', '', '119', '2', 'y', source=())
         data = json.loads(host.MAP.read_bytes())
         self.assertEqual(data['node:pve']['serviceReadOnly'], [119])
         self.assertEqual(data['node:pve']['containers'], [100, 101])
@@ -127,11 +130,63 @@ class Native(unittest.TestCase):
     def test_saved_node_requires_id_and_can_revoke_self_access(self):
         self.run_setup(True, '', first, 'all', '', '', 'y')
         self.wizard(second, 'peer.test', 'all', 'y', source=('remote',))
-        self.wizard('2', 'y', '', source=())
+        self.wizard('2', '', 'y', '', source=())
         self.assertNotIn('serviceReadOnly', json.loads(host.MAP.read_bytes())['node:peer'])
-        self.wizard('1', '119', '', 'y', source=())
-        self.wizard('1', 'y', '', 'y', source=())
+        self.wizard('1', '', '119', '', 'y', source=())
+        self.wizard('1', '', 'y', '', 'y', source=())
         self.assertNotIn('serviceReadOnly', json.loads(host.MAP.read_bytes())['node:pve'])
+
+    def test_refresh_saved_node_only_adds_chosen_ids(self):
+        env = raw.replace(b'=119\n', b'=111,119\n') + b'SFTP_TARGETS_FILE=./certs/targets.json\nFILE_SESSION_NODE=pve\n'
+        host.ENV.write_bytes(env)
+        data = {'node:pve': dict(host='pve.test', hostKey=key, containers=[200]),
+                'node:panel': dict(host='panel.test', port=2222, hostKey=key2, containers=[100, 105],
+                                   writableProtected=[100], pythonReadOnly=[101], serviceReadOnly=[111]),
+                '300': dict(host='files.test', hostKey=key)}
+        host.MAP.write_text(json.dumps(data))
+        summary = f'panel {key2} 100,101,111,112,113,119,200,300'
+        with patch('sys.stdout', new_callable=io.StringIO) as output:
+            self.wizard('2', summary, '111', '119', '200', '300', '999', '112', 'y', source=())
+        self.assertIn('Saved IDs absent from this list (kept)  ·  105', output.getvalue())
+        self.assertIn('Already mapped elsewhere (skipped)  ·  200, 300', output.getvalue())
+        self.assertIn('New approvals  112', output.getvalue())
+        data['node:panel']['containers'].append(112)
+        self.assertEqual(json.loads(host.MAP.read_bytes()), data)
+        self.assertEqual(host.ENV.read_bytes(), env)
+        host.restart.assert_called_once()
+
+    def test_refresh_matching_host_needs_fresh_summary_and_consent(self):
+        self.wizard('a', 'y', 'y')
+        original = host.snapshot()
+        host.restart.reset_mock()
+        for summary in (second, first.replace('pve', 'PVE'), first.replace(key, key2), first + ',101'):
+            with self.assertRaises(SystemExit):
+                self.wizard('', summary, source=())
+        for answers in (('', first), ('', first + ',112', ''), ('', first + ',112', 'all', 'n')):
+            self.wizard(*answers, source=())
+        with self.assertRaises(host.Cancelled):
+            self.wizard('', first + ',112', 'q', source=())
+        with patch('sys.stdout', new_callable=io.StringIO) as output:
+            self.wizard('', '', '', '', source=())
+        self.assertIn('Showing saved approvals only', output.getvalue())
+        self.assertEqual(host.snapshot(), original)
+        host.restart.assert_not_called()
+        host.restart.side_effect = [False, True]
+        with self.assertRaises(SystemExit):
+            self.wizard('', first + ',112', '112', 'y', source=())
+        self.assertEqual(host.snapshot(), original)
+
+    def test_local_auto_inventory_and_remote_summary_detect_new_guests(self):
+        self.wizard('a', 'y', 'y')
+        env = host.ENV.read_bytes()
+        self.wizard('c', '112', '', 'y', source=('119', 'pve', key, '100 media\n101 backup\n119 atlas\n112 fresh'))
+        self.wizard(second, 'peer.test', 'all', 'y', source=('remote',))
+        self.wizard(second + ',113,119', 'all', 'y', source=('remote',))
+        self.assertEqual(host.ENV.read_bytes(), env)
+        data = json.loads(host.MAP.read_bytes())
+        self.assertEqual(data['node:pve']['containers'], [100, 101, 112])
+        self.assertEqual(data['node:pve']['serviceReadOnly'], [119])
+        self.assertEqual(data['node:peer']['containers'], [200, 113])
 
     def test_no_consent_no_write_and_no_auto_login(self):
         self.wizard('c', '119', '100, 101', '', '', '')
@@ -204,7 +259,7 @@ class Native(unittest.TestCase):
         saved = host.snapshot()
         host.restart.side_effect = [False, True]
         with self.assertRaises(SystemExit):
-            self.wizard('', '119', '2', 'y', source=())
+            self.wizard('', '', '119', '2', 'y', source=())
         self.assertEqual(saved, host.snapshot())
 
     def features(self, choices, *answers):
@@ -358,6 +413,78 @@ class Native(unittest.TestCase):
             self.run_setup(False, 'peer.test', second, 'all', 'y')
         self.assertEqual(host.snapshot(), original)
         self.assertEqual(host.restart.call_count, 5)
+
+
+class Compose(unittest.TestCase):
+    """Exercise the real shell transaction with a local Docker stub."""
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        project = Path(__file__).resolve().parents[1]
+        (self.root / 'certs').mkdir()
+        (self.root / 'scripts').mkdir()
+        for file in ('setup-node.sh', 'scripts/setup-host.py', 'compose.yaml'):
+            shutil.copyfile(project / file, self.root / file)
+        (self.root / '.env').write_text('SFTP_TARGETS_FILE=./certs/targets.json\nFILE_SESSION_NODE=pve\n')
+        self.targets = self.root / 'certs/targets.json'
+        self.data = {'node:pve': dict(host='pve.test', hostKey=key, port=2222, containers=[100],
+                                     writableProtected=[100], pythonReadOnly=[101], serviceReadOnly=[119])}
+        self.targets.write_text(json.dumps(self.data))
+        self.calls = self.root / 'restarts'
+        self.calls.touch()
+        docker = self.root / 'docker'
+        docker.write_text("""#!/bin/bash
+set -eu
+[[ "$1 $2 $3 $4 $5" == 'compose --env-file .env -f compose.yaml' ]] || exit 2
+shift 5
+case "$1" in
+  config) ;;
+  exec)
+    if [[ $5 == '-e' ]]; then
+      echo '{"ATLAS_SERVICE_IDS":"119,120","PROTECTED_IDS":"100,101,112"}'
+    else
+      cmp -s - certs/targets.json
+    fi ;;
+  restart)
+    echo "$2" >> restarts
+    [[ $FAIL != yes || $(wc -l < restarts) -gt 1 ]] ;;
+  *) exit 2 ;;
+esac
+""")
+        docker.chmod(0o755)
+
+    def run_setup(self, *answers, fail='no', success=True):
+        result = subprocess.run(['/bin/bash', 'setup-node.sh'], cwd=self.root, text=True,
+                                input='\n'.join(answers) + '\n', capture_output=True, timeout=8,
+                                env={'PATH': str(self.root) + os.pathsep + '/usr/bin:/bin', 'FAIL': fail})
+        self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
+        self.assertEqual(list(self.targets.parent.iterdir()), [self.targets])
+        return result.stdout
+
+    def test_add_then_refresh_keeps_service_and_other_nodes_separate(self):
+        self.run_setup('peer.test', second, 'y')
+        self.data['node:peer'] = dict(host='peer.test', hostKey=key2, port=22, containers=[200])
+        summary = first + ',112,120,200'
+        output = self.run_setup('', summary, 'all', 'y')
+        self.assertIn('protected, read-only', output)
+        self.assertIn('New approvals  ·  112', output)
+        self.data['node:pve']['containers'].append(112)
+        self.assertEqual(json.loads(self.targets.read_bytes()), self.data)
+        self.run_setup('pve.test', summary)
+        self.assertEqual(self.calls.read_text(), 'atlas\natlas\n')
+
+    def test_rejects_wrong_identity_and_restores_on_failure(self):
+        original = self.targets.read_bytes()
+        summary = first + ',112'
+        for address, line in (('different', summary), ('', summary.replace(key, key2)), ('', second)):
+            self.run_setup(address, line, success=False)
+        self.run_setup('', summary, '')
+        self.run_setup('', summary, '112', 'n')
+        self.assertEqual(self.calls.read_text(), '')
+        self.run_setup('pve.test', summary, '112', 'y', fail='yes', success=False)
+        self.assertEqual(self.calls.read_text(), 'atlas\natlas\n')
+        self.assertEqual(self.targets.read_bytes(), original)
 
 
 if __name__ == '__main__':

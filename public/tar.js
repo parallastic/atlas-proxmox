@@ -1,36 +1,43 @@
 // TAR stores files in 512-byte blocks. Keep file bodies as Blob slices so the
 // parser only needs to read headers, padding and small per-file name records.
 const block = 512;
-const maxFiles = 1024;
-const maxContent = 128 * 1024 ** 2;
-const maxOverhead = 4 * 1024 ** 2;
-const maxArchive = maxContent + maxOverhead;
+import { maxEntries as maxFiles, maxBytes as maxContent, maxOverhead, maxArchive } from './archive-limits.js';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const pad = size => (block - (size % block)) % block;
-const limit = () => Error('TAR archives can contain up to 1,024 items, 128 MiB of files and 4 MiB of headers.');
+const limit = () => Error('TAR archives can contain up to 100,000 items, 8 GiB of files and 256 MiB of headers.');
 const invalid = () => Error('This TAR archive is damaged or uses an unsupported format.');
 function check(valid) {
   if (!valid) throw invalid();
 }
 
-async function transform(file, compress) {
+async function transform(file, compress, io) {
   const Codec = compress ? globalThis.CompressionStream : globalThis.DecompressionStream;
   if (!Codec) throw Error('This browser cannot process gzip. Use an uncompressed TAR archive.');
   const reader = file.stream().pipeThrough(new Codec('gzip')).getReader();
   const parts = [];
-  let total = 0;
+  let total = 0, batch = [], buffered = 0;
   try {
     while (true) {
+      io.check?.();
       const { value, done } = await reader.read();
       if (done) break;
       total += value.byteLength;
       if (total > maxArchive) throw limit();
-      parts.push(new Blob([value]));
+      batch.push(value);
+      buffered += value.byteLength;
+      if (buffered >= 8 * 1024 ** 2 || batch.length >= 512) {
+        parts.push(new Blob(batch));
+        batch = [];
+        buffered = 0;
+        io.progress?.((compress ? 'Compressing' : 'Expanding') + ' TAR · ' + Math.floor(total / 1024 ** 2) + ' MiB');
+      }
     }
+    if (batch.length) parts.push(new Blob(batch));
     return new Blob(parts, { type: compress ? 'application/gzip' : 'application/x-tar' });
   } catch {
     await reader.cancel().catch(() => {});
+    io.check?.();
     if (total > maxArchive) throw limit();
     throw Error(compress ? 'Could not create the gzip archive.' : 'This gzip archive is damaged or incomplete.');
   }
@@ -69,7 +76,8 @@ function paxName(name) {
   return encoder.encode(length + body);
 }
 
-export async function packTar(entries, gzip = false) {
+export async function packTar(entries, gzip = false, io = {}) {
+  if (entries.length > maxFiles) throw limit();
   const parts = [];
   const empty = new Blob();
   let total = 0, overhead = 2 * block, count = 0;
@@ -80,6 +88,11 @@ export async function packTar(entries, gzip = false) {
   }
   for (const { path, directory, blob } of entries) {
     if (++count > maxFiles) throw limit();
+    if (count % 1024 === 0) {
+      io.progress?.('Packing TAR · ' + count + ' items');
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    io.check?.();
     if (typeof path !== 'string' || !path || path.endsWith('/') || path.length > 4096 ||
         /[\0\r\n\ud800-\udfff]/u.test(path) || typeof directory !== 'boolean' ||
         (directory ? blob != null && blob.size !== 0 : !(blob instanceof Blob)))
@@ -87,6 +100,7 @@ export async function packTar(entries, gzip = false) {
     const body = directory ? empty : blob;
     total += body.size;
     if (total > maxContent) throw limit();
+    if (body.size >= 8 * 1024 ** 3) throw Error('A single TAR file must be smaller than 8 GiB. Use ZIP instead.');
     const name = path + (directory ? '/' : '');
     let encoded = encoder.encode(name);
     if (encoded.length > 100 || encoded.length !== name.length) {
@@ -96,7 +110,7 @@ export async function packTar(entries, gzip = false) {
     append(encoded, directory ? '5' : '0', body);
   }
   const tar = new Blob([...parts, new Uint8Array(2 * block)], { type: 'application/x-tar' });
-  return gzip ? transform(tar, true) : tar;
+  return gzip ? transform(tar, true, io) : tar;
 }
 
 function decode(bytes) {
@@ -168,19 +182,27 @@ function extendedName(bytes, type) {
   return path;
 }
 
-export async function unpackTar(file, gzip = false) {
+export async function unpackTar(file, gzip = false, io = {}) {
   if (file.size > maxArchive) throw limit();
-  const tar = gzip ? await transform(file, false) : file;
+  const tar = gzip ? await transform(file, false, io) : file;
   check(tar.size % block === 0);
   const read = async (start, end) => new Uint8Array(await tar.slice(start, end).arrayBuffer());
   const entries = [];
   let offset = 0, total = 0, count = 0, pending = false, override;
   while (offset < tar.size) {
+    if (count && count % 1024 === 0 && !pending) {
+      io.progress?.('Checking TAR · ' + count + ' items');
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    io.check?.();
     const bytes = await read(offset, offset + block);
     if (!bytes.some(Boolean)) {
       check(!pending && tar.size - offset >= 2 * block);
       if (tar.size - total > maxOverhead) throw limit();
-      check(!(await read(offset + block, tar.size)).some(Boolean));
+      for (let at = offset + block; at < tar.size; at += 1024 ** 2) {
+        io.check?.();
+        check(!(await read(at, Math.min(tar.size, at + 1024 ** 2))).some(Boolean));
+      }
       return entries;
     }
     const { type, size, path } = parseHeader(bytes, override);

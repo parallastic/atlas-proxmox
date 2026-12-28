@@ -213,7 +213,7 @@ export function showNodeSetup(node, h, vmid) {
             : 'After updating Atlas, run this instead as root in the Atlas container.'}</p>
           ${command('installed', 'Atlas LXC setup command', standaloneLxc
             ? 'bash setup.sh --host-access' : 'bash /opt/atlas/current/setup.sh --host-access', atlas)}
-          ${mapped ? '<p>Select the existing node to change sign-in or enable Atlas file access without a new node summary. Choose <strong>N</strong> to find more containers.</p>' : ''}
+          ${mapped ? '<p>Select the saved node and paste a fresh summary to find new containers. Press Enter without a new node summary to review sign-in and Atlas access only.</p>' : ''}
         </details>
         <details data-summary-help ${choice === '2' ? 'open' : ''}>
           <summary>Asked for a node summary?</summary>
@@ -233,7 +233,16 @@ export function showNodeSetup(node, h, vmid) {
       </li>`;
   }
   function composeSteps() {
-    if (mapped) return `<li><h3>Review the existing connection for ${name}</h3>
+    if (mapped) return `<li><h3>Refresh containers on ${name}</h3>
+        <p>In the updated Atlas project on your Docker host, run this command. Press Enter at the address prompt to use a saved node.</p>
+        ${command('helper', 'Atlas setup command', 'bash setup-node.sh')}
+      </li>
+      <li><h3>Get the current list from ${name}</h3>
+        <p>Run this read-only command in the trusted Proxmox shell on ${name}. Paste the output line into setup and check the saved fingerprint.</p>
+        ${summary()}
+        <p>${target && !atlasServiceIds.includes(+vmid) ? 'Choose <strong>LXC ' + esc(vmid) + '</strong> if listed.' : 'Select only the new IDs you want to allow.'} Save open work before confirming. ${restart}</p>
+      </li>
+      <li><h3>Review the existing connection for ${name}</h3>
         <p>Keep the existing file map. ${h.config().hostSignInEnabled ? 'Open <strong>Preferences → Node sign-in</strong> for personal connections. ' : ''}For sign-in managed by setup, see <code>docs/configuration.md</code> in your Compose project.</p>
       </li>
       <li><h3>Connect in Atlas</h3><p>${connect(name)}</p></li>`;

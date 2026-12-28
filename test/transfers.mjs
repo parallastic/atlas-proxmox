@@ -128,7 +128,7 @@ test('browser to PVE upload bridge', async (t) => {
     assert.rejects(promise, (err) => err instanceof Problem && err.status === code);
 
   await t.test('opt in, bounds, type and target validation', async () => {
-    assert.equal(createTransfers({ ...options, env: {} }).maxBytes, 4294967296);
+    assert.equal(createTransfers({ ...options, env: {} }).maxBytes, 68719476736);
     assert.throws(() => createTransfers({ ...options, env: { UPLOAD_MAX_BYTES: '-1' } }));
     await expect(call('start', meta, {}, session, createTransfers({ ...options, env: {} })), 403);
     for (const bad of [

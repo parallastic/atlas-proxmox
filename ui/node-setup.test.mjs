@@ -169,7 +169,10 @@ test('manual host mappings remain connectable and only Compose changes the comma
   assert.equal(copied.at(-1), 'bash /opt/atlas/current/setup.sh --host-access');
   $('[data-install=compose]').click();
   assert.match(overlay.textContent, /Keep the existing file map/);
-  assert.equal($('[data-copy-setup]'), null);
+  assert.match(overlay.textContent, /Refresh containers on alpha/);
+  await copy('helper');
+  await copy('summary');
+  assert.deepEqual(copied.slice(-2), ['bash setup-node.sh', summary]);
 });
 
 test('an owner can manage an existing connection without entering a password', async () => {

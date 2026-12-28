@@ -15,7 +15,8 @@ if [[ $# == 1 && $1 == --native ]]; then
 fi
 [[ $# == 0 ]] || die 'Usage: bash setup-files.sh [--native]'
 [[ -f .env && ! -L .env ]] || die 'Run bash setup.sh first.'
-[[ ! -L certs && ! -e certs/targets.json && ! -L certs/targets.json ]] || die 'Existing file map or nonstandard certs directory. Keep it and follow README.md for manual setup.'
+[[ ! -L certs && ! -L certs/targets.json ]] || die 'Use a standard certs directory and map. See docs/configuration.md for manual setup.'
+[[ ! -e certs/targets.json ]] || die 'File map already exists. Run bash setup-node.sh to refresh containers on a saved node or add a node.'
 if grep -Eq '^[[:space:]]*(FILE_SESSION_NODE|SFTP_TARGETS_FILE)=[^[:space:]]' .env; then
   die 'File access is already configured. See README.md to edit your existing map.'
 fi

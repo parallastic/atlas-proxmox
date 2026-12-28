@@ -486,6 +486,10 @@ let folderStep = 0,
 function filesVisible() {
   return !!user && !!panels.visibleFile();
 }
+function refreshFileViews() {
+  if (!$('#files').closest('[hidden]')) mainTools.files();
+  panels.refreshFiles();
+}
 function fileTarget() {
   const el = panels.visibleFile();
   return (
@@ -848,7 +852,10 @@ async function request(path, body, expected = user) {
     cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.timeout(
-      binary ? 100000 : path.startsWith('/api/vmfiles/') ? 95000 : path.startsWith('/api/sftp/') ? 75000 : 35000,
+      // An SFTP copy stays on the server. It has its own inactivity timeout
+      // that is refreshed per block and can outlive a normal JSON request.
+      path === '/api/sftp/copy' ? 6 * 60 * 60 * 1000 :
+        binary ? 100000 : path.startsWith('/api/vmfiles/') ? 95000 : path.startsWith('/api/sftp/') ? 75000 : 35000,
     ),
   }).catch(error => {
     if (account !== user) throw Error('Your session changed.');
@@ -1192,6 +1199,7 @@ async function liveTick() {
     refreshed = Date.now();
     const n = nodes().find((n) => n.node === node);
     if (!n || same !== JSON.stringify(nodes().map((n) => [n.node, n.status]))) return refresh();
+    refreshFileViews();
     if (view === 'overview') {
       nodeOverview.update($('#main'), resources, combined() ? '' : currentNode);
       const metricRoot = $('#main .metrics');
@@ -1252,16 +1260,16 @@ const chartScope = (hosts) => JSON.stringify(hosts.filter(h => h.status === 'onl
 let historyHosts = '';
 // A refresh may replace the rows beneath the pointer. Keep navigation history
 // independent of this redraw, and never carry offsets to a different node.
-function redrawCurrentPage() {
+function redrawCurrentPage(keepReport = false) {
   const main = $('#main');
   const samePage = main.dataset.view === JSON.stringify([page, viewNode()]);
   const snapshot = {};
   if (samePage) savePosition(main, snapshot);
-  render();
+  render(keepReport);
   if (samePage) restorePosition(main, snapshot);
 }
 
-async function refresh(manual = false) {
+async function refresh(manual = false, keepReport = false) {
   if (!user) return;
   const token = ++seq;
   busy = true;
@@ -1288,7 +1296,7 @@ async function refresh(manual = false) {
     refreshed = Date.now();
     busy = false;
     shell();
-    redrawCurrentPage();
+    redrawCurrentPage(keepReport);
     if (page === 'tasks' || page === 'overview') refreshTasks(manual);
     if (page === 'overview' && (manual || Date.now() - chartTime >= 60000 || !chartNode)) updateNodeChart(true, true);
     if (manual && showFleetIps()) fetchFleetIps(true);
@@ -1297,7 +1305,7 @@ async function refresh(manual = false) {
     if (!user || token !== seq) return;
     busy = false;
     shell();
-    if (refreshed) redrawCurrentPage();
+    if (refreshed) redrawCurrentPage(keepReport);
     else $('#main').innerHTML = '';
     $('#main').insertAdjacentHTML(
       'afterbegin',
@@ -1316,25 +1324,33 @@ function createMachine(node, type) {
   if (overlay.open) return;
   return openProvision(helpers, { node, type });
 }
-async function provisionComplete(node, vmid, action) {
+async function provisionComplete(node, vmid, action, type, start) {
   if (!user) return;
-  if (action === 'refresh') return refresh();
-  if (action === 'tasks') return go('tasks', { node });
-  const account = user;
-  go('overview', { node, inventory: true });
-  const stillHere = () => user === account && page === 'overview' && currentNode === node && !combined() && !overlay.open;
-  // Cluster inventory can trail the successful task by a few seconds.
-  for (let attempt = 0; attempt < 4; attempt++) {
+  const account = config;
+  const background = action === 'refresh';
+  if (!background) go('overview', { node, inventory: true });
+  const stillHere = () => user && config === account &&
+    (background || (page === 'overview' && currentNode === node && !combined() && !overlay.open));
+  const created = () => resources.find(g => g.vmid === vmid && g.node === node && g.type === type && !g.template);
+  // A successful task can precede both the inventory row and the running
+  // state. Keep the user's current view and wait for Proxmox to publish them.
+  for (const delay of [0, 1250, 2500, 5000, 7500]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (!stillHere()) return;
-    const machine = guestsById(vmid);
-    if (machine?.node === node && canMachine(vmid, action)) return openMachine(vmid, action);
-    if (attempt === 3) break;
-    if (attempt || busy) await new Promise((resolve) => setTimeout(resolve, 1250));
+    if (!busy && (background || !created() || action === 'console')) await refresh(false, true);
     if (!stillHere()) return;
-    if (!busy) await refresh();
+    const machine = created();
+    if (!machine) continue;
+    if (background) {
+      if (!start || machine.status === 'running') return;
+    } else if (action === 'setup') {
+      if (type === 'lxc' && canReport() && !config.protectedIds?.includes(vmid) &&
+          !config.consoleBlockedIds?.includes(vmid)) return helpers.setupNode(node, vmid);
+      return toast('File access is restricted for this machine.');
+    } else if (canMachine(vmid, action)) return openMachine(vmid, action);
   }
-  if (!stillHere()) return;
-  if (guestsById(vmid)?.node === node) {
+  if (created()) {
+    if (background) return;
     toast('Console unavailable. Check the machine status.');
     return openMachine(vmid, 'details');
   }
@@ -1435,15 +1451,8 @@ function render(keepReport = false) {
   }
   panels.update(trail[position]?.expanded);
   desk.refresh();
-  const rootTools =
-    page === 'files'
-      ? panels.pageTools() || mainTools
-      : $('#files')?.dataset.dockMain === 'true'
-        ? mainTools
-        : null;
-  rootTools?.files();
+  refreshFileViews();
   if (filesVisible()) {
-    if (tools !== rootTools) tools.files();
     fileDepth = tools.fileDepth();
     syncArrows();
   }

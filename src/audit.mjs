@@ -13,6 +13,7 @@ const events = new Map([
   ['/api/manage/password', 'user.password'],
   ['/api/manage/profile', 'user.profile'],
   ['/api/sftp/connect', 'auth.files'],
+  ['/api/sftp/create-files', 'file.sftp.create-files'],
   ['/api/sftp/finish', 'file.sftp.commit'],
   ['/api/manage/write', 'file.agent.write'],
   ['/api/upload/finish', 'storage.upload'],

@@ -219,9 +219,61 @@ def inventory(local):
     return int(ctid), node, key, guests
 
 
+def parse_summary(line):
+    fields = line.split()
+    require(len(fields) in (2, 3) and re.fullmatch(LABEL, fields[0]), 'Expected node, fingerprint and optional IDs.')
+    node, key = fields[:2]
+    fingerprint(key)
+    return node, key, dict.fromkeys(ids(fields[2] if len(fields) == 3 else ''), '')
+
+
+def check_saved_host(entry, key, host=''):
+    require(entry['hostKey'] == key and (not host or address(entry['host']) == address(host)),
+            'The address or fingerprint differs from the saved node. Verify the host. The saved key was kept.')
+
+
+def check_new_host(data, name, key, host):
+    for other, entry in data.items():
+        require(other.lower() != name.lower() and address(entry['host']) != host and entry['hostKey'] != key,
+                'That node name, address or fingerprint is already in use. Review the existing mapping.')
+
+
+def id_list(values):
+    return ', '.join(map(str, values)) or 'none'
+
+
+def approved(entry):
+    return set(entry.get('containers', []) + entry.get('pythonReadOnly', []) + entry.get('serviceReadOnly', []))
+
+
+def candidates(entry, guests, used, service, cfg):
+    current = approved(entry)
+    missing = current.difference(guests)
+    if missing:
+        print('Saved IDs absent from this list (kept)  · ', id_list(sorted(missing)))
+        print('Check moved or deleted containers before reusing their IDs.')
+    elsewhere = used.intersection(guests) - current
+    if elsewhere:
+        print('Already mapped elsewhere (skipped)  · ', id_list(sorted(elsewhere)))
+        print('Review the previous mapping if you moved a container.')
+    separate = set(service).intersection(guests) - used
+    if separate:
+        print('Atlas IDs require separate owner approval  · ', id_list(sorted(separate)))
+    available = {n: label for n, label in guests.items() if n not in used and n not in service}
+    if available:
+        protected = set(ids(cfg.get('PROTECTED_IDS', '')))
+        print('Available containers')
+        for n, label in available.items():
+            suffix = '  (protected, read-only)' if n in protected else ''
+            print(f'  {n}  {label}{suffix}'.rstrip())
+    else:
+        print('No new containers available in this list.')
+    return available
+
+
 def pick_guests(available):
     while True:
-        answer = ask('Enter all, space-separated IDs, or Enter for no new containers').lower()
+        answer = ask('Type IDs to add (spaces or commas), all, or Enter to skip').lower()
         if answer == 'all':
             return list(available)
         if answer in ('', 'none'):
@@ -229,16 +281,62 @@ def pick_guests(available):
         fields = answer.replace(',', ' ').split()
         if fields and all(re.fullmatch(VMID, k) and int(k) in available for k in fields):
             return list(dict.fromkeys(map(int, fields)))
-        print('Choose only IDs shown above. Use Q to cancel.')
+        print('Choose only IDs under Available containers. Use Q to cancel.')
 
 
 def known_node(data):
     nodes = [name[5:] for name in data if name.startswith('node:')]
+    print('Select a saved node to refresh containers or review sign-in and Atlas files.')
     for i, node in enumerate(nodes, 1):
-        print(f'  {i}  {node}  ·  sign-in and Atlas files')
-    print('  N  Add a node or find more containers')
+        entry = data['node:' + node]
+        print(f'  {i}  {node}  ·  {entry["host"]}  ·  approved IDs {id_list(sorted(approved(entry)))}')
+    print('  N  Add a node')
     choice = ask('Choose a node [1]', ['', 'n', *map(str, range(1, len(nodes)+1))])
     return None if choice == 'n' else nodes[int(choice or 1)-1]
+
+
+def compose_plan(stage, policy):
+    """Stage the approved Compose map only. The shell owns the lock and rollback."""
+    stage = Path(stage)
+    data = json.loads((stage / 'before').read_bytes(), object_pairs_hook=unique)
+    cfg = json.loads(policy)
+    require(isinstance(data, dict) and any(k.startswith('node:') for k in data), 'Set up the primary node first.')
+    used = validate(data, cfg)
+    service = ids(cfg.get('ATLAS_SERVICE_IDS', ''))
+    host = ask('Node LAN address or DNS name, or Enter for a saved node')
+    node, key, guests = parse_summary(ask('Node summary'))
+    name = 'node:' + node
+    if name in data:
+        entry = data[name]
+        check_saved_host(entry, key, host)
+        print(f'Refresh {node} at {entry["host"]} on port {entry.get("port", 22)}')
+        print('Public fingerprint', key)
+        print('Keeping approved IDs  · ', id_list(sorted(approved(entry))))
+        available = candidates(entry, guests, used, service, cfg)
+        chosen = pick_guests(available) if available else []
+        if not chosen:
+            print('No changes made. No restart needed.')
+            return
+        entry.setdefault('containers', []).extend(chosen)
+        print('New approvals  · ', id_list(chosen))
+    else:
+        require(host, 'Unknown node. Check its name or enter the address to add a new node.')
+        host = address(host)
+        check_new_host(data, name, key, host)
+        require(not used.intersection(guests), 'A listed LXC is already assigned. Review the map first.')
+        chosen = list(candidates({}, guests, used, service, cfg))
+        data[name] = dict(host=host, port=22, hostKey=key, containers=chosen)
+        print(f'Add {node} at {host} on port 22')
+        print('Public fingerprint', key)
+        print('LXC IDs  · ', id_list(chosen))
+    validate(data, cfg)
+    print('Host and permitted container files may be edited or permanently deleted.')
+    print('Save open work. Restarting only Atlas will disconnect consoles and sign users out.')
+    if ask('Save this map and restart Atlas? [y/N]', ('y', 'n', '')) != 'y':
+        print('No changes made.')
+        return
+    with (stage / 'new').open('x', encoding='utf-8') as output:
+        output.write(json.dumps(data, indent=2) + '\n')
 
 
 def plan(primary, raw, before, source=()):
@@ -263,12 +361,21 @@ def plan(primary, raw, before, source=()):
     print('\nFile access  ·  Q cancels without saving')
     print('Use an existing Linux PAM account. Setup never asks for a password or private key.')
     saved = known_node(data) if wizard and data and not source else None
+    refresh = False
     local_id = None
     if saved:
         node = saved
         entry = data['node:' + node]
-        key = entry['hostKey']
-        guests = {}
+        print(f'\nTo find new containers, run this read-only command on {saved} in Proxmox.')
+        print(SUMMARY)
+        line = ask(f'Paste a fresh summary for {saved}, or Enter to review saved settings only')
+        if line:
+            node, key, guests = parse_summary(line)
+            require(node == saved, f'Expected the summary from {saved}. No changes made.')
+            refresh = True
+        else:
+            key, guests = entry['hostKey'], {}
+            print('Showing saved approvals only. New containers need a fresh summary.')
     elif len(source) == 4:
         local_id, node, key, guests = inventory(source)
         if local_id not in service:
@@ -287,18 +394,14 @@ def plan(primary, raw, before, source=()):
         where = 'running this Atlas LXC' if direct_install else 'you want to connect'
         print(f'\nOn the Proxmox node {where}, run this read-only command.')
         print(SUMMARY)
-        summary = ask('Paste the output line').split()
-        require(len(summary) in (2, 3) and re.fullmatch(LABEL, summary[0]), 'Expected node, fingerprint and optional IDs.')
-        node, key = summary[:2]
-        fingerprint(key)
-        guests = dict.fromkeys(ids(summary[2] if len(summary) == 3 else ''), '')
+        node, key, guests = parse_summary(ask('Paste the output line'))
         if direct_install:
             require(guests, 'Include the Atlas container ID in the summary from the host running Atlas.')
     name = 'node:' + node
     existing = data.get(name)
     if existing:
-        require(wizard and key == existing['hostKey'],
-                'This node is already configured. Verify any changed fingerprint on the host. The saved key was kept.')
+        check_saved_host(existing, key, '' if wizard else host)
+        refresh = refresh or not wizard
         host = existing['host']
     else:
         if wizard:
@@ -307,9 +410,7 @@ def plan(primary, raw, before, source=()):
                 print(f'Use the LAN address of {node}. The Proxmox API address is {cfg["api"]}.')
                 print('If this is your API node, use that same address to offer connection at sign-in.')
             host = default or address(ask(f'LAN IP or DNS name of {node}'))
-        for other, entry in data.items():
-            require(other.lower() != name.lower() and address(entry['host']) != host and entry['hostKey'] != key,
-                    'That node name, address or fingerprint is already in use. Review the existing mapping.')
+        check_new_host(data, name, key, host)
         if not wizard:
             require(not used.intersection(guests), 'A listed LXC is already assigned. Review the map first.')
         data[name] = dict(host=host, hostKey=key, port=22, containers=[])
@@ -333,7 +434,6 @@ def plan(primary, raw, before, source=()):
             service.append(local_id)
             raw = setting(raw, 'ATLAS_SERVICE_IDS', answer)
             print(f'Atlas LXC {local_id} will be marked as owner-only for direct controls.')
-    available = {n: label for n, label in guests.items() if n not in used and n not in service}
     if local_id in entry.get('containers', []):
         print(f'Atlas LXC {local_id} is already mapped. Its files can contain secrets.')
         if os.access(SFTP, os.X_OK) and ask('Restrict this mapping to owner-only read access? [y/N]',
@@ -346,15 +446,9 @@ def plan(primary, raw, before, source=()):
             print('Keeping the current file mapping. Owner protection still applies.')
     elif existing:
         print('Existing mappings and file permissions will be kept.')
-    if available:
-        print('Available containers')
-        for n, label in available.items():
-            print(f'  {n}  {label}'.rstrip())
-    if used.intersection(guests) - set(entry.get('containers', []) + entry.get('pythonReadOnly', []) +
-                                      entry.get('serviceReadOnly', [])):
-        print('Skipped IDs mapped elsewhere. Review the previous mapping if you moved a container.')
+    available = candidates(entry, guests, used, service, cfg) if not saved or refresh else {}
     # Never infer a self target on another node, or include it in "all".
-    self_ids = [n for n in service if n not in used and (n == local_id or
+    self_ids = [n for n in service if not refresh and n not in used and (n == local_id or
                 (not local_id and source != ('remote',) and (n in guests or (saved and len(service) == 1))))]
     if self_ids and not os.access(SFTP, os.X_OK):
         print('Atlas files are unavailable because this LXC lacks the OpenSSH SFTP helper.')
@@ -362,21 +456,23 @@ def plan(primary, raw, before, source=()):
         self_ids = []
     automatic = cfg.get('FILE_SESSION_NODE') == node
     eligible = host.lower() == cfg['api'] and (not cfg.get('FILE_SESSION_NODE') or automatic)
-    if eligible:
+    if refresh:
+        print('Keeping current sign-in and Atlas file access.')
+    elif eligible:
         print('Connect at sign-in uses the verified Atlas password once for SSH to this node.')
         print('It requires the same PAM password on this host. Atlas saves no password.')
     else:
         print('Connect once in Atlas. If your PAM username and password match,')
         print('choose Connect at Atlas sign-in for this node when offered.')
     quick = False
-    if wizard and available and eligible:
+    if wizard and available and eligible and not refresh:
         print('\n  A  All listed containers and connect at sign-in')
         print('  C  Choose containers and sign-in separately')
         quick = ask('Setup [C]', ('a', 'c', '')) == 'a'
     chosen = list(available) if quick else pick_guests(available) if available else []
     if chosen:
         entry.setdefault('containers', []).extend(chosen)
-    if saved:
+    if saved and not refresh:
         for n in entry.get('serviceReadOnly', [])[:]:
             if ask(f'Remove owner read-only access for Atlas LXC {n} on {node}? [y/N]', ('y', 'n', '')) == 'y':
                 entry['serviceReadOnly'].remove(n)
@@ -391,7 +487,7 @@ def plan(primary, raw, before, source=()):
             answer = ask(f'Allow owners to view LXC {n} read-only on {node}? [y/N]', ('y', 'n', ''))
         if answer in ('y', str(n)):
             entry.setdefault('serviceReadOnly', []).append(n)
-    if eligible:
+    if eligible and not refresh:
         choice = '2' if quick else ask(
             '1  Connect manually    2  Connect at sign-in  [' + ('2' if automatic else '1') + ']',
             ('1', '2', ''))
@@ -404,7 +500,11 @@ def plan(primary, raw, before, source=()):
     validate(data, cfg)
     print(f'\nReview  ·  {node} via {host}')
     print('  Sign-in       ', 'Connect at sign-in' if automatic else 'Manual in Cluster → Host access')
-    print('  Containers    ', ', '.join(map(str, entry.get('containers', []))) or 'none')
+    if chosen:
+        print('  New approvals ', id_list(chosen))
+    print('  Containers    ', id_list(entry.get('containers', [])))
+    if entry.get('pythonReadOnly'):
+        print('  Python read-only', id_list(entry['pythonReadOnly']))
     if entry.get('serviceReadOnly'):
         print('  Atlas read-only', ', '.join(map(str, entry['serviceReadOnly'])), '· owners only')
     print('Host access can allow shell commands and permanent file changes. Existing protections apply.')
@@ -580,6 +680,8 @@ def next_steps(cfg, node):
 
 def main():
     global MAP, SETTING
+    if len(sys.argv) == 4 and sys.argv[1] == 'compose':
+        return compose_plan(*sys.argv[2:])
     require((len(sys.argv) == 2 and sys.argv[1] in ('primary', 'extra', 'features', 'access'))
             or (len(sys.argv) == 3 and sys.argv[1] == 'access' and sys.argv[2] in ('remote', 'install'))
             or (len(sys.argv) == 6 and sys.argv[1] == 'access'), 'Run an Atlas setup shell script.')

@@ -170,15 +170,15 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     p.tools.destroy();
     p.el.remove();
   }
-  function inventory() {
+  function inventory(key) {
     // Simultaneously restored pairs share the same ACL discovery call.
-    if (!pendingInventory) {
+    if (!pendingInventory || pendingInventory.key !== key) {
       const promise = h.request('/api/sftp/targets', {}).finally(() => {
-        if (pendingInventory === promise) pendingInventory = null;
+        if (pendingInventory?.promise === promise) pendingInventory = null;
       });
-      pendingInventory = promise;
+      pendingInventory = { key, promise };
     }
-    return pendingInventory;
+    return pendingInventory.promise;
   }
   function ensure(g) {
     const id = panelId(g.consoleId ?? g.vmid);
@@ -241,8 +241,8 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     p.tools = createTools({
       ...h,
       fileSuffix: '-p' + String(id).replace(':', '-').replace('#', '_'),
-      request: async (path, body) => {
-        if (path === '/api/sftp/targets') return inventory();
+      request: async (path, body, key) => {
+        if (path === '/api/sftp/targets') return inventory(key);
         if (!path.startsWith('/api/sftp/')) return h.request(path, body);
         if (closing.has(channel)) await closing.get(channel);
         if (get(id) !== p) throw Error('File pane closed.');
@@ -467,7 +467,10 @@ export function createPanels(h, desk, { page, canReport, expandErrors, selectToo
     canClose,
     reconcile,
     visibleFile,
-    pageTools,
+    refreshFiles() {
+      for (const p of panes.values())
+        if (p.files.isConnected && !p.files.closest('[hidden]')) p.tools.files();
+    },
     applyFileAccess(snapshot, id) {
       for (const p of panes.values()) p.tools.applyFileAccess(snapshot, id);
     },

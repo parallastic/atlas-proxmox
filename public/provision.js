@@ -3,6 +3,7 @@ import { captureSize } from './motion.js';
 import { wizardAddresses } from './addresses.js';
 import { dnsIssue, ipv4 } from './ipv4.js';
 import { ask } from './dialogs.js';
+import { isOwner } from './access.js';
 
 const drafts = new WeakMap();
 const draftOf = (overlay) => drafts.get(overlay?.querySelector('.pv-form'));
@@ -41,11 +42,12 @@ const between = (value, low, high) => /^\d+$/.test(value) && +value >= low && +v
 
 export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {}) {
   const { overlay, esc, i, bytes } = h;
-  const account = h.user();
+  const account = h.user(), session = h.config();
+  const signedIn = () => h.user() === account && h.config() === session;
   const draft = { dirty: false, busy: false };
   h.modal('Create machine', '<form class="pv-form" autocomplete="off" novalidate></form>', 'pv-dialog');
   const form = overlay.querySelector('.pv-form');
-  const active = () => overlay.open && overlay.contains(form) && h.user() === account;
+  const active = () => signedIn() && overlay.open && overlay.contains(form);
   const find = (selector) => form.querySelector(selector);
   const control = (name) => form.elements.namedItem(name);
   const vm = () => type === 'qemu';
@@ -58,13 +60,11 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
   let step = 0,
     catalog,
     loadError,
-    revision = 0,
-    timer;
+    revision = 0;
   drafts.set(form, draft);
   overlay.addEventListener(
     'close',
     () => {
-      clearTimeout(timer);
       clearSecrets();
       drafts.delete(form);
     },
@@ -551,10 +551,15 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
 
   const tasks = action('tasks', i('History', 15) + ' Task history');
   const close = '<button type="button" class="thin" data-action="close">Close</button>';
+  const complete = key => h.provisionComplete(node, +v.vmid, key, type, v.start);
+  const canSetup = () => !vm() && isOwner(h) && h.setupNode &&
+    !session.protectedIds?.includes(+v.vmid) && !session.consoleBlockedIds?.includes(+v.vmid);
   let task;
+  // Once Proxmox accepts the request, follow the task for this sign-in even
+  // after the wizard closes. Only the original dialog may display its result.
   async function poll(attempt = 0) {
-    if (!active() || !task) return;
-    if (!attempt)
+    if (!signedIn() || !task) return;
+    if (!attempt && active())
       result(
         'RefreshCw',
         'Creating ' + kind(),
@@ -563,14 +568,15 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       );
     try {
       const status = await h.request('/api/provision/status', { node, upid: task.upid });
-      if (!active()) return;
+      if (!signedIn()) return;
       if (status.status === 'running' && attempt < 180) {
-        timer = setTimeout(() => poll(attempt + 1), Math.min(5000, 1250 * (attempt + 1)));
+        setTimeout(() => poll(attempt + 1), Math.min(5000, 1250 * (attempt + 1)));
         return;
       }
       if (status.status !== 'stopped' || !status.exitstatus)
         throw Error('Check Task history for progress or check the status again.');
       if (status.exitstatus !== 'OK') {
+        if (!active()) return h.toast(kind() + ' ' + v.vmid + ' creation failed. Check Task history.');
         result(
           'TriangleAlert',
           'Task ended with an error',
@@ -579,19 +585,22 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
         );
         return;
       }
-      result(
+      if (active()) result(
         'CircleCheck',
         kind() + ' created',
         vm()
           ? 'Use the console to finish installing the operating system.'
-          : 'The container is ready on Overview.',
+          : (v.start ? '' : 'Start the container before browsing its files. ') +
+            'Select it in File explorer to check file access.',
         close +
+          (canSetup() ? action('setup', 'Set up file access') : '') +
           action('details', 'View details', v.start && h.config().consoleEnabled ? 'thin' : 'primary') +
           (v.start && h.config().consoleEnabled
             ? action('console', i('SquareTerminal', 16) + ' Open console', 'primary')
             : ''),
       );
     } catch (e) {
+      if (signedIn() && !active()) h.toast('Check Task history for ' + kind() + ' ' + v.vmid + '.');
       if (active())
         result(
           'TriangleAlert',
@@ -601,7 +610,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
         );
       return;
     }
-    h.provisionComplete(node, +v.vmid, 'refresh');
+    complete('refresh');
   }
 
   async function create() {
@@ -614,7 +623,7 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
       const pending = h.request('/api/provision/create', payload());
       clearSecrets();
       task = await pending;
-      if (!active()) return;
+      if (!signedIn()) return;
       if (!task?.upid || task.node !== node || task.type !== type || +task.vmid !== +v.vmid)
         throw Error('Check Task history to see whether the machine was created.');
       draft.dirty = false;
@@ -712,11 +721,12 @@ export function openProvision(h, { node = h.currentNode(), type = 'qemu' } = {})
     else if (key.startsWith('step-') && +key.slice(5) < step) move(+key.slice(5));
     else if (key === 'create') create();
     else if (key === 'check') poll();
-    else if (['tasks', 'storage', 'console', 'details'].includes(key)) {
+    else if (['tasks', 'storage', 'console', 'details', 'setup'].includes(key)) {
+      if (key === 'setup' && !canSetup()) return;
       if (!(await canLeaveProvision(overlay)) || !active()) return;
       overlay.close();
       if (key === 'tasks' || key === 'storage') h.go(key, { node });
-      else h.provisionComplete(node, +v.vmid, key);
+      else complete(key);
     }
   };
 

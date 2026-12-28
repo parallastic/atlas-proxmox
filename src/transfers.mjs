@@ -18,7 +18,7 @@ const extensions = {
 
 export function createTransfers({ base, ca, app, pve, Problem, check, isActive, env }) {
   const enabled = env.ENABLE_UPLOAD === '1';
-  const maxBytes = Number(env.UPLOAD_MAX_BYTES || 4 * 1024 ** 3);
+  const maxBytes = Number(env.UPLOAD_MAX_BYTES || 64 * 1024 ** 3);
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0)
     throw new Error('UPLOAD_MAX_BYTES must be a positive integer.');
   let current;

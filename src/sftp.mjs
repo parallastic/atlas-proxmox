@@ -303,7 +303,7 @@ export function createFiles({
     links.delete(session);
     if (!link) return;
     const destroy = () => (link.shared ? link.sftp?.destroy() : link.client.destroy());
-    if (link.upload) return discard(link).then(destroy);
+    if (link.upload || link.staging) return discard(link).then(destroy);
     destroy();
   }
   function dropHost(session, record) {
@@ -565,7 +565,7 @@ export function createFiles({
             incomplete = true;
             continue;
           }
-          check(entries.length < 4096, 413, 'This directory exceeds the 4096-entry limit.');
+          check(entries.length < 100_000, 413, 'This directory exceeds 100,000 entries. Open a subfolder directly.');
           const type = attrs.isDirectory() ? 'dir' : attrs.isFile() ? 'file' : 'other';
           entries.push({
             name,
@@ -645,16 +645,16 @@ export function createFiles({
     throw new Problem(409, 'The destination already exists. Choose another name.');
   }
 
-  async function stage(call, sftp, id, path, bytes, expected) {
+  async function stage(call, link, id, path, { bytes, expected = null, source }) {
     const edit = expected !== null;
+    const size = source ? source.attrs.size : bytes.length;
     const temp = posix.join(posix.dirname(path), '.atlas-' + randomBytes(16).toString('hex') + '.tmp');
     const release = reserve(id, temp);
-    let created = false;
     try {
       let previous;
       if (edit) {
         check(
-          sftp._extensions?.['posix-rename@openssh.com'] === '1',
+          link.sftp._extensions?.['posix-rename@openssh.com'] === '1',
           409,
           'This server does not support safe replacement. Save a new file instead.',
         );
@@ -672,9 +672,18 @@ export function createFiles({
 
       // Stage beside the target. Never truncate the destination, even on failure.
       const h = await call('open', temp, 'wx', 0o600);
-      created = true;
+      const job = { h, temp, release };
+      link.staging = job;
+      let written;
       try {
-        if (bytes.length) await call('write', h, bytes, 0, bytes.length, 0);
+        if (source) {
+          // Keep just one page in memory, even for multi-gigabyte copies.
+          for (let offset = 0; offset < size; offset += pageSize) {
+            const page = await block(call, source.h, offset, Math.min(pageSize, size - offset));
+            await writeBlock(call, h, page, offset);
+          }
+          written = await call('fstat', h);
+        } else if (size) await call('write', h, bytes, 0, size, 0);
         if (edit) {
           const s = await call('fstat', h);
           if (previous.uid !== s.uid || previous.gid !== s.gid)
@@ -683,11 +692,13 @@ export function createFiles({
         }
       } finally {
         await call('close', h);
+        job.h = null;
       }
       const staged = await call('lstat', temp);
       check(
         staged.isFile() &&
-          staged.size === bytes.length &&
+          staged.size === size &&
+          (!source || attributes(staged) === attributes(written)) &&
           (edit
             ? staged.uid === previous.uid && staged.gid === previous.gid && staged.mode === previous.mode
             : (staged.mode & 0o077) === 0),
@@ -698,18 +709,25 @@ export function createFiles({
         if ((await snapshot(call, path, true)).revision !== expected) throw conflict();
         await call('ext_openssh_rename', temp, path);
       } else {
+        if (source) {
+          const original = attributes(source.attrs);
+          if (attributes(await call('fstat', source.h)) !== original ||
+              attributes(await call('lstat', source.path)) !== original) throw conflict();
+          check((await entry(call, path)) === path, 409, 'The destination changed. Reopen this folder.');
+          await unused(call, path);
+        }
         // SFTP v3 RENAME fails if another file has appeared at the destination.
         await call('rename', temp, path);
       }
-      created = false;
-      return { revision: revision(path, staged, bytes) };
+      delete link.staging;
+      if (!source) return { revision: revision(path, staged, bytes) };
     } finally {
-      if (created) await call('unlink', temp).catch(() => {});
-      release();
+      if (link.staging) await discard(link);
+      else release();
     }
   }
 
-  async function change(call, sftp, id, action, body) {
+  async function change(call, link, id, action, body) {
     const path = await entry(call, body.path);
     if (action === 'mkdir' || (action === 'write' && body.revision === null))
       check(path === body.path, 409, 'The destination changed. Reopen this folder.');
@@ -741,8 +759,11 @@ export function createFiles({
         // Never fall back to copy-and-delete on a cross-filesystem failure.
         await call('rename', path, destination);
       } else if (action === 'copy') {
-        const { data } = await snapshot(call, path);
-        await stage(call, sftp, id, destination, data, null);
+        await openedFile(call, path, (h, attrs, before) => {
+          if (attributes(before) !== attributes(attrs)) throw conflict();
+          check(attrs.size <= uploadLimit, 413, 'Copy exceeds the configured transfer size limit.');
+          return stage(call, link, id, destination, { source: { h, attrs, path } });
+        });
       } else {
         const { data, revision: expected } = body;
         check(expected === null || (typeof expected === 'string' && /^[0-9a-f]{64}$/.test(expected)));
@@ -751,12 +772,37 @@ export function createFiles({
         const bytes = Buffer.from(data, 'base64');
         check(bytes.length <= MAX_BYTES, 413, 'Files must be at most 8 MiB.');
         check(bytes.toString('base64') === data, 400, 'Invalid file content.');
-        return await stage(call, sftp, id, path, bytes, expected);
+        return await stage(call, link, id, path, { bytes, expected });
       }
       return { ok: true };
     } finally {
       release();
     }
+  }
+
+  // Many small files in one directory share a single permission check.
+  // Validate the entire request first. Each create still reserves its own
+  // canonical path, stages an exclusive file and checks the active session.
+  async function createFilesInFolder(call, link, id, { path, files }) {
+    check(Array.isArray(files) && files.length > 0 && files.length <= 64);
+    const seen = new Set();
+    let total = 0;
+    const planned = files.map(file => {
+      check(fields(file, ['name', 'data']));
+      const { name, data } = file;
+      check(typeof name === 'string' && name.length && !name.includes('/') && !seen.has(name));
+      seen.add(name);
+      const dest = (path === '/' ? '/' : path + '/') + name;
+      check(validPath(dest) && Buffer.byteLength(name) <= 255);
+      check(typeof data === 'string' && data.length <= 87384);
+      const bytes = Buffer.from(data, 'base64');
+      check(bytes.toString('base64') === data);
+      total += bytes.length;
+      check(bytes.length <= Math.min(uploadLimit, 65536) && total <= 1024 ** 2, 413, 'File batch too large.');
+      return { path: dest, data, revision: null };
+    });
+    for (const item of planned) await change(call, link, id, 'write', item);
+    return { created: planned.length };
   }
 
   async function permitted(session, path, right) {
@@ -841,7 +887,7 @@ export function createFiles({
   const packetSize = 30 * 1024;
   const pageSize = 256 * 1024;
   const chunkSize = 4 * 1024 * 1024;
-  const uploadLimit = Number(env.UPLOAD_MAX_BYTES || 4 * 1024 ** 3);
+  const uploadLimit = Number(env.UPLOAD_MAX_BYTES || 64 * 1024 ** 3);
   if (!Number.isSafeInteger(uploadLimit) || uploadLimit <= 0) throw Error('Invalid upload size.');
 
   // Several small requests in flight hide round-trip latency without queuing a whole file.
@@ -859,6 +905,12 @@ export function createFiles({
     await Promise.all(parts);
     return buffer;
   }
+  async function writeBlock(call, h, buffer, offset) {
+    const work = [];
+    for (let i = 0; i < buffer.length; i += packetSize)
+      work.push(call('write', h, buffer, i, Math.min(packetSize, buffer.length - i), offset + i));
+    await Promise.all(work);
+  }
   async function openedFile(call, path, use) {
     const before = await call('lstat', path);
     check(before.isFile(), 400, 'Only regular files are supported.');
@@ -868,7 +920,7 @@ export function createFiles({
       check(attrs.isFile() && Number.isSafeInteger(attrs.size) && attrs.size >= 0, 409, 'Unknown file size.');
       // Active logs may grow between lstat and open.
       if (attrs.mode !== before.mode || attrs.uid !== before.uid || attrs.gid !== before.gid) throw conflict();
-      return await use(h, attrs);
+      return await use(h, attrs, before);
     } finally {
       await call('close', h);
     }
@@ -940,9 +992,10 @@ export function createFiles({
   // Cleanup also runs when the link has just been revoked. Its only possible
   // operations are closing our own handle and removing our private staging file.
   function discard(link) {
-    const job = link.upload;
+    const job = link.upload || link.staging;
     if (!job) return;
     delete link.upload;
+    delete link.staging;
     job.release();
     return new Promise((resolve) => {
       const timer = setTimeout(resolve, 2500);
@@ -1016,10 +1069,7 @@ export function createFiles({
           filled += n;
           from += n;
           if (filled === batch.length) {
-            const work = [];
-            for (let i = 0; i < filled; i += packetSize)
-              work.push(call('write', job.h, batch, i, Math.min(packetSize, filled - i), offset + sent + i));
-            await Promise.all(work);
+            await writeBlock(call, job.h, batch, offset + sent);
             sent += filled;
             filled = 0;
             if (size - sent < batch.length) batch = batch.subarray(0, size - sent);
@@ -1071,7 +1121,7 @@ export function createFiles({
     check(isActive(session), 401, 'Sign in again.');
     prune();
     const action =
-      /^\/api\/sftp\/(targets|connect|list|read|write|mkdir|move|copy|delete|close|preview|download|begin|chunk|finish|cancel)$/.exec(
+      /^\/api\/sftp\/(targets|connect|list|read|write|create-files|mkdir|move|copy|delete|close|preview|download|begin|chunk|finish|cancel)$/.exec(
         path,
       )?.[1];
     check(action, 404, 'Unknown file operation.');
@@ -1088,6 +1138,7 @@ export function createFiles({
       finish: ['vmid', 'path', 'token'],
       cancel: ['vmid', 'path', 'token'],
       write: ['vmid', 'path', 'data', 'revision'],
+      'create-files': ['vmid', 'path', 'files'],
       mkdir: ['vmid', 'path'],
       move: ['vmid', 'path', 'destination'],
       copy: ['vmid', 'path', 'destination'],
@@ -1202,7 +1253,7 @@ export function createFiles({
         throw connectionError('SFTP_PANE_CLOSED', shared ? 'Reopen this folder.' : 'Reconnect to the machine.');
       }
       check(link.id === id && (link.sftp || link.reader), 409, 'File pane changed. Reconnect to the machine.');
-      check(validPath(body.path) && (action === 'list' || body.path !== '/'), 400, 'Use a valid absolute path.');
+      check(validPath(body.path) && (action === 'list' || action === 'create-files' || body.path !== '/'), 400, 'Use a valid absolute path.');
       if (action === 'delete') check(body.confirm === true, 400, 'Confirm file deletion.');
       if (action === 'move' || action === 'copy')
         check(
@@ -1221,7 +1272,7 @@ export function createFiles({
     const call = (method, ...args) =>
       new Promise((resolve, reject) => {
         requireActive();
-        if (io?.res) {
+        if (io?.res || action === 'copy') {
           timer.refresh();
           link.last = Date.now();
         }
@@ -1288,6 +1339,7 @@ export function createFiles({
         return { cwd };
       }
       if (action === 'list') return list(call, body.path);
+      if (action === 'create-files') return createFilesInFolder(call, link, target.container || id, body);
       if (action === 'preview') return preview(call, body);
       if (action === 'download') {
         const file = await entry(call, body.path);
@@ -1308,7 +1360,7 @@ export function createFiles({
         const { data, revision } = await snapshot(call, await entry(call, body.path));
         return { data: data.toString('base64'), revision };
       }
-      return change(call, link.sftp, target.container || id, action, body);
+      return change(call, link, target.container || id, action, body);
     }
 
     let timer;

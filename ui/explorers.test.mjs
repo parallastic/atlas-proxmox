@@ -68,6 +68,7 @@ function fixture(multi, readMode) {
       atlas: true, sftpEnabled: true, vmExplorerEnabled: true, hostAccess: true,
       protectedIds: readMode ? [103] : [], atlasServiceIds: readMode === 'atlas' ? [103] : [],
       filePermissionsEnabled: true,
+      machineCreateEnabled: true, powerEnabled: true,
       consoleEnabled: true, persistWorkspace: false, configuredNodes: nodes.map(n => n.node),
     };
     if (route === '/api/logout') { channels.clear(); return {}; }
@@ -123,6 +124,16 @@ function fixture(multi, readMode) {
       assert.ok(!storage.has(body.path));
       storage.set(body.path, null);
       return { ok: true };
+    }
+    if (route === '/api/sftp/create-files') {
+      assert.notEqual(body.vmid, 'lxc:103');
+      assert.ok(body.files.length <= 64);
+      for (const { name, data } of body.files) {
+        const path = body.path + '/' + name;
+        assert.ok(!storage.has(path), 'Unexpected batch overwrite');
+        storage.set(path, Buffer.from(data, 'base64').toString());
+      }
+      return { created: body.files.length };
     }
     if (route.endsWith('/write')) {
       assert.notEqual(body.vmid, 'lxc:103', 'Read-only destination');
@@ -230,6 +241,130 @@ afterEach(async () => {
   assert.deepEqual(errors, []);
 });
 after(() => window.close());
+
+async function createContainer({ start = true, running = true, lag = false } = {}) {
+  const respond = server.respond;
+  let polls = 0, reads = 0, complete = false;
+  server.respond = async (route, body) => {
+    if (route === '/api/provision/options') return {
+      ...body, nextId: 201, maxcpu: 8, maxmem: 16 * 2 ** 30,
+      storage: [{ storage: 'local-lvm', avail: 96 * 2 ** 30 }],
+      media: [{ volid: 'local:vztmpl/debian.tar.zst' }], bridges: ['vmbr0'],
+    };
+    if (route === '/api/provision/create') {
+      const { node, vmid, type } = body;
+      assert.deepEqual([node, vmid, type, body.start], ['south', 201, 'lxc', start]);
+      return { node, vmid, type, upid: 'UPID:mock' };
+    }
+    if (route === '/api/provision/status') {
+      assert.deepEqual(body, { node: 'south', upid: 'UPID:mock' });
+      if (running && !polls++) return { status: 'running' };
+      complete = true;
+      return { status: 'stopped', exitstatus: 'OK' };
+    }
+    const answer = await respond(route, body);
+    if (route === '/api/resources' && complete) {
+      reads++;
+      if (lag && reads === 1) return answer;
+      const status = !start || (lag && reads === 2) ? 'stopped' : 'running';
+      answer.push({ ...answer.find(g => g.vmid === 102), vmid: 201, name: 'new-guest', status });
+    }
+    return answer;
+  };
+  await click('aside [data-page=overview]');
+  await click('[data-action=createMachine][data-type=lxc]');
+  const node = $('#pv-node');
+  node.value = 'south';
+  node.dispatchEvent(new Event('change', { bubbles: true }));
+  await settle();
+  input($('#pv-name'), 'new-guest');
+  await click('[data-pv=next]');
+  await click('[data-pv=next]');
+  input($('#pv-password'), 'test-only');
+  input($('#pv-passwordConfirm'), 'test-only');
+  if (start) await click('.pv-form [name=start]');
+  await click('[data-pv=next]');
+  await click('[data-pv=create]');
+}
+
+test('creation follows a closed wizard through delayed cluster inventory and refreshes all open explorers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const landing = await openExplorer(true);
+  const connected = await add('web north');
+  await createContainer({ lag: true });
+  assert.match($('.pv-result').textContent, /Creating LXC/);
+  await click('.pv-actions [data-action=close]');
+  await click('aside [data-page=files]');
+  await click('[data-xf-add]');
+  await click('[data-xp-filter=lxc]');
+  const search = $('.xp-picker input');
+  input(search, 'new-guest south');
+  assert.equal($('.xp-row'), null);
+  t.mock.timers.tick(1250);
+  await settle();
+  assert.equal($('.xp-row'), null);
+  t.mock.timers.tick(1250);
+  await settle();
+  assert.match($('.xp-row:disabled').textContent, /Stopped/);
+  t.mock.timers.tick(2500);
+  await settle();
+  assert.equal($('.xp-picker input'), search);
+  assert.equal(search.value, 'new-guest south');
+  assert.ok($('[data-xp-filter=lxc][aria-pressed=true]'));
+  assert.match($('.xp-row:enabled').textContent, /new-guest.*201.*south/s);
+  assert.match($('.ex-machine[data-id="201"]', landing).textContent, /new-guest/);
+  for (const pane of [landing, connected]) assert.ok($('[data-part=fileGuest] option[value="201"]', pane));
+  assert.equal(target(connected), '101');
+  assert.ok(row(connected, '101.txt'));
+  await click('.xp-row');
+  const guide = panes().at(-1);
+  assert.ok($('[data-f=setupNode]', guide));
+  assert.match($('.ex-access-guide', guide).textContent, /LXC 201/);
+  assert.deepEqual([...server.channels.values()], ['lxc:101']);
+  await click('aside [data-page=overview]');
+  assert.match($('.guests').textContent, /new-guest/);
+});
+
+test('a pending landing and Add explorer lookup recheck the inventory after a successful create', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const landing = await signIn(true);
+  await createContainer();
+  await click('.pv-actions [data-action=close]');
+  await click('aside [data-page=files]');
+  const stale = Promise.withResolvers();
+  const respond = server.respond;
+  let reads = 0;
+  server.respond = async (route, body) => {
+    if (route === '/api/sftp/targets' && !reads++) return stale.promise;
+    return respond(route, body);
+  };
+  await click('[data-f=disconnect]', landing);
+  await click('[data-xf-add]');
+  assert.equal(reads, 1);
+  t.mock.timers.tick(1250);
+  await settle();
+  stale.resolve({ ids: [201], hosts: [] });
+  await settle();
+  assert.equal(reads, 2);
+  assert.match($('.ex-machine[data-id="201"]', landing).textContent, /new-guest/);
+  input($('.xp-picker input'), '201');
+  await click('.xp-row');
+  assert.ok($('[data-f=setupNode]', panes().at(-1)));
+  assert.equal(server.channels.size, 0);
+});
+
+test('a stopped new container is listed and the result links the owner to setup for the selected node', async () => {
+  await openExplorer(true);
+  await createContainer({ start: false, running: false });
+  assert.match($('.pv-result').textContent, /Start the container/);
+  await click('[data-pv=setup]');
+  assert.match($('#modalTitle').textContent, /south/);
+  assert.match($('.op-setup').textContent, /LXC 201/);
+  await click('#overlay [data-action=close]');
+  await click('aside [data-page=files]');
+  assert.match($('.ex-machine[data-id="201"]').textContent, /Stopped/);
+  assert.equal(server.channels.size, 0);
+});
 
 test('machine menu follows its own explorer across splits, scrolling, reordering and closing', async t => {
   const first = await signIn(true);
@@ -447,6 +582,61 @@ test('a draft and a local upload queue protect only their own panes from closing
   checkGrid(1);
   assert.ok(!editor.isConnected && first.isConnected);
   assert.ok(window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+});
+
+test('read-only folders search beyond page one and select all matching files for transfer', async () => {
+  const pane = await openExplorer(true);
+  const files = server.files.get('lxc:103');
+  for (let n = 1; n <= 252; n++) files.set('/sample-' + n + '.txt', 'x');
+  await click('.ex-machine[data-id="103"]', pane);
+  const query = $('[data-part=fileQuery]', pane);
+  assert.equal(all('.filerow', pane).length, 250);
+  assert.equal(row(pane, 'sample-252.txt'), undefined);
+  input(query, 'sample-252.txt');
+  assert.ok(row(pane, 'sample-252.txt'));
+  assert.equal($('.ex-paging', pane), null);
+  input(query, 'sample-');
+  await click('[data-part=exAll]', pane);
+  assert.match($('[data-part=exSelection]', pane).textContent, /252 selected/);
+  await click('[data-f=folderPage][data-page="1"]', pane);
+  assert.equal($('[data-part=fileError]', pane).textContent, '');
+  assert.equal(all('.filerow.picked', pane).length, 2);
+  assert.ok($('[data-part=exAll]', pane).checked);
+  assert.ok($('[data-pick]', row(pane, 'sample-252.txt')).checked);
+  await click('[data-part=exSelection] [data-f=transfer]', pane);
+  assert.equal(server.calls.filter(c => c.route.endsWith('/read')).length, 252);
+  await click('.ex-transfer summary', pane);
+  await click('[data-f=transferPage][data-page="1"]', pane);
+  assert.ok($('.ex-transfer details', pane).open);
+  assert.equal(all('.ex-transfer [data-f=omit]', pane).length, 2);
+  await click('.ex-transfer [aria-label="Remove sample-251.txt"]', pane);
+  assert.match($('.ex-transfer strong', pane).textContent, /251 files/);
+  assert.equal($('.ex-transfer .fileitems span', pane).textContent, 'sample-252.txt');
+  assert.equal(server.calls.some(c => c.route.endsWith('/write')), false);
+  await click('.ex-transfer [data-f=release]', pane);
+});
+
+test('upload queue checks conflicts across pages and removes the correct file on page two', async () => {
+  const pane = await signIn();
+  const files = Array.from({ length: 250 }, (_, n) => new window.File(['x'], 'queue-' + n + '.txt'));
+  files.push(new window.File(['conflict'], '101.txt'));
+  drag($('.filelist', pane), 'drop', { files, types: ['Files'] });
+  await settle();
+  const tray = $('[data-part=fileQueue]', pane);
+  assert.match($('.filebar strong', tray).textContent, /251 queued/);
+  assert.equal(all('[data-f=remove]', tray).length, 250);
+  assert.ok($('[data-f=send]', tray).disabled);
+  await click('[data-f=queuePage][data-page="1"]', tray);
+  assert.equal(all('[data-f=remove]', tray).length, 1);
+  assert.match($('.fileitems', tray).textContent, /101\.txt.*Already exists/);
+  await click('[data-f=remove]', tray);
+  assert.equal($('.ex-paging', tray), null);
+  assert.match($('.filebar strong', tray).textContent, /250 queued/);
+  assert.equal(all('[data-f=remove]', tray).length, 250);
+  assert.equal($('.fileitems span', tray).textContent, 'queue-0.txt');
+  assert.equal($('[data-f=send]', tray).disabled, false);
+  assert.equal(server.calls.some(c => c.route.endsWith('/write')), false);
+  await click('[data-f=clear]', tray);
 });
 
 test('twelve panes stay independent when a released slot is reused before its close resolves', async () => {
@@ -882,4 +1072,74 @@ test('terminal shortcuts preview the exact machine and never paste or open anyth
   await click('.atlas-ask[open] .thin');
   assert.ok($('[data-part=editor]', first));
   assert.equal(server.calls.filter(c => c.route.includes('console')).length, 0);
+});
+
+
+test('right-click Extract handles a ZIP over 1,024 entries in the correct host pane', async () => {
+  const { packZip } = await import('../public/archive.js');
+  const first = await signIn(true);
+  const storage = server.files.get('lxc:102');
+  const archive = await packZip(Array.from({ length: 2050 }, (_, i) =>
+    ({ path: 'assets/' + i, directory: false, blob: new Blob([String(i)]) })));
+  storage.set('/bundle.zip', Buffer.from(await archive.arrayBuffer()));
+  const second = await add('mirror south');
+  const extract = (await archiveMenu(second, 'bundle.zip')).find(b => b.textContent.includes('Extract'));
+  extract.click();
+  await settle();
+  const dialog = $('.atlas-ask[open]');
+  assert.match(dialog.textContent, /100,000 items and 8 GiB/);
+  await click('.primary', dialog);
+  await archiveDone(second);
+  assert.ok(row(second, 'bundle'));
+  assert.ok(!row(first, 'bundle'));
+  assert.equal(storage.get('/bundle/assets/2049'), '2049');
+  const batches = server.calls.filter(c => c.route.endsWith('/create-files'));
+  assert.equal(batches.length, Math.ceil(2050 / 64));
+  assert.ok(batches.every(c => c.vmid === 'lxc:102' && c.path === '/bundle/assets'));
+});
+
+
+test('large files cross panes by download ticket and ordered chunks after confirmation', async t => {
+  const source = await signIn(true);
+  const destination = await add('mirror');
+  const bytes = Buffer.alloc(9 * 1024 ** 2 + 71, 42);
+  server.files.get('lxc:101').set('/large.bin', bytes);
+  await click('[data-f=reload]', source);
+  const original = globalThis.fetch, ticket = 'a'.repeat(48), upload = 'b'.repeat(48);
+  let received = 0, committed = false;
+  t.mock.method(globalThis, 'fetch', async (path, options) => {
+    if (path === '/api/sftp/download') {
+      assert.equal(JSON.parse(options.body).vmid, 'lxc:101');
+      return Response.json({token: ticket});
+    }
+    if (path === '/api/file-download/' + ticket) {
+      return new Response(bytes, { headers: { 'Content-Length': String(bytes.length) } });
+    }
+    if (path === '/api/sftp/begin') {
+      const body = JSON.parse(options.body);
+      assert.equal(body.vmid, 'lxc:102');
+      assert.equal(body.size, bytes.length);
+      return Response.json({token: upload, chunkSize: 4 * 1024 ** 2});
+    }
+    if (path.startsWith('/api/file-chunk/')) {
+      assert.equal(path, '/api/file-chunk/' + upload + '/' + received);
+      const chunk = Buffer.from(await options.body.arrayBuffer());
+      assert.deepEqual(chunk, bytes.subarray(received, received + chunk.length));
+      received += chunk.length;
+      return Response.json({received});
+    }
+    if (path === '/api/sftp/finish') {
+      assert.equal(received, bytes.length);
+      assert.equal(JSON.parse(options.body).token, upload);
+      committed = true;
+      return Response.json({ok: true});
+    }
+    return original(path, options);
+  });
+  await drop(row(source, 'large.bin'), $('.filelist', destination));
+  assert.equal(received, 0);
+  await click('.atlas-ask[open] .primary');
+  await archiveDone(destination);
+  assert.equal(committed, true);
+  assert.equal($('.ex-transfer', source), null);
 });

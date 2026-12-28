@@ -1,7 +1,7 @@
 import { pageHelp, setDisabled } from './page-help.js';
 import { hasHostAccess, hostName, isOwner, canUseSudo, featureShortcut } from './access.js';
 import { directoryState, makeExplorer } from './explorer.js';
-import { buildArchive } from './archive.js';
+import { maxEntries, maxBytes as maxUnpacked } from './archive-limits.js';
 import { archiveJob, archiveOptions, readArchiveStream } from './packing.js';
 import { buildDisc } from './disc.js';
 import { createManagement } from './management.js';
@@ -73,7 +73,7 @@ function createTools(helpers) {
   }
   const largeFiles = () => ssh() && !pythonReader();
   const needsStream = (file) => largeFiles() && (file?.size == null || file.size > MiB);
-  const uploadLimit = () => config().uploadMaxBytes || 4 * 1024 ** 3;
+  const uploadLimit = () => config().uploadMaxBytes || 64 * 1024 ** 3;
   const maxFile = () =>
     largeFiles() ? uploadLimit() : pythonReader() ? 32768 : backend === 'vm' ? vmLimit : agent() ? 40960 : 8 * MiB;
   const sizeLabel = () =>
@@ -101,20 +101,30 @@ function createTools(helpers) {
       .sort()
       .join(',');
   async function access() {
-    const gen = version,
-      key = stamp();
-    if (ids && inventoryStamp === key) return;
-    if (lastRequest?.key === key) return lastRequest.task;
+    const gen = version;
+    // A create or migration can finish while the landing page is waiting.
+    // Recheck the current inventory before leaving the picker in a loading state.
+    while (gen === version && root && (!ids || inventoryStamp !== stamp())) {
+      const key = stamp();
+      try {
+        await accessFor(key, gen);
+      } catch (error) {
+        if (gen === version && key === stamp()) throw error;
+      }
+    }
+  }
+  async function accessFor(key, gen) {
+    if (lastRequest?.key === key && lastRequest.gen === gen) return lastRequest.task;
     const task = (async () => {
-      const result = config().sftpEnabled ? await request('/api/sftp/targets', {}) : { ids: [] };
+      const result = config().sftpEnabled ? await request('/api/sftp/targets', {}, key) : { ids: [] };
       if (gen !== version || key !== stamp()) return;
       hosts = result.hosts || [];
       if (lastRequest?.snapshot) updateHosts(lastRequest.snapshot);
-      ids = result.ids;
+      ids = result.ids || [];
       inventoryStamp = key;
       options();
     })();
-    lastRequest = { key, task };
+    lastRequest = { key, task, gen };
     try {
       await task;
     } finally {
@@ -576,15 +586,15 @@ function createTools(helpers) {
         }
         if (box.dataset.part === 'exAll') {
           const keys = visibleKeys();
-          if (box.checked && keys.length > 64) {
+          if (box.checked && keys.length > maxEntries) {
             box.checked = false;
-            toast('Filter the folder or choose up to 64 files.');
+            toast('Filter the folder or choose up to 100,000 files.');
             return;
           }
           view.selected = box.checked ? new Set(keys) : new Set();
-        } else if (box.checked && view.selected.size >= 64) {
+        } else if (box.checked && view.selected.size >= maxEntries) {
           box.checked = false;
-          toast('Choose up to 64 items.');
+          toast('Choose up to 100,000 items.');
           return;
         } else if (box.checked) view.selected.add(+box.dataset.pick);
         else view.selected.delete(+box.dataset.pick);
@@ -1444,11 +1454,21 @@ function createTools(helpers) {
     }
     if (gen === version) toast('Folder path copied.');
   }
-  const visibleKeys = () =>
-    view
-      .rows(listing)
-      .filter(({ f }) => ['file', 'dir'].includes(f.type))
-      .map(({ k }) => k);
+  const pageLength = 250;
+  let folderPage = 0, queuePage = 0, transferPage = 0;
+  function pageButtons(action, page, total) {
+    const first = page * pageLength, last = Math.min(first + pageLength, total);
+    const control = (n, name, symbol) => icon(action, symbol, name, `data-page="${n}" ${n < 0 || n * pageLength >= total ? 'disabled' : ''}`);
+    return `<span class="ex-paging">${control(page - 1, 'Previous page', 'ChevronLeft')}<span>${first + 1}–${last} of ${total}</span>${control(page + 1, 'Next page', 'ChevronRight')}</span>`;
+  }
+  const clampPage = (page, total) => Math.max(0, Math.min(page, Math.ceil(total / pageLength) - 1));
+  const visibleKeys = () => {
+    const keys = [], query = view.query.toLowerCase();
+    listing.forEach((f, k) => {
+      if ((f.type === 'file' || f.type === 'dir') && f.name.toLowerCase().includes(query)) keys.push(k);
+    });
+    return keys;
+  };
   function refreshSelection() {
     if (!$('[data-part=entries]')) return;
     const all = $('[data-part=exAll]'),
@@ -1478,7 +1498,7 @@ function createTools(helpers) {
       if (paste) paste.disabled = readOnly();
     }
   }
-  function displayList(q) {
+  function displayList(q, page = 0) {
     view.query = q;
     const rows = view.rows(listing);
     $('.filelist').classList.toggle('ex-tiles', tiles);
@@ -1487,24 +1507,29 @@ function createTools(helpers) {
         .querySelector('[data-f="' + mode + '"]')
         .setAttribute('aria-pressed', String((mode === 'gridview') === tiles));
     $('[data-part=exHeader]').innerHTML = explorer.heading(view, rows);
-    $('[data-part=entries]').innerHTML = explorer.items(view, rows, cwd, tiles);
-    $('[data-part=exCount]').textContent = rows.length + (rows.length === 1 ? ' item' : ' items');
+    folderPage = clampPage(page, rows.length);
+    const start = folderPage * pageLength;
+    const grid = $('[data-part=entries]');
+    grid.innerHTML = explorer.items(view, rows.slice(start, start + pageLength), cwd, tiles);
+    grid.scrollTop = 0;
+    $('[data-part=exCount]').innerHTML = rows.length > pageLength
+      ? pageButtons('folderPage', folderPage, rows.length)
+      : rows.length + (rows.length === 1 ? ' item' : ' items');
     refreshSelection();
   }
   function selection() {
     const files = [...view.selected].map((k) => listing[k]);
-    if (!files.length || files.length > 64) throw Error('Select between 1 and 64 items.');
+    if (!files.length || files.length > maxEntries) throw Error('Select between 1 and 100,000 items.');
     return files;
   }
   function regular(files) {
     if (files.some((f) => f.type !== 'file'))
       throw Error('Select individual files. Folders can be moved with Cut.');
-    if (largeFiles() && files.some((f) => f.size > 8 * MiB))
-      throw Error('For files over 8 MiB, download one file at a time and upload it to the destination.');
-    if (!largeFiles() && files.some((f) => f.size > maxFile()))
+    if (files.some((f) => !Number.isSafeInteger(f.size) || f.size < 0 || f.size > maxFile()))
       throw Error('Choose files up to ' + sizeLabel() + ' each.');
   }
   async function deleteFiles(files) {
+    if (files.length > 64) throw Error('Delete up to 64 files at a time.');
     if (!$('[data-part=entries]') || !files.every(canDelete))
       throw Error('Select regular files in a writable folder.');
     const gen = version,
@@ -1584,9 +1609,9 @@ function createTools(helpers) {
     const hint = extract ? 'Files will be extracted to a new folder. Existing items are kept.'
       : readOnly() ? readReason() + ' Choose a format to download a copy.'
       : 'Folders include their contents. The originals will stay here.';
-    if (!downloadZip && !(await ask(`${source} · ${connectionLabel()}\n\n${folder}\n\n${hint} Up to 1,024 items and 128 MiB unpacked.`,
+    if (!downloadZip && !(await ask(`${source} · ${connectionLabel()}\n\n${folder}\n\n${hint} Up to 100,000 items and 8 GiB unpacked.${maxFile() < maxUnpacked ? ' This connection supports ' + sizeLabel() + ' per file.' : ''}`,
       { form: prompt.form, title: extract ? 'Extract archive' : 'Compress files', confirmLabel: extract ? 'Extract' : 'Compress' }))) return;
-    const options = downloadZip ? { download: true, format: 'zip', name: 'Atlas-files' } : prompt.values();
+    const options = downloadZip ? { download: true, format: 'zip', name: 'Atlas-' + current.vmid + '-files' } : prompt.values();
     const job = { stopped: false, controller: new AbortController() };
     function check() {
       if (job.stopped) throw Error('Cancelled.');
@@ -1623,7 +1648,8 @@ function createTools(helpers) {
           if (largeFiles() && size > 8 * MiB) {
             const { token } = await remote('download', { path });
             check();
-            return readArchiveStream(token, size, check, job.controller.signal);
+            return readArchiveStream(token, size, check, job.controller.signal, received =>
+              progress(`Reading ${name} · ${bytes(received)} of ${bytes(size)}`));
           }
           return new Blob([decode((await remote('read', { path })).data)]);
         },
@@ -1632,6 +1658,17 @@ function createTools(helpers) {
           changed = true;
           await remote('mkdir', { path: full(name) });
         },
+        writeBatch: largeFiles() ? async (folder, batch) => {
+          const files = [];
+          for (const {name, blob} of batch) {
+            check();
+            files.push({name, data: encode(new Uint8Array(await blob.arrayBuffer()))});
+          }
+          check();
+          changed = true;
+          const result = await remote('create-files', { path: full(folder), files });
+          if (result?.created !== files.length) throw Error('Check the extracted files before retrying.');
+        } : undefined,
         async write(name, blob) {
           check();
           const path = full(name);
@@ -1662,29 +1699,16 @@ function createTools(helpers) {
   async function takeSelection() {
     const files = selection(),
       gen = version;
-    if (files.some(f => f.type === 'dir') || (files.length > 1 && files.some(f => f.size > 8 * MiB)))
-      return processArchive(files, false, true);
-    if (files.length === 1 && files[0].type === 'file' && needsStream(files[0]))
-      return streamDownload(join(cwd, files[0].name));
+    if (files.length > 1 || files[0].type === 'dir') return processArchive(files, false, true);
+    const [file] = files;
+    if (file.type === 'file' && needsStream(file)) return streamDownload(join(cwd, file.name));
     regular(files);
-    if (files.reduce((n, f) => n + f.size, 0) > 134217728) throw Error('Select up to 128 MiB for one download.');
-    const job = (sending = { stopped: false }),
-      parts = [];
+    const job = (sending = { stopped: false });
     try {
       $('[data-part=exSelection]').innerHTML =
-        '<strong role="status"></strong>' + button('stop', 'Cancel', 'thin');
-      for (const f of files) {
-        $('[data-part=exSelection] strong').textContent =
-          'Reading ' + (parts.length + 1) + ' of ' + files.length + ' · ' + f.name;
-        const info = await remote('read', { path: join(cwd, f.name) });
-        if (gen !== version || job.stopped) return;
-        const data = decode(info.data);
-        if (files.length === 1) return download(f.name, data);
-        parts.push(new File([data], f.name, { lastModified: f.mtime ? f.mtime * 1000 : Date.now() }));
-      }
-      $('[data-part=exSelection] strong').textContent = 'Creating ZIP…';
-      const zip = await buildArchive(parts);
-      if (gen === version && !job.stopped) download('Atlas-' + current.vmid + '-files.zip', zip);
+        '<strong role="status">Reading file…</strong>' + button('stop', 'Cancel', 'thin');
+      const info = await remote('read', { path: join(cwd, file.name) });
+      if (gen === version && !job.stopped) download(file.name, decode(info.data));
     } finally {
       if (gen === version) {
         sending = null;
@@ -1708,7 +1732,10 @@ function createTools(helpers) {
     for (const listener of clipboard.listeners) listener();
   }
   function clearTransfer() {
-    if (clipboard.job) clipboard.job.stopped = true;
+    if (clipboard.job) {
+      clipboard.job.stopped = true;
+      clipboard.job.controller?.abort();
+    }
     view.basket = null;
     publishTransfer(null);
     if (!sending && queue.some((f) => discCopies.has(f))) {
@@ -1735,8 +1762,8 @@ function createTools(helpers) {
   }
   async function copyAcross(items, folder) {
     regular(items);
-    if (items.length > 64 || items.reduce((sum, f) => sum + f.size, 0) > 64 * MiB)
-      throw Error('Copy up to 64 files and 64 MiB at a time. Split this selection into smaller groups.');
+    if (items.length > maxEntries || items.reduce((sum, f) => sum + f.size, 0) > uploadLimit())
+      throw Error('Choose up to 100,000 files totaling ' + bytes(uploadLimit()) + ' per copy.');
     if (items.some((f) => !plainName(f.name))) throw Error('Choose regular files with plain names.');
     const gen = version,
       user = helpers.user?.(),
@@ -1746,17 +1773,32 @@ function createTools(helpers) {
     if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
     publishTransfer(null);
     $('.ex-transfer')?.remove();
-    const job = (sending = clipboard.job = {});
+    const job = (sending = clipboard.job = { controller: new AbortController() });
+    const check = () => {
+      if (gen !== version || job.stopped || helpers.user?.() !== user || pendingAccess)
+        throw Error('Copy stopped. Check your source connection.');
+    };
     try {
       for (const item of items) {
-        transferProgress(job, `Reading ${files.length + 1} of ${items.length} · ${item.name}`);
-        const { data } = await remote('read', { path: join(folder, item.name) });
+        const label = `Reading ${files.length + 1} of ${items.length} · ${item.name}`;
+        transferProgress(job, label);
+        const path = join(folder, item.name);
+        let contents;
+        if (needsStream(item)) {
+          const { token } = await remote('download', { path });
+          check();
+          contents = await readArchiveStream(token, item.size, check, job.controller.signal, received =>
+            transferProgress(job, `${label} · ${bytes(received)} of ${bytes(item.size)}`));
+        } else {
+          const { data } = await remote('read', { path });
+          contents = new Blob([decode(data)]);
+        }
         if (gen !== version || job.stopped || helpers.user?.() !== user) return false;
-        const contents = decode(data);
-        total += contents.byteLength;
-        if (contents.byteLength > maxFile() || total > 64 * MiB)
-          throw Error('File size changed. Choose files up to ' + sizeLabel() + ' each and 64 MiB total.');
-        files.push({ name: item.name, size: contents.byteLength, contents });
+        check();
+        total += contents.size;
+        if (contents.size !== item.size || contents.size > maxFile() || total > uploadLimit())
+          throw Error('File size changed. Refresh the folder before copying again.');
+        files.push({ name: item.name, size: contents.size, contents });
       }
       publishTransfer({ user, source, folder, files });
       view.basket = null;
@@ -1836,9 +1878,11 @@ function createTools(helpers) {
     return '';
   }
   function showTransfer() {
+    const reviewing = $('.ex-transfer details')?.open;
     $('.ex-transfer')?.remove();
     if (!clipboard.data || clipboard.data.user !== helpers.user?.()) return;
     const { files, source, folder } = clipboard.data;
+    transferPage = clampPage(transferPage, files.length);
     const sourceFolder = current && $('.filelist') && source === connectionLabel() && cwd === folder;
     const issue = sourceFolder
       ? 'Choose another machine or folder, then paste. Copies stay in this tab until cleared.'
@@ -1849,7 +1893,7 @@ function createTools(helpers) {
       ${i('FolderInput', 18)}
       <div><strong>${esc(count)} · ${bytes(files.reduce((sum, f) => sum + f.size, 0))} from ${esc(source)}</strong>
       <small role="status">${esc(destination)}</small>
-      ${files.length > 1 ? `<details><summary>Review files</summary><div class="fileitems">${files.map((f, k) => `<div><span>${esc(f.name)}</span><small>${bytes(f.size)}</small>${icon('omit', 'X', 'Remove ' + f.name, 'data-key="' + k + '"')}</div>`).join('')}</div></details>` : ''}
+      ${files.length > 1 ? `<details${reviewing ? ' open' : ''}><summary>Review files</summary>${files.length > pageLength ? pageButtons('transferPage', transferPage, files.length) : ''}<div class="fileitems">${files.slice(transferPage * pageLength, (transferPage + 1) * pageLength).map((f, k) => `<div><span>${esc(f.name)}</span><small>${bytes(f.size)}</small>${icon('omit', 'X', 'Remove ' + f.name, 'data-key="' + (transferPage * pageLength + k) + '"')}</div>`).join('')}</div></details>` : ''}
       </div>
       ${button('chooseTarget', 'Choose machine', 'thin')}
       ${issue ? '' : button('paste', i('ClipboardPaste', 15) + 'Paste here', 'primary')}
@@ -1900,7 +1944,18 @@ function createTools(helpers) {
       while (files.length && !job.stopped && unchanged()) {
         const f = files[0];
         transferProgress(job, `Copying ${total - files.length + 1} of ${total} · ${f.name}`);
-        await remote('write', { path: join(path, f.name), data: encode(f.contents), revision: null });
+        const targetPath = join(path, f.name);
+        if (largeFiles() && f.size > MiB) {
+          const complete = await uploadLarge(targetPath, f.contents, job, sent => {
+            if (!unchanged() || pendingAccess) throw Error('Destination changed. Check the copy before retrying.');
+            transferProgress(job, `Copying ${f.name} · ${bytes(sent)} of ${bytes(f.size)}`);
+          });
+          if (!complete) break;
+        } else {
+          const data = encode(new Uint8Array(await f.contents.arrayBuffer()));
+          if (job.stopped || !unchanged()) return;
+          await remote('write', { path: targetPath, data, revision: null });
+        }
         if (gen !== version || clipboard.data !== basket) return;
         files.shift();
       }
@@ -1948,7 +2003,8 @@ function createTools(helpers) {
     const { items, mode, folder } = basket,
       gen = version;
     if (folder === cwd) throw Error('Open another folder to paste here.');
-    if (items.some((f) => listing.some((x) => x.name === f.name)))
+    const existing = new Set(listing.map(f => f.name));
+    if (items.some((f) => existing.has(f.name)))
       throw Error('A name already exists in this folder. Choose another destination.');
     if (items.some((f) => cwd === join(folder, f.name) || cwd.startsWith(join(folder, f.name) + '/')))
       throw Error('Choose a destination outside the selected folder.');
@@ -2025,7 +2081,7 @@ function createTools(helpers) {
     <p>${esc(path)} · ${esc(guestName())}</p>
     <form ${part('relocate')} data-mode="${mode}" data-path="${esc(path)}"><label>Full destination path, including the name
     <input name="destination" value="${esc(path)}" autocomplete="off" required></label>
-    <small>Existing files and folders will be kept.${copy ? ' Copies are limited to ' + (largeFiles() ? '8 MiB' : sizeLabel()) + '.' : ''}</small>
+    <small>Existing files and folders will be kept.${copy ? ' Copies are limited to ' + sizeLabel() + '.' : ''}</small>
     <div>${button('back', 'Cancel')} <button class="primary">${copy ? 'Copy' : 'Move'}</button></div></form></section>`;
     const input = $('[data-part=relocate] input');
     input.focus();
@@ -2059,7 +2115,8 @@ function createTools(helpers) {
     if (disc() && [...queue, ...files].reduce((n, f) => n + f.size, 0) > 536870912)
       throw Error('Data discs accept up to 512 MiB in total.');
     if (agent() && queue.length + files.length > 1) throw Error('Choose one VM replacement at a time.');
-    if (queue.length + files.length > 64) throw Error('Choose up to 64 files at a time.');
+    if (disc() && queue.length + files.length > 64) throw Error('Data discs accept up to 64 files.');
+    if (queue.length + files.length > maxEntries) throw Error('Queue up to 100,000 files at a time.');
     const names = new Set(queue.map((f) => f.name));
     for (const file of files) {
       if (!plainName(file.name)) throw Error('Choose files with plain filenames.');
@@ -2068,11 +2125,12 @@ function createTools(helpers) {
       names.add(file.name);
     }
     pendingISO = null;
-    queue.push(...files);
+    for (const file of files) queue.push(file);
     showQueue();
     $('[data-part=fileQueue]').scrollIntoView?.({ block: 'nearest' });
   }
   function showQueue() {
+    queuePage = clampPage(queuePage, queue.length);
     const tray = $('[data-part=fileQueue]');
     const store = $('[data-part=discStore]');
     if (store) {
@@ -2089,7 +2147,8 @@ function createTools(helpers) {
       : agent()
         ? !!$('.fileagent')
         : !!$('.filelist') && !windowsRoot() && !readOnly();
-    const conflicts = (f) => browsing() && ready && listing.some((item) => item.name === f.name);
+    const existing = new Set(browsing() && ready ? listing.map(f => f.name) : []);
+    const conflicts = (f) => existing.has(f.name);
     const canSend =
       ready &&
       !(browsing() && queue.some((f) => f.size > maxFile())) &&
@@ -2119,7 +2178,8 @@ function createTools(helpers) {
     tray.innerHTML = `<section class="card filequeue" aria-label="Upload queue">
       <div class="filebar"><strong>${queue.length} queued · ${bytes(queue.reduce((sum, f) => sum + f.size, 0))}</strong>
       ${button('clear', 'Clear', 'textbtn')}${button('send', disc() ? (pendingISO ? 'Retry mount' : 'Upload & mount') : agent() ? 'Replace file' : 'Upload here', 'primary', canSend ? '' : 'disabled')}</div>
-      <div class="fileitems">${queue.map((f, k) => `<div><span>${esc(f.name)}</span><small>${conflicts(f) ? 'Already exists' : bytes(f.size)}</small>${icon('remove', 'X', 'Remove ' + f.name, `data-key="${k}"`)}</div>`).join('')}</div>
+      ${queue.length > pageLength ? pageButtons('queuePage', queuePage, queue.length) : ''}
+      <div class="fileitems">${queue.slice(queuePage * pageLength, (queuePage + 1) * pageLength).map((f, k) => `<div><span>${esc(f.name)}</span><small>${conflicts(f) ? 'Already exists' : bytes(f.size)}</small>${icon('remove', 'X', 'Remove ' + f.name, `data-key="${queuePage * pageLength + k}"`)}</div>`).join('')}</div>
       <div class="filequeuefoot"><small>${hint}</small>
       ${ready && agent() ? `<input ${part('vmDestination')} aria-label="Existing VM file to replace" placeholder="Full path to the existing VM file" autocomplete="off">` : ''}
       ${ready && browsing() ? `<strong>${esc(guestName())} → ${esc(cwd)}</strong>` : ''}</div></section>`;
@@ -2559,6 +2619,9 @@ function createTools(helpers) {
         'compress',
         'get',
         'download',
+        'folderPage',
+        'queuePage',
+        'transferPage',
         'pageStart',
         'pagePrev',
         'pageNext',
@@ -2612,13 +2675,21 @@ function createTools(helpers) {
         return address(false);
       case 'copyPath':
         return copyPath();
+      case 'folderPage':
+        return displayList(view.query, +d.page);
+      case 'queuePage':
+        queuePage = +d.page;
+        return showQueue();
+      case 'transferPage':
+        transferPage = +d.page;
+        return;
       case 'gridview':
       case 'listview':
         tiles = a === 'gridview';
         try {
           localStorage.setItem('atlas.fileView', tiles ? 'grid' : 'list');
         } catch {}
-        return displayList(view.query);
+        return displayList(view.query, folderPage);
       case 'sort':
         view.sort(d.order);
         return displayList(view.query);

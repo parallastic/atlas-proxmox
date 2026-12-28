@@ -109,6 +109,7 @@ const assets = new Map([
     'console-tools.js',
     'disc.js',
     'archive.js',
+    'archive-limits.js',
     'packing.js',
     'tar.js',
     'explorer.js',
@@ -690,7 +691,7 @@ export function createAtlas(env = process.env) {
         return await files.handle(
           session,
           path,
-          await jsonBody(req, path === '/api/sftp/write' ? 12582912 : 24576),
+          await jsonBody(req, path === '/api/sftp/write' ? 12582912 : path === '/api/sftp/create-files' ? 2097152 : 24576),
         );
       }
       if (method === 'POST' && path.startsWith('/api/vmfiles/')) {

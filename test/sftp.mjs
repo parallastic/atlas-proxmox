@@ -90,12 +90,13 @@ function serve(s, files, gate) {
   });
   s.on('READ', async (id, h, offset, length) => {
     const f = files.get(handles.get(String(h)));
-    if (gate.pause) await gate.pause();
+    if (gate.pause && (await gate.pause(offset, length)) === false) return;
     if (offset >= f.data.length) return s.status(id, 1);
     s.data(id, f.data.subarray(offset, offset + length));
   });
   s.on('WRITE', (id, h, offset, data) => {
     const f = files.get(handles.get(String(h)));
+    if (gate.denyWriteAt !== undefined && offset >= gate.denyWriteAt) return s.status(id, 3);
     if (offset !== f.data.length) return s.status(id, 4);
     if (gate.buffer) {
       data.copy(gate.buffer, offset);
@@ -144,7 +145,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
   const files = new Map([
     ['/home/test.txt', { attrs: attrs(3), data: Buffer.from('one') }],
     ['/home/other', { attrs: attrs(0, 0o120777) }],
-    ['/home/large', { attrs: attrs(8 * 1024 * 1024 + 1) }],
+    ['/home/large', { attrs: attrs(64 * 1024 ** 3 + 1) }],
   ]);
   const peers = new Set();
   const gate = {};
@@ -345,6 +346,24 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
     await assert.rejects(call('read', { vmid: 101, path: '/home/../bad' }), { status: 400 });
     await assert.rejects(call('delete', { vmid: 101, path }), { status: 400 });
   });
+  await t.test('small file batches validate before creating and never replace existing files', async () => {
+    const batch = entries => call('create-files', { vmid: 101, path: '/home', files: entries });
+    const one = { name: 'asset.dat', data: 'YWJj' };
+    for (const bad of [one, null, { ...one, name: '../escape' }, { ...one, name: '..' },
+                       { name: 'second', data: '?' }, { ...one, name: 'x', revision: null }]) {
+      await assert.rejects(batch([one, bad]), { status: 400 });
+      assert.equal(files.has('/home/asset.dat'), false);
+    }
+    await assert.rejects(batch(Array(65).fill(one)), { status: 400 });
+    await assert.rejects(batch([{...one, data: Buffer.alloc(65537).toString('base64')}]), { status: 413 });
+    assert.deepEqual(await batch([one, { name: 'empty.dat', data: '' }]), { created: 2 });
+    assert.equal(files.get('/home/asset.dat').data.toString(), 'abc');
+    assert.equal(files.get('/home/empty.dat').attrs.size, 0);
+    await assert.rejects(batch([{...one, data: ''}]), { status: 409 });
+    assert.equal(files.get('/home/asset.dat').data.toString(), 'abc');
+    files.delete('/home/asset.dat');
+    files.delete('/home/empty.dat');
+  });
   await t.test(
     'large files use bounded preview pages, ordered binary chunks and single-use downloads',
     async () => {
@@ -501,6 +520,12 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       assert.doesNotMatch(failed.error, /private/);
       assert.equal((await post('sftp/read', metadata, 409)).code, 'SFTP_PANE_CLOSED');
       await post('sftp/connect', { ...creds, pane });
+      const batch = { ...metadata, path: '/home', files: Array.from({length: 32}, (_, n) => ({
+        name: 'item-' + n, data: Buffer.alloc(1024, n).toString('base64'),
+      })) };
+      assert.deepEqual(await post('sftp/create-files', batch), {created: 32});
+      assert.deepEqual(files.get('/home/item-31').data, Buffer.alloc(1024, 31));
+      for (const {name} of batch.files) files.delete('/home/' + name);
       const data = Buffer.alloc(8 * 1024 ** 2 + 511, 0xa5);
       const { token, chunkSize } = await post('sftp/begin', { ...metadata, size: data.length });
       gate.buffer = Buffer.alloc(data.length);
@@ -617,6 +642,103 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       assert.deepEqual(files.get('/home/copy.txt').data, source.data);
     },
   );
+  await t.test(
+    'same-machine copy streams beyond the editor limit up to the configured transfer limit',
+    async () => {
+      const source = '/home/video.bin';
+      const destination = '/home/nested/video.bin';
+      const payload = Buffer.alloc(9 * 1024 ** 2 + 73, 0x67);
+      for (let i = 0; i < payload.length; i += 16381) payload[i] = i & 255;
+      const limited = createFiles({ ...opts, env: { ...opts.env, UPLOAD_MAX_BYTES: String(payload.length) } });
+      await send(limited, 'connect', creds);
+      const copy = () => send(limited, 'copy', { vmid: 101, path: source, destination });
+      const file = { data: payload, attrs: attrs(payload.length + 1) };
+      files.set(source, file);
+      let ahead = 0;
+      gate.buffer = Buffer.alloc(payload.length);
+      gate.pause = (offset, length) => {
+        const staged = [...files].find(([name]) => name.includes('.atlas-'));
+        ahead = Math.max(ahead, offset + length - (staged?.[1].attrs.size || 0));
+      };
+      try {
+        await assert.rejects(copy(), { status: 413 });
+        assert.equal(ahead, 0);
+        file.attrs.size = payload.length;
+        await assert.rejects(send(limited, 'read', { vmid: 101, path: source }), { status: 413 });
+        assert.deepEqual(await copy(), { ok: true });
+        assert.equal(ahead, 256 * 1024);
+        assert.deepEqual(files.get(destination).data, payload);
+        assert.equal(files.get(destination).attrs.mode, 0o100600);
+        assert.equal(files.get(source), file);
+        await assert.rejects(copy(), { status: 409 });
+      } finally {
+        delete gate.buffer;
+        delete gate.pause;
+        files.delete(source);
+        files.delete(destination);
+        await send(limited, 'close');
+      }
+    },
+  );
+  await t.test('failed or stale copies discard the staged file and release both paths', async () => {
+    const source = '/home/changing.bin';
+    const destination = '/home/nested/copied.bin';
+    const payload = Buffer.alloc(256 * 1024 + 1, 0x67);
+    const file = { data: payload, attrs: attrs(payload.length) };
+    files.set(source, file);
+    const copy = () => call('copy', { vmid: 101, path: source, destination });
+    const unpublished = () => {
+      assert.equal(files.has(destination), false);
+      assert.equal(files.get(source), file);
+      assert.ok(![...files.keys()].some(name => name.includes('.atlas-')));
+    };
+    try {
+      gate.denyWriteAt = 256 * 1024;
+      await assert.rejects(copy(), { status: 403 });
+      delete gate.denyWriteAt;
+      unpublished();
+      for (const mutate of [() => file.attrs.mtime++, temp => temp.attrs.size--]) {
+        gate.onStat = name => {
+          if (name.includes('.atlas-')) mutate(files.get(name));
+        };
+        await assert.rejects(copy(), { status: 409 });
+        unpublished();
+      }
+      delete gate.onStat;
+      file.attrs.size = 0;
+      file.data = Buffer.alloc(0);
+      assert.deepEqual(await copy(), { ok: true });
+      assert.equal(files.get(destination).attrs.size, 0);
+    } finally {
+      delete gate.denyWriteAt;
+      delete gate.onStat;
+      files.delete(source);
+      files.delete(destination);
+    }
+  });
+  await t.test('closing a pane during a stalled copy removes its private staging file', async () => {
+    const pane = 'console-4';
+    const destination = '/home/nested/cancelled.bin';
+    await call('connect', { ...creds, pane });
+    const pending = Promise.withResolvers();
+    gate.pause = () => {
+      pending.resolve();
+      return false;
+    };
+    const copy = call('copy', { vmid: 101, pane, path, destination });
+    try {
+      await Promise.race([pending.promise, copy]);
+      assert.ok([...files.keys()].some(name => name.includes('.atlas-')));
+      const interrupted = assert.rejects(copy, { status: 409 });
+      await call('close', { pane });
+      await interrupted;
+      assert.equal(files.has(destination), false);
+      assert.ok(![...files.keys()].some(name => name.includes('.atlas-')));
+    } finally {
+      delete gate.pause;
+      await call('close', { pane });
+    }
+  });
   await t.test(
     'refuse invalid paths, symlinks, root, self-moves, nested destinations and unexpected options',
     async () => {
@@ -870,7 +992,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
     assert.equal(commands.at(-1), cmd.replace('101', '102') + ' -R');
     assert.ok((await host('list', { vmid, path: '/home' })).entries.length);
     assert.ok((await host('read', { vmid, path })).data);
-    for (const action of ['copy', 'move', 'mkdir', 'write'])
+    for (const action of ['copy', 'move', 'mkdir', 'write', 'create-files'])
       await assert.rejects(host(action, { vmid, path }), { status: 403 });
     await assert.rejects(host('delete', { vmid, path, confirm: true }), { status: 403 });
     nodeAllowed = false;

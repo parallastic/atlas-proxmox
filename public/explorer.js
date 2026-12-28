@@ -365,7 +365,7 @@ export function makeExplorer({
         'data-order="' + key + '"',
       );
     const details = rows.some(hasAttributes) ? col('mode', 'Permissions') + col('owner', 'Owner & group') : '';
-    return `<div class="ex-columns"><input type="checkbox" aria-label="Select visible items" ${part('exAll')} ${rows.length ? '' : 'disabled'}>${col('name', 'Name')}${col('size', 'Size')}${col('mtime', 'Modified')}${details}<span></span></div>`;
+    return `<div class="ex-columns"><input type="checkbox" aria-label="Select all matching items" ${part('exAll')} ${rows.length ? '' : 'disabled'}>${col('name', 'Name')}${col('size', 'Size')}${col('mtime', 'Modified')}${details}<span></span></div>`;
   }
   function attributes(f) {
     const symbol = permissions(f);

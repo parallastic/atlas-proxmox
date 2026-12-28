@@ -1,20 +1,7 @@
 import { reveal } from './motion.js';
 import { hasHostAccess } from './access.js';
 
-// Every connection gets an independent directory and navigation history.
-export async function chooseExplorer(h, panes, onChoose, limit) {
-  if (h.overlay.open || panes.length >= limit || !panes.length) return;
-  const origin = panes[0];
-  const { i, esc } = h;
-  let candidates;
-  try {
-    candidates = await origin.tools.explorerTargets();
-  } catch (error) {
-    if (panes.includes(origin)) h.toast(error.message);
-    return;
-  }
-  if (!panes.includes(origin) || origin.el.closest('[hidden]') || h.overlay.open || panes.length >= limit)
-    return;
+function pickerTargets(h, candidates) {
   const targets = candidates.map(({ g, score, label, guide }) => ({
     g,
     guide,
@@ -44,6 +31,24 @@ export async function chooseExplorer(h, panes, onChoose, limit) {
     item.name = g.name || (g.type === 'node' ? g.node : g.type.toUpperCase());
     item.ip = g.ip || h.knownAddresses?.(g)?.[0]?.address;
   }
+  return targets;
+}
+
+// Every connection gets an independent directory and navigation history.
+export async function chooseExplorer(h, panes, onChoose, limit) {
+  if (h.overlay.open || panes.length >= limit || !panes.length) return;
+  const origin = panes[0];
+  const { i, esc } = h;
+  let candidates;
+  try {
+    candidates = await origin.tools.explorerTargets();
+  } catch (error) {
+    if (panes.includes(origin)) h.toast(error.message);
+    return;
+  }
+  if (!panes.includes(origin) || origin.el.closest('[hidden]') || h.overlay.open || panes.length >= limit)
+    return;
+  let targets = pickerTargets(h, candidates);
   const kind = g => (g.type === 'node' ? 'Host' : (g.type === 'lxc' ? 'LXC ' : 'VM ') + g.vmid);
   const filters = [
     ['all', 'All'],
@@ -131,4 +136,31 @@ export async function chooseExplorer(h, panes, onChoose, limit) {
   search.oninput = () => draw();
   draw();
   search.focus({ preventScroll: true });
+
+  // The provisioning task can finish while the user is searching. Update
+  // the rows in place and leave their query and type filter intact.
+  let revision = 0;
+  return async () => {
+    const request = ++revision;
+    const active = () => request === revision && h.overlay.open && h.overlay.contains(panel) &&
+      panes.includes(origin);
+    if (!active()) return;
+    try {
+      const candidates = await origin.tools.explorerTargets();
+      if (!active()) return;
+      const focused = list.querySelector(':focus');
+      const selected = focused && targets[+focused.dataset.xpTarget]?.g;
+      const top = list.scrollTop;
+      targets = pickerTargets(h, candidates);
+      draw();
+      list.scrollTop = top;
+      if (selected) {
+        const index = targets.findIndex(({ g }) =>
+          g.node === selected.node && g.type === selected.type && g.vmid === selected.vmid);
+        (list.querySelector('[data-xp-target="' + index + '"]:enabled') || search).focus({ preventScroll: true });
+      }
+    } catch (error) {
+      if (active()) h.toast(error.message);
+    }
+  };
 }

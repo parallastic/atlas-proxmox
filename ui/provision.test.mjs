@@ -10,6 +10,7 @@ async function networkStep(t, type = 'lxc') {
   const overlay = window.document.querySelector('dialog');
   const $ = (selector) => overlay.querySelector(selector);
   const submissions = [];
+  const config = { powerEnabled: true };
   const host = {
     overlay,
     esc: String,
@@ -19,7 +20,7 @@ async function networkStep(t, type = 'lxc') {
     currentNode: () => 'west',
     nodes: () => [{ node: 'west', status: 'online' }, { node: 'east', status: 'online' }],
     guests: () => [],
-    config: () => ({ powerEnabled: true }),
+    config: () => config,
     modal(title, html) { overlay.innerHTML = html; },
     provisionComplete() {},
     async request(path, body) {
@@ -66,7 +67,7 @@ async function networkStep(t, type = 'lxc') {
     set('password', 'test-only');
     set('passwordConfirm', 'test-only');
   }
-  return { $, set, click, submissions };
+  return { $, set, click, submissions, host, config };
 }
 
 test('static LXC validates a single IPv4 DNS server and reviews the edited value before submitting', async (t) => {
@@ -110,6 +111,43 @@ test('selecting another node clears the previous static DNS setting', async (t) 
   set('addressMode', 'static');
   assert.equal($('[name="dns"]').value, '');
 });
+
+test('a late creation result cannot refresh a new sign-in with the same username', async t => {
+  const { click, host, config } = await networkStep(t);
+  const request = host.request;
+  const pending = Promise.withResolvers();
+  host.request = (path, body) => path.endsWith('/status') ? pending.promise : request(path, body);
+  const completed = [];
+  host.provisionComplete = (...args) => completed.push(args);
+  await click('next');
+  await click('create');
+  host.overlay.open = false;
+  const newSession = { ...config };
+  host.config = () => newSession;
+  pending.resolve({ status: 'stopped', exitstatus: 'OK' });
+  await settle();
+  assert.deepEqual(completed, []);
+});
+
+for (const [reason, permissions] of [
+  ['a non-owner', { atlasOwner: false }],
+  ['a protected ID', { atlasOwner: true, protectedIds: [201] }],
+  ['a blocked ID', { atlasOwner: true, consoleBlockedIds: [201] }],
+]) {
+  test('the creation result omits file setup for ' + reason, async t => {
+    const { $, click, host, config } = await networkStep(t);
+    host.setupNode = () => assert.fail('Unexpected setup');
+    const request = host.request;
+    host.request = (path, body) => {
+      if (path.endsWith('/status')) Object.assign(config, permissions);
+      return request(path, body);
+    };
+    await click('next');
+    await click('create');
+    assert.match($('.pv-result').textContent, /LXC created/);
+    assert.equal($('[data-pv=setup]'), null);
+  });
+}
 
 for (const mode of ['blank', 'dhcp', 'disconnected', 'qemu']) {
   test('creation omits the optional DNS server for ' + mode, async (t) => {

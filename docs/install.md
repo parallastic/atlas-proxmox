@@ -157,7 +157,7 @@ bash /opt/atlas/current/setup.sh --host-access
 
 **Copy & open** copies the visible command and opens the indicated shell when available. Review the destination before pasting. The setup command runs on the host of the Atlas LXC, while the public summary comes from the node you want to add. With multiple registered Atlas IDs, verify the intended container yourself. If the button only says **Copy**, use the Proxmox console on the named machine. For disabled controls, open **Preferences → More setup options** and choose **Disabled · Setup**.
 
-On existing nodes you can change sign-in or enable owner-only read access to the Atlas container. Choose **N** to add a host or find more containers using a public host summary. Before saving, finish transfers and save your edits. Restarting Atlas closes consoles and signs everyone out.
+On existing nodes you can change sign-in or enable owner-only read access to the Atlas container. Select the saved node and paste a fresh public host summary to find additional containers. Choose the new IDs to approve. For a different host choose **N**. Before saving, finish transfers and save your edits. Restarting Atlas closes consoles and signs everyone out.
 
 For older installations or to review the helper source, you can also prepare a trusted checkout. Use Git and an OpenSSH client with signature support. Replace `vX.Y.Z` with the trusted release tag that includes these helpers. When the [release checker](updates.md#optional-release-notifications) has already installed its trusted signer file, verify the tag before checking it out.
 

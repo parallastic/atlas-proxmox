@@ -1716,3 +1716,14 @@
 @media (max-width: 540px) {
   .ex-pack { grid-template-columns: minmax(0, 1fr); }
 }
+
+.ex-paging {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.ex-paging .ib {
+  height: 24px;
+  width: 24px;
+}

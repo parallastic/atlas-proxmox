@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import { buildArchive, packZip, unpackZip } from '../public/archive.js';
+import { maxArchive, maxBytes, maxEntries, maxOverhead } from '../public/archive-limits.js';
 
 test('ZIP directory and local records match the original files and independently computed checksums', async () => {
   const when = new Date(2026, 11, 20, 14, 33, 45).getTime();
@@ -86,15 +87,15 @@ test('ZIP rejects traversal, unsafe filename encodings, Windows devices, directo
   await assert.rejects(buildArchive([new Blob()]), /individual files/);
 });
 
-test('ZIP validates limits before reading content and accepts 64 files', async () => {
-  const items = Array.from({ length: 65 }, (_, i) => new File([], String(i)));
-  await assert.rejects(buildArchive([]), /64 files/);
-  await assert.rejects(buildArchive(items), /64 files/);
-  const blob = await buildArchive(items.slice(0, 64));
-  assert.equal(Buffer.from(await blob.slice(-22).arrayBuffer()).readUInt16LE(10), 64);
-  const oversized = Object.defineProperty(new File([], 'test'), 'size', { value: 128 * 1024 ** 2 });
+test('Flat ZIP downloads share the new entry and size limits and validate before reading content', async () => {
+  const items = Array.from({ length: 1025 }, (_, i) => new File([], String(i)));
+  await assert.rejects(buildArchive([]), /at least one file/);
+  await assert.rejects(buildArchive(Array(maxEntries + 1).fill(items[0])), /100,000/);
+  const blob = await buildArchive(items);
+  assert.equal(Buffer.from(await blob.slice(-22).arrayBuffer()).readUInt16LE(10), items.length);
+  const oversized = Object.defineProperty(new File([], 'test'), 'size', { value: maxBytes });
   oversized.slice = () => assert.fail('must validate before reading');
-  await assert.rejects(buildArchive([oversized, new File(['X'], 'extra')]), /128 MiB/);
+  await assert.rejects(buildArchive([oversized, new File(['X'], 'extra')]), /8 GiB/);
 });
 
 const asFile = (path, data) => ({ path, directory: false, blob: new Blob([data]) });
@@ -227,16 +228,17 @@ sys.stdout.buffer.write(out.getvalue())
 });
 
 test('ZIP validates entry and content limits before reading payload and stops deflate overruns', async () => {
-  const folders = Array.from({ length: 1024 }, (_, i) => asFolder('folder' + i));
-  const full = await packZip(folders);
-  assert.equal((await unpackZip(full)).length, 1024);
-  await assert.rejects(packZip([...folders, asFolder('extra')]), /1024/);
-  await assert.rejects(packZip(Array(100).fill(asFolder('a'.repeat(24000)))), /headers/);
-  const tooLarge = Object.defineProperty(new Blob(), 'size', { value: 128 * 1024 ** 2 + 1 });
-  await assert.rejects(packZip([{ path: 'x', directory: false, blob: tooLarge }]), /128 MiB/);
-  const oversized = Object.defineProperty(new Blob(), 'size', { value: 132 * 1024 ** 2 + 1 });
+  assert.equal(maxEntries, 100_000);
+  assert.equal(maxBytes, 8 * 1024 ** 3);
+  assert.equal(maxOverhead, 256 * 1024 ** 2);
+  assert.equal(maxArchive, maxBytes + maxOverhead);
+  await assert.rejects(packZip(Array(maxEntries + 1).fill(asFolder('extra'))), /100,000/);
+  await assert.rejects(packZip([asFolder('é'.repeat(32768))]), /headers/);
+  const tooLarge = Object.defineProperty(new Blob(), 'size', { value: maxBytes + 1 });
+  await assert.rejects(packZip([{ path: 'x', directory: false, blob: tooLarge }]), /8 GiB/);
+  const oversized = Object.defineProperty(new Blob(), 'size', { value: maxArchive + 1 });
   oversized.slice = () => assert.fail('should reject before reading');
-  await assert.rejects(unpackZip(oversized), /132 MiB/);
+  await assert.rejects(unpackZip(oversized), /8.25 GiB/);
 
   const bytes = Buffer.from(await (await packZip([asFile('x', 'a'.repeat(1024 * 1024))])).arrayBuffer());
   const end = bytes.length - 22;
@@ -244,12 +246,134 @@ test('ZIP validates entry and content limits before reading payload and stops de
   const corrupt = Buffer.from(bytes);
   corrupt[31] = 0xff;
   await assert.rejects(unpackZip(new Blob([corrupt])), /compression/);
-  for (const [size, reason] of [[0, /expanded size/], [1048577, /expanded size/], [128 * 1024 ** 2 + 1, /128 MiB/]]) {
+  for (const [size, reason] of [[0, /expanded size/], [1048577, /expanded size/], [128 * 1024 ** 2 + 1, /expanded size/]]) {
     bytes.writeUInt32LE(size, 22);
     bytes.writeUInt32LE(size, central + 24);
     await assert.rejects(unpackZip(new Blob([bytes])), reason);
   }
-  bytes.writeUInt16LE(1025, end + 8);
-  bytes.writeUInt16LE(1025, end + 10);
-  await assert.rejects(unpackZip(new Blob([bytes])), /1024/);
+});
+
+test('ZIP64 round trips 100,000 entries and Python reads the emitted end records', async () => {
+  const rows = Array.from({ length: maxEntries }, (_, i) => asFolder('d' + i));
+  const zip = await packZip(rows);
+  const tail = Buffer.from(await zip.slice(-98).arrayBuffer());
+  assert.equal(tail.readUInt32LE(0), 0x06064b50);
+  assert.equal(tail.readBigUInt64LE(32), BigInt(maxEntries));
+  assert.equal(tail.readUInt32LE(56), 0x07064b50);
+  assert.equal(tail.readUInt16LE(86), 0xffff);
+  const entries = await unpackZip(zip);
+  assert.equal(entries.length, maxEntries);
+  assert.deepEqual(entries.at(-1), rows.at(-1));
+  pythonZip(`
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as z:
+    assert len(z.infolist()) == 100000
+    assert z.read('d99999/') == b''
+`, Buffer.from(await zip.arrayBuffer()));
+});
+
+test('ZIP packs and expands more than 128 MiB in chunks and honors smaller destination limits', async () => {
+  const block = new Blob([new Uint8Array(1024 ** 2).fill(97)]);
+  const blob = new Blob([...Array(129).fill(block), 'end']);
+  blob.arrayBuffer = () => assert.fail('must not allocate the entire source at once');
+  const zip = await packZip([{ path: 'large', directory: false, blob }]);
+  assert.ok(zip.size < 1024 ** 2);
+  await assert.rejects(unpackZip(zip, { limit: blob.size - 1 }), /connection/);
+  const [entry] = await unpackZip(zip, { limit: blob.size });
+  assert.equal(entry.blob.size, blob.size);
+  assert.equal(await entry.blob.slice(-4).text(), 'aend');
+});
+
+test('ZIP reads forced ZIP64 local sizes, single-disk end records, offsets and streaming descriptors', async () => {
+  for (const stream of [false, true]) {
+    const zip = pythonZip(`
+class Output(io.BytesIO):
+    def seek(self, *args):
+        if ${stream ? 'True' : 'False'}:
+            raise io.UnsupportedOperation()
+        return super().seek(*args)
+out = Output()
+zipfile.ZIP64_LIMIT = 20
+zipfile.ZIP_FILECOUNT_LIMIT = 1
+with zipfile.ZipFile(out, 'w') as z:
+    z.writestr('data', b'a' * 10000, zipfile.ZIP_DEFLATED)
+    z.writestr('x', b'xy')
+sys.stdout.buffer.write(out.getvalue())
+`);
+    const [data, x] = await unpackZip(new Blob([zip]));
+    assert.equal(await data.blob.text(), 'a'.repeat(10000));
+    assert.equal(await x.blob.text(), 'xy');
+    if (stream) {
+      const descriptor = zip.indexOf(Buffer.from('504b0708', 'hex'));
+      assert.ok(descriptor > 0);
+      zip[descriptor + 20] ^= 1;
+      await assert.rejects(unpackZip(new Blob([zip])), /ZIP/);
+    }
+  }
+  const localOnly = pythonZip(`
+out = io.BytesIO()
+with zipfile.ZipFile(out, 'w') as z, z.open('small', 'w', force_zip64=True) as f:
+    f.write(b'hello')
+sys.stdout.buffer.write(out.getvalue())
+`);
+  const [small] = await unpackZip(new Blob([localOnly]));
+  assert.equal(await small.blob.text(), 'hello');
+});
+
+test('ZIP64 rejects corrupt records, oversized and conflicting sizes and unsupported metadata', async () => {
+  const zip = pythonZip(`
+zipfile.ZIP64_LIMIT = 5
+out = io.BytesIO()
+with zipfile.ZipFile(out, 'w') as z:
+    z.writestr('x', b'X' * 500, zipfile.ZIP_DEFLATED)
+    z.writestr('y', b'Y')
+sys.stdout.buffer.write(out.getvalue())
+`);
+  const end = zip.length - 98;
+  const central = Number(zip.readBigUInt64LE(end + 48));
+  const extra = central + 46 + 1;
+  const second = extra + 20;
+  const reject = async (change, reason = /ZIP/) => {
+    const copy = Buffer.from(zip);
+    change(copy);
+    await assert.rejects(unpackZip(new Blob([copy])), reason);
+  };
+  await reject(b => b.writeUInt32LE(1, end + 60), /Multi-disk/);
+  await reject(b => b.writeUInt32LE(2, end + 72), /Multi-disk/);
+  await reject(b => b.writeUInt32LE(1, end + 16), /Multi-disk/);
+  await reject(b => b.writeBigUInt64LE(0n, end + 64));
+  await reject(b => b.writeBigUInt64LE(45n, end + 4));
+  await reject(b => b.writeBigUInt64LE(1n, end + 48), /Conflicting/);
+  await reject(b => b.writeBigUInt64LE(1n << 63n, end + 48), /size or offset/);
+  await reject(b => {
+    b.writeBigUInt64LE(BigInt(maxEntries + 1), end + 24);
+    b.writeBigUInt64LE(BigInt(maxEntries + 1), end + 32);
+    b.fill(0xff, end + 84, end + 88);
+  }, /100,000/);
+  await reject(b => b.writeBigUInt64LE(0n, second + 46 + 1 + 4)); // Overlap the first local header.
+  await reject(b => b.writeBigUInt64LE(BigInt(maxBytes + 1), extra + 4), /8 GiB/);
+  await reject(b => b.writeBigUInt64LE(BigInt(maxBytes), extra + 4), /8 GiB/); // Plus y.
+  await reject(b => b.writeBigUInt64LE(499n, 31 + 4)); // Conflicting local size.
+  await reject(b => b.writeUInt16LE(0x756e, extra), /metadata/);
+  await reject(b => b.writeUInt16LE(0x756e, 31), /metadata/);
+  await reject(b => b.writeUInt16LE(8, extra + 2));
+  await reject(b => b.writeUInt16LE(0o120777, central + 40), /Links/);
+});
+
+test('ZIP checks cancellation during compression and extraction, before returning any files', async () => {
+  const entry = asFile('data', 'b'.repeat(3 * 1024 ** 2));
+  const stopped = Error('Cancelled.');
+  const cancelDuring = action => {
+    let checks = 0, started = false;
+    return {
+      progress(text) {
+        if (text.includes(action)) started = true;
+      },
+      check() {
+        if (started && ++checks >= 3) throw stopped;
+      },
+    };
+  };
+  await assert.rejects(packZip([entry], cancelDuring('Packing')), stopped);
+  const zip = await packZip([entry]);
+  await assert.rejects(unpackZip(zip, cancelDuring('Reading')), stopped);
 });

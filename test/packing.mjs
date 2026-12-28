@@ -51,7 +51,7 @@ test('Preflight rejects traversal, special names, aliases and file/directory col
     assert.throws(() => planEntries(entries), /conflict/);
   assert.deepEqual(planEntries([file('folder/doc'), dir('folder')]).map(f => f.path), ['folder', 'folder/doc']);
   assert.throws(() => planEntries([file('a')], 2), /size limit/);
-  assert.throws(() => planEntries(Array.from({length: 514}, (_, k) => file(k + '/x'))), /1,024/);
+  assert.throws(() => planEntries(Array.from({length: 3126}, (_, k) => file(k + '/x'.repeat(31)))), /100,000/);
 });
 
 test('No writes on invalid members, aliases, existing output, special files, cancellation or a changed size', async () => {
@@ -90,4 +90,29 @@ test('Ticketed downloads validate actual bytes and never follow a redirect', asy
   await assert.rejects(readArchiveStream('bad', 3, () => {}), /ticket/);
   globalThis.fetch.mock.mockImplementation(async () => new Response('abc', { headers: { 'Content-Length': '2' } }));
   await assert.rejects(readArchiveStream(token, 2, () => {}), /grew/);
+});
+
+test('Explorer extracts thousands of files and implicit folders into a fresh destination', async () => {
+  const io = fixture();
+  const zip = await packZip(Array.from({length: 2500}, (_, k) => file('assets/' + k + '.txt')));
+  io.records.set('project.zip', zip);
+  await archiveJob([{ name: 'project.zip', type: 'file', size: zip.size }], { extract: true, name: 'project' }, io);
+  assert.equal(io.writes.length, 2502);
+  assert.equal(io.writes.at(-1), 'project/assets/2499.txt');
+});
+
+test('batch failure stops extraction without retrying or claiming an uncertain count', async () => {
+  const io = fixture();
+  const zip = await packZip(Array.from({length: 130}, (_, i) => file(String(i))));
+  io.records.set('input.zip', zip);
+  let batches = 0;
+  io.writeBatch = async (folder, files) => {
+    assert.equal(folder, 'output');
+    assert.equal(files.length, 64);
+    if (++batches === 2) throw Error('Connection lost');
+  };
+  await assert.rejects(archiveJob([{type:'file', name:'input.zip', size:zip.size}],
+    {name:'output', extract:true}, io), /Confirmed 64 of 130.*partial results.*Connection lost/);
+  assert.equal(batches, 2);
+  assert.deepEqual(io.writes, ['output']);
 });
