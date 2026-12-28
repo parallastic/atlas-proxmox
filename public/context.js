@@ -175,10 +175,10 @@ function commands(target, helpers) {
       heading = row?.querySelector('.fileline span')?.textContent;
       const control = (name) => row.querySelector('[data-f="' + name + '"]');
       const checked = row?.querySelector('[data-pick]');
-      const group = toolbar || (checked?.checked && list.querySelectorAll('[data-pick]:checked').length > 1);
+      const group = toolbar || (checked?.checked && Number(list.querySelector('[data-part=exSelection]')?.dataset.count) > 1);
       if (group) {
         heading = list.querySelector('[data-part=exSelection] strong')?.textContent;
-        add('Download ZIP', 'Download', file('take'));
+        add(file('take')?.textContent.trim(), 'Download', file('take'));
         add('Compress selected…', 'Archive', file('compress'));
         add('Extract…', 'FolderOpen', file('extract'));
         add('Cut selected', 'Scissors', file('cut'));
@@ -192,15 +192,15 @@ function commands(target, helpers) {
         add('Delete selected…', 'Trash2', file('deleteSelected'), undefined, undefined, 'danger');
       } else {
         add(row.hasAttribute('data-folder') ? 'Open folder' : 'Open file', 'FolderOpen', control('open'));
-        add('Download', 'Download', control('get'));
+        add(row.hasAttribute('data-folder') ? 'Download ZIP' : 'Download', 'Download', control('get'));
         const archive = mode => control('open').dispatchEvent(new window.CustomEvent('atlas-archive', { bubbles: true, detail: mode }));
-        add('Compress…', 'Archive', control('open'), () => archive('compress'));
+        if (!row.hasAttribute('data-drive')) add('Compress…', 'Archive', control('open'), () => archive('compress'));
         if (row.hasAttribute('data-extract')) add('Extract…', 'FolderOpen', control('open'), () => archive('extract'));
         add('Copy to…', 'Copy', control('copy'));
         add('Copy to another machine', 'Copy', control('transfer'));
         add('Rename or move…', 'FolderInput', control('move'));
         add(checked?.checked ? 'Deselect' : 'Select', 'Check', checked);
-        add('Delete file…', 'Trash2', control('delete'), undefined, undefined, 'danger');
+        add(row.hasAttribute('data-folder') ? 'Delete folder…' : 'Delete file…', 'Trash2', control('delete'), undefined, undefined, 'danger');
       }
     } else if (target.closest('.ex-main,.ex-body,.ex-foot,.ex-actions,.ex-path')) {
       heading = 'This folder';
@@ -208,6 +208,7 @@ function commands(target, helpers) {
       add('Paste files from clipboard', 'ClipboardPaste', file('clipboard'));
       add('Clear clipboard', 'X', file('release'));
       add('Upload files…', 'Upload', file('upload'));
+      add('Upload folder…', 'FolderInput', file('uploadFolder'));
       add('New folder', 'FolderPlus', file('mkdir'));
       add('New file', 'FilePlus', file('new'));
       add('Refresh', 'RefreshCw', file('reload'));

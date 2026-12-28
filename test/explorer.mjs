@@ -107,6 +107,110 @@ const renderedPlaces = (v) =>
     button: (a, label, css, attrs) => '<button data-action="' + a + '" ' + attrs + '>' + label + '</button>',
   }).places(v.step(0).path, v);
 
+test('removing a tree cleans up navigation and saved shortcuts without matching sibling prefixes', async () => {
+  const { view } = storeFixture();
+  const v = view();
+  const visit = (p, index) => v.visit(p, index, connection);
+  for (const path of ['/', '/old', '/old/logs', '/old-other', '/old/logs', '/', '/old/data', '/next'])
+    await visit(path);
+  await visit('/', 5);
+  assert.deepEqual(v.frequent, ['/old/logs']);
+  v.basket = { mode: 'copy', folder: '/old/logs', items: [{ name: 'app' }] };
+  v.removed('/old');
+  assert.equal(v.basket, null);
+  assert.equal(v.step(-1).path, '/old-other');
+  assert.equal(v.step(0).path, '/');
+  assert.equal(v.step(1).path, '/next');
+  assert.deepEqual(v.frequent, []);
+  assert.deepEqual(v.recent, ['/next', '/old-other']);
+  const restored = view();
+  await restored.visit('/', undefined, connection);
+  assert.deepEqual(restored.recent, v.recent);
+});
+
+test('moving a folder remaps child paths, home and basket while preserving visits from another pane', async () => {
+  const { view } = storeFixture();
+  const v = view();
+  for (const path of ['/old/home', '/old/logs', '/old-other', '/old/logs', '/'])
+    await v.visit(path, undefined, connection);
+  const second = view();
+  await second.visit('/', undefined, connection);
+  await second.visit('/elsewhere', undefined, connection);
+  v.basket = { mode: 'move', folder: '/old/logs', items: [{ name: 'app' }] };
+  v.moved('/old', '/new');
+  assert.equal(v.home, '/new/home');
+  assert.equal(v.basket.folder, '/new/logs');
+  assert.equal(v.step(-1).path, '/new/logs');
+  assert.equal(v.step(-2).path, '/old-other');
+  assert.deepEqual(v.frequent, ['/new/logs']);
+  assert.deepEqual(v.recent, ['/elsewhere', '/new/logs', '/old-other']);
+  const restored = view();
+  await restored.visit('/', undefined, connection);
+  assert.deepEqual(restored.recent, v.recent);
+  v.removed('/new');
+  assert.equal(v.home, '/');
+  assert.equal(v.basket, null);
+});
+
+test('a partial operation removes only confirmed direct clipboard entries and skips unrelated files', async () => {
+  const v = directoryState();
+  await v.visit('/');
+  v.basket = { folder: '/', items: ['a', 'b', 'c', 'cc'].map(name => ({ name })) };
+  v.removed(['/a', '/nested/b', '/c']);
+  assert.deepEqual(v.basket.items, [{ name: 'b' }, { name: 'cc' }]);
+  v.moved('/b', '/new');
+  assert.deepEqual(v.basket.items, [{ name: 'cc' }]);
+  v.removed('/cc');
+  assert.equal(v.basket, null);
+});
+
+const controls = options => makeExplorer({
+  button: (a, label, css, attrs = '') => '<button data-f="' + a + '" ' + attrs + '>' + label + '</button>',
+  icon: (a, symbol, label) => '<button data-f="' + a + '">' + label + '</button>',
+  i: () => '',
+  esc: String,
+  bytes: String,
+  join: (path, name) => path.replace(/\/$/, '') + '/' + name,
+  canDelete: () => true,
+  multi: true,
+  ...options,
+});
+test('folder rows offer ZIP download, transfer, copy and delete in both views with read-only restrictions', () => {
+  const v = directoryState(), entries = [{ type: 'dir', name: 'docs' }];
+  v.selected.add(0);
+  for (const locked of [false, true]) {
+    const ex = controls({ readOnly: () => locked, canDelete: () => !locked });
+    const selected = ex.selection(v, entries);
+    assert.match(selected, /Download ZIP/);
+    assert.match(selected, /data-f="transfer"/);
+    assert.equal(selected.includes('data-f="deleteSelected"'), !locked);
+    assert.equal(/data-f="duplicate"[^>]*>Copy/.test(selected), !locked);
+    assert.doesNotMatch(selected, /data-f="duplicate"[^>]*disabled/);
+    for (const tiles of [false, true]) {
+      const html = ex.items(v, v.rows(entries), '/', tiles);
+      assert.match(html, /draggable="true"/);
+      assert.match(html, /data-f="get"[^>]*>Download ZIP/);
+      assert.match(html, /data-f="transfer"/);
+      for (const name of ['copy', 'move', 'delete']) assert.equal(html.includes('data-f="' + name + '"'), !locked);
+    }
+  }
+});
+
+test('Windows drive picker keeps navigation but never allows operations on a drive', async () => {
+  const v = directoryState(), entries = [{ type: 'dir', name: 'C:' }];
+  await v.visit('/');
+  v.basket = { folder: '/C:/old', items: [{ name: 'file' }] };
+  const ex = controls({ windowsRoot: () => true });
+  const html = ex.frame('/', v) + ex.heading(v, v.rows(entries)) +
+    ex.selection(v, entries) + ex.items(v, v.rows(entries), '/', false);
+  assert.match(html, /data-drive/);
+  assert.match(html, /data-folder="\/C:"/);
+  assert.match(html, /data-f="open"[^>]*>/);
+  assert.match(html, /data-pick="0"[^>]*disabled/);
+  assert.doesNotMatch(html, /draggable="true"|data-f="open"[^>]*disabled/);
+  assert.doesNotMatch(html, /data-f="(upload|mkdir|new|paste|clipboard|trash|get|transfer|delete|move|copy)"/);
+});
+
 test('folder shortcuts are bounded, deduplicated and ranked by visit count without counting refreshes', async () => {
   const { items, view } = storeFixture();
   const v = view();

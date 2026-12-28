@@ -93,6 +93,8 @@ export function installDialogs() {
   installed = true;
   document.documentElement.classList.add('atlas-controls');
   function source(e) {
+    // A second modal cannot open while a confirmation owns the form.
+    if (question) return;
     const s =
       e.target.closest?.('select') || e.target.closest?.('.select, .ac-config .setting')?.querySelector('select');
     if (s && !s.multiple && s.size < 2 && !s.matches(':disabled') && s.options.length) return s;

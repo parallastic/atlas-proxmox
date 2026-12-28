@@ -202,12 +202,8 @@ export function createExplorers(h) {
         const folder = sub?.dataset.folder;
         const ready = tools.acceptsDrop(folder) && !document.querySelector('dialog[open]');
         if (type === 'dragover') {
-          if (!drag.source.regular && !drag.warned) {
-            drag.warned = true;
-            h.toast('Only individual files can be copied between explorers.');
-          }
-          mark(ready && drag.source.regular ? sub || el : null);
-          e.dataTransfer.dropEffect = ready && drag.source.regular ? 'copy' : 'none';
+          mark(ready ? sub || el : null);
+          e.dataTransfer.dropEffect = ready ? 'copy' : 'none';
           return;
         }
         const { source } = drag;

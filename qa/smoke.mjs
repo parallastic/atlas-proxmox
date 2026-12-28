@@ -10,6 +10,7 @@ import { chromium, firefox } from 'playwright';
 import { createAtlas } from '../server.mjs';
 import { testLayouts } from './layouts.mjs';
 import { testEditor } from './editor.mjs';
+import { testFolders } from './folders.mjs';
 import { testPackages } from './packages.mjs';
 import { testInsights } from './insights.mjs';
 
@@ -217,6 +218,7 @@ const cases = {
   multi: page => dashboard(page,true),
   layouts: testLayouts,
   editor: testEditor,
+  folders: testFolders,
   packages: testPackages,
   insights: testInsights,
 };

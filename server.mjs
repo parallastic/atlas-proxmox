@@ -113,6 +113,8 @@ const assets = new Map([
     'packing.js',
     'tar.js',
     'explorer.js',
+    'file-tree.js',
+    'local-folders.js',
     'uploads.js',
     'tools.js',
     'management.js',

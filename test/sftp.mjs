@@ -43,7 +43,7 @@ function serve(s, files, gate) {
   s.on('REALPATH', (id, path) =>
     s.name(id, [
       {
-        filename: path === '.' ? '/home' : path.replace(/^\/alias(?=\/|$)/, '/home'),
+        filename: path === '.' ? '/home' : gate.redirect?.(path) ?? path.replace(/^\/alias(?=\/|$)/, '/home'),
         longname: '',
         attrs: attrs(0, 0o40755),
       },
@@ -51,16 +51,20 @@ function serve(s, files, gate) {
   );
   s.on('OPENDIR', (id, path) => path === '/lost+found' ? s.status(id, 3) : handle(id, path));
   s.on('READDIR', (id, h) => {
-    if (handles.get(String(h)) === 'listed') return s.status(id, 1);
+    const dir = handles.get(String(h));
+    if (dir === 'listed') return s.status(id, 1);
     handles.set(String(h), 'listed');
-    s.name(
-      id,
-      [...files].map(([path, f]) => ({
-        filename: path.slice(6),
+    const prefix = dir === '/' ? '/' : dir + '/';
+    const entries = [...files]
+      .filter(([path]) => path.startsWith(prefix) && path.lastIndexOf('/') === prefix.length - 1)
+      .map(([path, f]) => ({
+        filename: path.slice(prefix.length),
         longname: path === '/home/test.txt' ? '-rw-r--r--    1 demo  www-data   3 Feb  3 12:00 test.txt' : '',
         attrs: f.attrs,
-      })),
-    );
+      }));
+    gate.onList?.(dir, entries);
+    if (!entries.length) return s.status(id, 1);
+    s.name(id, entries);
   });
   s.on('LSTAT', (id, path) => {
     if (path === '/home/no-permission') return s.status(id, 3);
@@ -132,6 +136,13 @@ function serve(s, files, gate) {
     if (!files.get(path)?.removable) assert.match(path, /^\/home\/(?:nested\/)?\.atlas-[a-f0-9]+\.tmp$/);
     if (gate.denyRemoval) return s.status(id, 3, 'private error');
     s.status(id, files.delete(path) ? 0 : 2);
+  });
+  s.on('RMDIR', (id, path) => {
+    assert.equal(files.get(path)?.attrs.mode & 0o170000, 0o040000);
+    if (gate.denyRemoval) return s.status(id, 3, 'private error');
+    if ([...files.keys()].some((name) => name.startsWith(path + '/'))) return s.status(id, 4);
+    files.delete(path);
+    s.status(id, 0);
   });
 }
 
@@ -816,6 +827,104 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       assert.ok(!files.has(request.path));
     }
   });
+  await t.test('folder deletion removes only empty directories and explicitly reviewed files', async () => {
+    const folder = { vmid: 101, path: '/home/deletion test' };
+    const child = { ...folder, path: folder.path + '/empty' };
+    const file = { ...folder, path: folder.path + '/.hidden' };
+    const inspect = (entry) => call('list', { ...entry, forDelete: true });
+    const remove = (entry) => call('delete', { ...entry, confirm: true, kind: 'dir' });
+    try {
+      await call('mkdir', folder);
+      await call('mkdir', child);
+      files.set(file.path, { attrs: attrs(42), removable: true });
+      const { entries, cwd } = await inspect(folder);
+      assert.equal(cwd, folder.path);
+      assert.deepEqual(entries.map((e) => [e.name, e.type]), [['empty', 'dir'], ['.hidden', 'file']]);
+      assert.deepEqual((await inspect(child)).entries, []);
+      await assert.rejects(remove(folder), { status: 409, message: /empty/ });
+      assert.ok(files.has(child.path) && files.has(file.path) && files.has(folder.path));
+      const expected = { size: 42, mtime: 100 };
+      const unlink = (expected) => call('delete', { ...file, confirm: true, expected });
+      for (const bad of [1, null, {}, { ...expected, size: -1 }, { ...expected, mtime: '100' },
+        { ...expected, mtime: 1.5 }, { ...expected, extra: true }])
+        await assert.rejects(unlink(bad), { status: 400 });
+      for (const changed of [{ ...expected, size: 41 }, { ...expected, mtime: 99 }])
+        await assert.rejects(unlink(changed), { status: 409, message: /changed/ });
+      assert.ok(files.has(file.path));
+      assert.deepEqual(await unlink(expected), { ok: true });
+      assert.deepEqual(await remove(child), { ok: true });
+      files.set(folder.path + '/new', { attrs: attrs() });
+      await assert.rejects(remove(folder), { status: 409 });
+      assert.ok(files.has(folder.path + '/new'));
+      files.delete(folder.path + '/new');
+      assert.deepEqual(await remove(folder), { ok: true });
+      await assert.rejects(remove(folder), { status: 404 });
+    } finally {
+      for (const key of [folder.path, file.path, child.path, folder.path + '/new']) files.delete(key);
+    }
+  });
+  await t.test('delete preflight blocks redirects, incomplete or unsafe entries and changing directories', async () => {
+    const path = '/home/preflight';
+    const scan = (extra = {}) => call('list', { vmid: 101, path, forDelete: true, ...extra });
+    const item = path + '/item';
+    await call('mkdir', { vmid: 101, path });
+    try {
+      for (const forDelete of [1, 'true', null, false]) await assert.rejects(scan({ forDelete }), { status: 400 });
+      for (const bad of ['/', '/C:', '/home/test.txt', '/home/other', '/home/fifo', '/home/\u202e', '/home/\\name'])
+        await assert.rejects(scan({ path: bad }), { status: 400 });
+      await assert.rejects(scan({ path: '/alias/preflight' }), { status: 409 });
+      for (const [name, mode] of [['link', 0o120777], ['pipe', 0o10644], ['bad\nname'], ['\\'], ['\u202e'], ['  ']]) {
+        const key = path + '/' + name;
+        files.set(key, { attrs: attrs(0, mode) });
+        try { await assert.rejects(scan(), { status: 409 }); }
+        finally { files.delete(key); }
+      }
+      files.set(item, { attrs: attrs() });
+      gate.onList = (_, entries) => entries.push(entries[0]);
+      await assert.rejects(scan(), { status: 409 });
+      gate.onList = () => files.get(path).attrs.mtime++;
+      await assert.rejects(scan(), { status: 409 });
+      gate.onList = () => { gate.redirect = (name) => name === path ? '/home' : name; };
+      await assert.rejects(scan(), { status: 409 });
+      assert.ok(files.has(path) && files.has(item));
+    } finally {
+      delete gate.onList;
+      delete gate.redirect;
+      files.delete(item);
+      files.delete(path);
+    }
+  });
+  await t.test('folder deletion requires an explicit kind, confirmation and unchanged canonical directory', async () => {
+    const path = '/home/remove-me';
+    const request = { vmid: 101, path, confirm: true, kind: 'dir' };
+    const remove = (extra = {}) => call('delete', { ...request, ...extra });
+    await call('mkdir', { vmid: 101, path });
+    try {
+      for (const kind of [undefined, 'file', 'directory', 1, null])
+        await assert.rejects(remove({ kind }), { status: 400 });
+      for (const confirm of [undefined, false, 1, 'true', null])
+        await assert.rejects(remove({ confirm }), { status: 400 });
+      for (const bad of ['/', '/C:', '/home/test.txt', '/home/other', '/home/fifo', '/home/../bad'])
+        await assert.rejects(remove({ path: bad }), { status: 400 });
+      await assert.rejects(remove({ recursive: true }), { status: 400 });
+      await assert.rejects(remove({ expected: { size: 0, mtime: 100 } }), { status: 400 });
+      await assert.rejects(remove({ vmid: 102 }), { status: 403 });
+      await assert.rejects(remove({ path: '/alias/remove-me' }), { status: 409 });
+      gate.denyRemoval = true;
+      await assert.rejects(remove(), { status: 403 });
+      delete gate.denyRemoval;
+      gate.redirect = (p) => p === path ? '/home' : p;
+      await assert.rejects(remove(), { status: 409 });
+      delete gate.redirect;
+      files.set(path, { attrs: attrs(), removable: true });
+      await assert.rejects(remove(), { status: 400 });
+      assert.ok(files.has(path));
+    } finally {
+      delete gate.denyRemoval;
+      delete gate.redirect;
+      files.delete(path);
+    }
+  });
   await t.test('delete checks current guest state, ACL and session before unlinking', async () => {
     const user = { ...session };
     const request = { vmid: 101, path, confirm: true };
@@ -865,6 +974,9 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
           status: 409,
           message: /Another operation/,
         });
+        const directory = { vmid: 101, path: '/home/nested', pane };
+        await assert.rejects(call('list', { ...directory, forDelete: true }), { status: 409, message: /Another operation/ });
+        await assert.rejects(call('delete', { ...directory, kind: 'dir', confirm: true }), { status: 409, message: /Another operation/ });
         for (const source of ['/alias/test.txt', '/home/nested']) {
           await assert.rejects(
             call('move', { vmid: 101, path: source, destination: '/home/unexpected' }, second),
@@ -995,6 +1107,8 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
     for (const action of ['copy', 'move', 'mkdir', 'write', 'create-files'])
       await assert.rejects(host(action, { vmid, path }), { status: 403 });
     await assert.rejects(host('delete', { vmid, path, confirm: true }), { status: 403 });
+    await assert.rejects(host('list', { vmid, path: '/home/nested', forDelete: true }), { status: 403 });
+    await assert.rejects(host('delete', { vmid, path: '/home/nested', kind: 'dir', confirm: true }), { status: 403 });
     nodeAllowed = false;
     await assert.rejects(host('read', { vmid, path }), { status: 403 });
     nodeAllowed = true;
@@ -1057,6 +1171,11 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       await host('connect', credentials);
       assert.deepEqual(await host('delete', request), { ok: true });
       assert.ok(!files.has(request.path));
+      const directory = { vmid, path: '/home/empty directory' };
+      await host('mkdir', directory);
+      assert.deepEqual((await host('list', { ...directory, forDelete: true })).entries, []);
+      assert.deepEqual(await host('delete', { ...directory, confirm: true, kind: 'dir' }), { ok: true });
+      assert.ok(!files.has(directory.path));
     }
   });
   await t.test('unavailable container subsystem fails closed without private error details', async () => {

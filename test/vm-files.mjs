@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  mkdirSync,
   mkdtempSync,
   symlinkSync,
   linkSync,
@@ -132,6 +133,18 @@ test('a 32 KiB binary upload fits the form body even with maximum Base64 slash d
   assert.ok(form.toString().length < 64000);
 });
 
+test('the fixed helpers leave room for 32 KiB creates and edits at maximum Unicode path length', async () => {
+  for (const [ostype, path] of [
+    ['l26', ('/' + 'Ω'.repeat(127)).repeat(8)],
+    ['win11', '/C:/' + 'Ω'.repeat(244)],
+  ]) {
+    const { run, commands } = fixture({ vm: { ostype }, guest: () => '{"ok":true}' });
+    for (const revision of [null, hash('old')])
+      await run('write', path, { data: encode(Buffer.alloc(32768, 255)), revision });
+    checkForms(commands);
+  }
+});
+
 test('Linux helper refuses symbolic links, hard links and oversized reads', async (t) => {
   const dir = temp(t);
   const { run } = fixture({ guest: python });
@@ -168,7 +181,7 @@ test('confirmed Linux delete removes one regular file of any size, using only li
   checkForms(commands);
 });
 
-test('Linux delete refuses folders, links, special files and protected permissions', async (t) => {
+test('Linux file delete refuses folders, links, special files and protected permissions', async (t) => {
   const dir = temp(t);
   const file = join(dir, 'file');
   const symlink = join(dir, 'symlink');
@@ -193,6 +206,121 @@ test('Linux delete refuses folders, links, special files and protected permissio
   await refuse(hardlink);
   assert.equal(statSync(file).nlink, 2);
   assert.equal(readFileSync(file, 'utf8'), 'keep');
+});
+
+const folderDelete = { confirm: true, kind: 'dir' };
+const preview = { forDelete: true };
+
+test('VM folder deletion requires a separate explicit kind and removes only an empty directory', async (t) => {
+  const dir = temp(t);
+  const folder = join(dir, 'Ω $() [1];');
+  const file = join(folder, '.hidden');
+  const keep = join(dir, 'untouched');
+  mkdirSync(folder);
+  writeFileSync(file, 'original');
+  writeFileSync(keep, 'keep');
+  const { run, commands } = fixture({ guest: python });
+  const { entries: [{ name, size, mtime }] } = await run('list', folder, preview);
+  assert.equal(name, '.hidden');
+  await assert.rejects(run('delete', file, folderDelete), { status: 400 });
+  await assert.rejects(run('delete', folder, folderDelete), { status: 409 });
+  for (const expected of [{ size: size + 1, mtime }, { size, mtime: mtime - 1 }])
+    await assert.rejects(run('delete', file, { confirm: true, expected }), { status: 409 });
+  assert.equal(readFileSync(file, 'utf8'), 'original');
+  assert.deepEqual(await run('delete', file, { confirm: true, expected: { size, mtime } }), { ok: true });
+  assert.deepEqual((await run('list', folder, preview)).entries, []);
+  await assert.rejects(run('delete', folder, { confirm: true }), { status: 400 });
+  const unconfirmed = JSON.stringify({ op: 'delete', kind: 'dir', path: folder });
+  assert.equal(JSON.parse(python(commands[0].command, unconfirmed)).error, 'path');
+  writeFileSync(file, 'new arrival');
+  await assert.rejects(run('delete', folder, folderDelete), { status: 409 });
+  assert.equal(readFileSync(file, 'utf8'), 'new arrival');
+  rmSync(file);
+  assert.deepEqual(await run('delete', folder, folderDelete), { ok: true });
+  assert.deepEqual(readdirSync(dir), ['untouched']);
+  await assert.rejects(run('delete', folder, folderDelete), { status: 404 });
+  checkForms(commands);
+});
+
+test('VM folder preflight refuses unsupported children, read-only items and symlink paths before deletion', async (t) => {
+  const dir = temp(t);
+  const folder = join(dir, 'sub');
+  const file = join(dir, 'keep');
+  const bad = join(folder, 'bad');
+  mkdirSync(folder);
+  writeFileSync(file, 'keep');
+  const { run } = fixture({ guest: python });
+  for (const add of [
+    () => symlinkSync(dir, bad),
+    () => linkSync(file, bad),
+    () => execFileSync('mkfifo', [bad]),
+    () => writeFileSync(bad, 'protected', { mode: 0o444 }),
+    () => mkdirSync(bad, 0o555),
+  ]) {
+    add();
+    await assert.rejects(run('list', folder, preview), { status: 400 });
+    await assert.rejects(run('delete', bad, folderDelete), { status: 400 });
+    assert.equal((await run('list', folder)).entries.length, 1);
+    rmSync(bad, { recursive: true });
+  }
+  symlinkSync(dir, bad);
+  for (const path of [bad, join(bad, 'sub')]) {
+    await assert.rejects(run('list', path, preview), { status: 400 });
+    await assert.rejects(run('delete', path, folderDelete), { status: 400 });
+  }
+  assert.equal(readFileSync(file, 'utf8'), 'keep');
+});
+
+test('Linux delete and preflight refuse bind mounts even on the same device', async (t) => {
+  const dir = temp(t);
+  const mount = join(dir, 'fake mount');
+  mkdirSync(mount);
+  const { run } = fixture({
+    guest(command, input) {
+      // A local bind mount can have the same device ID as its parent.
+      const line = '1 2 3:4 /src ' + mount.replaceAll(' ', '\\040') + ' rw - ext4 /dev/a rw';
+      const args = [...command];
+      args[4] = args[4].replace('for line in mounts:', 'for line in [*mounts, ' + JSON.stringify(line) + ']:');
+      return python(args, input);
+    },
+  });
+  assert.equal((await run('list', dir)).entries[0].type, 'dir');
+  for (const path of [dir, mount]) await assert.rejects(run('list', path, preview), { status: 400 });
+  await assert.rejects(run('delete', mount, folderDelete), { status: 400 });
+  assert.equal(statSync(mount).isDirectory(), true);
+});
+
+test('VM deletion preview and confirmation reject ambiguous options and roots', async () => {
+  const { run, calls, commands } = fixture();
+  for (const kind of ['file', 'directory', true, null, 1, ''])
+    await assert.rejects(run('delete', '/x', { confirm: true, kind }), { status: 400 });
+  for (const forDelete of [false, 'true', 1, null])
+    await assert.rejects(run('list', '/x', { forDelete }), { status: 400 });
+  const expected = { size: 0, mtime: 0 };
+  for (const value of [null, true, 42, [], {}, { size: -1, mtime: 0 }, { size: 1, mtime: 0.5 }, { ...expected, x: 1 }])
+    await assert.rejects(run('delete', '/x', { confirm: true, expected: value }), { status: 400 });
+  await assert.rejects(run('delete', '/x', { ...folderDelete, expected }), { status: 400 });
+  await assert.rejects(run('delete', '/x', { kind: 'dir' }), { status: 400 });
+  assert.deepEqual(calls, []);
+  for (const path of ['/', '/  ', '/a\u202e', '/a\u2066/b', '/bad\ufffd']) {
+    await assert.rejects(run('delete', path, folderDelete), { status: 400 });
+    await assert.rejects(run('list', path, preview), { status: 400 });
+  }
+  assert.equal(commands.length, 0);
+});
+
+test('VM deletion preview rejects incomplete or ambiguous agent listings', async () => {
+  const file = { name: 'readme', type: 'file', size: 1, mtime: 0 };
+  for (const [result, status] of [
+    [{ entries: [file], incomplete: true }, 502],
+    [{ entries: [file, file] }, 400],
+    [{ entries: [file, { ...file, name: 'README' }] }, 400],
+    [{ entries: [{ ...file, name: 'hidden\u202edoc' }] }, 400],
+    [{ entries: [{ ...file, type: 'other' }] }, 400],
+  ]) {
+    const { run } = fixture({ vm: { ostype: 'win11' }, guest: () => JSON.stringify(result) });
+    await assert.rejects(run('list', '/C:/work', preview), { status });
+  }
 });
 
 test('Linux delete rechecks the selected file after locking it', async (t) => {
@@ -223,6 +351,25 @@ fcntl.flock = swap
   await assert.rejects(run('delete', file, { confirm: true }), { status: 409 });
   assert.equal(readFileSync(file + '.old', 'utf8'), 'keep original');
   assert.equal(readFileSync(file, 'utf8'), 'keep replacement');
+});
+
+test('Linux folder delete detects a replacement after opening the directory', async (t) => {
+  const dir = temp(t);
+  const path = join(dir, 'folder');
+  mkdirSync(path);
+  const { run } = fixture({
+    guest(command, input) {
+      const args = [...command];
+      args[4] = args[4].replace('again, leaf = parent(path)', [
+        "os.rename(path,path+'.old')",
+        '    os.mkdir(path)',
+        '    again, leaf = parent(path)',
+      ].join('\n'));
+      return python(args, input);
+    },
+  });
+  await assert.rejects(run('delete', path, folderDelete), { status: 409 });
+  assert.deepEqual(readdirSync(dir).sort(), ['folder', 'folder.old']);
 });
 
 test('delete requires explicit confirmation for a single path and an unambiguous agent reply', async () => {
@@ -350,6 +497,37 @@ test('Windows delete sends confirmed filenames as JSON only and maps refused fil
   });
   assert.deepEqual(await run('delete', path, { confirm: true }), { ok: true });
   await assert.rejects(run('delete', path, { confirm: true }), { status: 400 });
+  checkForms(commands);
+});
+
+test('Windows deletion preview stays off drive roots and the fixed command never deletes recursively', async () => {
+  const path = '/C:/Users/Work/$folder [1]; Ω';
+  const expected = { size: 17, mtime: 40 };
+  const responses = [
+    { entries: [{ type: 'file', name: 'test', ...expected }] },
+    { error: 'changed' },
+    { error: 'nonempty' },
+    { ok: true },
+  ];
+  const { run, commands } = fixture({
+    vm: { ostype: 'win11' },
+    guest: () => JSON.stringify(responses.shift()),
+  });
+  for (const root of ['/', '/C:', '/D:/']) {
+    await assert.rejects(run('list', root, preview), { status: 400 });
+    await assert.rejects(run('delete', root, folderDelete), { status: 400 });
+  }
+  assert.equal(commands.length, 0);
+  assert.equal((await run('list', path, preview)).entries[0].name, 'test');
+  await assert.rejects(run('delete', path + '/test', { confirm: true, expected }), { status: 409 });
+  await assert.rejects(run('delete', path, folderDelete), { status: 409 });
+  assert.deepEqual(await run('delete', path, folderDelete), { ok: true });
+  assert.deepEqual(JSON.parse(commands[0].input), { op: 'list', path, forDelete: true });
+  assert.deepEqual(JSON.parse(commands[1].input), { op: 'delete', path: path + '/test', confirm: true, expected });
+  assert.deepEqual(JSON.parse(commands[2].input), { op: 'delete', path, ...folderDelete });
+  const program = commands[0].command.at(-1);
+  assert.match(program, /\[IO\.Directory\]::Delete\(\$p,\$false\)/);
+  assert.doesNotMatch(program, /-Recurse|::Delete\([^)]*,\$true\)/i);
   checkForms(commands);
 });
 

@@ -36,6 +36,10 @@ const validPath = (path) =>
       .slice(1)
       .split('/')
       .every((s) => s && s !== '.' && s !== '..'));
+// Use only unambiguous names in a destructive review. validPath checks the
+// byte limit, separators and dot components before these additional checks.
+const deleteName = (name) => name.trim() !== '' && !/[\\\x80-\x9f\u2028-\u202e\u2066-\u2069]/u.test(name);
+const fileStamp = ({ size, mtime }) => Number.isSafeInteger(size) && size >= 0 && Number.isSafeInteger(mtime);
 const keyPrint = (key) => 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
 const attributes = (s) => [s.size, s.mtime, s.uid, s.gid, s.mode].join(':');
 const revision = (path, s, data) =>
@@ -543,9 +547,16 @@ export function createFiles({
     });
   }
 
-  async function list(call, path) {
+  async function list(call, path, forDelete = false) {
     const cwd = await call('realpath', path);
     check(validPath(cwd), 400, 'Unsupported directory name.');
+    let before;
+    const seen = forDelete ? new Set() : null;
+    if (forDelete) {
+      check(cwd === path, 409, 'The folder changed or is a link. Refresh before deleting.');
+      before = await call('lstat', path);
+      check(before.isDirectory(), 400, 'Only folders can be reviewed for deletion.');
+    }
     const handle = await call('opendir', cwd);
     const entries = [];
     let incomplete = false;
@@ -567,6 +578,14 @@ export function createFiles({
           }
           check(entries.length < 100_000, 413, 'This directory exceeds 100,000 entries. Open a subfolder directly.');
           const type = attrs.isDirectory() ? 'dir' : attrs.isFile() ? 'file' : 'other';
+          if (forDelete) {
+            check(
+              deleteName(name) && !seen.has(name) && (type === 'dir' || (type === 'file' && fileStamp(attrs))),
+              409,
+              'Cannot delete a folder containing links, special items or ambiguous entries.',
+            );
+            seen.add(name);
+          }
           entries.push({
             name,
             type,
@@ -578,6 +597,14 @@ export function createFiles({
       }
     } finally {
       await call('close', handle);
+    }
+    if (forDelete) {
+      check(!incomplete, 409, 'Cannot delete a folder with an incomplete listing.');
+      check(
+        (await call('realpath', path)) === path && attributes(await call('lstat', path)) === attributes(before),
+        409,
+        'The folder changed during review. Refresh before deleting.',
+      );
     }
     return incomplete ? { cwd, entries, incomplete } : { cwd, entries };
   }
@@ -749,8 +776,18 @@ export function createFiles({
         // and inspect the final component itself without following symlinks.
         check(path === body.path, 409, 'The folder changed. Refresh it before deleting.');
         const attrs = await call('lstat', path);
-        check(attrs.isFile(), 400, 'Only regular files can be deleted.');
-        await call('unlink', path);
+        const folder = body.kind === 'dir';
+        check(folder ? attrs.isDirectory() : attrs.isFile(), 400, 'The item is not the expected file or folder.');
+        if (body.expected)
+          check(
+            attrs.size === body.expected.size && attrs.mtime === body.expected.mtime,
+            409,
+            'The file changed. Refresh before deleting.',
+          );
+        check((await call('realpath', path)) === path, 409, 'The path changed. Refresh before deleting.');
+        // RMDIR fails if any unreviewed child has appeared. Never enumerate
+        // or delete additional entries as part of this request.
+        await call(folder ? 'rmdir' : 'unlink', path);
       } else if (action === 'move') {
         const attrs = await call('lstat', path);
         check(attrs.isFile() || attrs.isDirectory(), 400, 'Only regular files and folders can be moved.');
@@ -1129,7 +1166,7 @@ export function createFiles({
       targets: [],
       close: [],
       connect: ['vmid', 'username', 'password', 'elevated'],
-      list: ['vmid', 'path'],
+      list: ['vmid', 'path', 'forDelete'],
       read: ['vmid', 'path'],
       preview: ['vmid', 'path', 'offset'],
       download: ['vmid', 'path'],
@@ -1142,7 +1179,7 @@ export function createFiles({
       mkdir: ['vmid', 'path'],
       move: ['vmid', 'path', 'destination'],
       copy: ['vmid', 'path', 'destination'],
-      delete: ['vmid', 'path', 'confirm'],
+      delete: ['vmid', 'path', 'confirm', 'kind', 'expected'],
     };
     check(
       fields(
@@ -1150,6 +1187,7 @@ export function createFiles({
         action !== 'connect' && action !== 'close' ? [...allowed[action], 'elevated'] : allowed[action],
       ),
     );
+    if (Object.hasOwn(body, 'forDelete')) check(body.forDelete === true);
     if (action === 'chunk') check(io?.req);
     if (action === 'close') {
       await close(session, links);
@@ -1189,7 +1227,7 @@ export function createFiles({
     }
     if (target.python) check(['connect', 'list', 'read'].includes(action), 403, 'Use the restricted file reader.');
     check(
-      !target.readOnly || ['connect', 'list', 'read', 'preview', 'download'].includes(action),
+      !target.readOnly || (!body.forDelete && ['connect', 'list', 'read', 'preview', 'download'].includes(action)),
       403,
       'Via host file access is read-only for this container.',
     );
@@ -1254,7 +1292,18 @@ export function createFiles({
       }
       check(link.id === id && (link.sftp || link.reader), 409, 'File pane changed. Reconnect to the machine.');
       check(validPath(body.path) && (action === 'list' || action === 'create-files' || body.path !== '/'), 400, 'Use a valid absolute path.');
-      if (action === 'delete') check(body.confirm === true, 400, 'Confirm file deletion.');
+      if (action === 'delete' || body.forDelete)
+        check(
+          !/^\/(?:[A-Za-z]:)?$/.test(body.path) && body.path.slice(1).split('/').every(deleteName),
+          400,
+          'Choose an unambiguous file or folder path below the root.',
+        );
+      if (action === 'delete') {
+        check(body.confirm === true, 400, 'Confirm deletion.');
+        if (Object.hasOwn(body, 'kind')) check(body.kind === 'dir');
+        if (Object.hasOwn(body, 'expected'))
+          check(!body.kind && fields(body.expected, ['size', 'mtime']) && fileStamp(body.expected));
+      }
       if (action === 'move' || action === 'copy')
         check(
           validPath(body.destination) && body.destination !== '/',
@@ -1294,7 +1343,7 @@ export function createFiles({
         if (active()) close(session, links);
         throw new Problem(403, 'Proxmox console permission is required.');
       }
-      if (target.container || ((connecting || action === 'delete') && guest)) {
+      if (target.container || ((connecting || action === 'delete' || body.forDelete) && guest)) {
         const guests = await pve('/cluster/resources?type=vm', session);
         const running = target.container
           ? runningContainer(guests, target.node, target.container)
@@ -1338,7 +1387,15 @@ export function createFiles({
         check(validPath(cwd), 400, 'Unsupported SSH home path.');
         return { cwd };
       }
-      if (action === 'list') return list(call, body.path);
+      if (action === 'list') {
+        if (!body.forDelete) return list(call, body.path);
+        const release = reserve(target.container || id, body.path);
+        try {
+          return await list(call, body.path, true);
+        } finally {
+          release();
+        }
+      }
       if (action === 'create-files') return createFilesInFolder(call, link, target.container || id, body);
       if (action === 'preview') return preview(call, body);
       if (action === 'download') {
@@ -1394,6 +1451,8 @@ export function createFiles({
         if (action === 'list') throw new Problem(403, 'The filesystem denied access to this folder.');
         throw new Problem(403, 'SSH account lacks permission.');
       }
+      if (err.code === 4 && action === 'delete' && body.kind === 'dir')
+        throw new Problem(409, 'Folder may not be empty. Refresh and check permissions.');
       if (err.code === 4 && action === 'delete')
         throw new Problem(409, 'Delete failed. Refresh the folder and check permissions.');
       if (err.code === 4 && action === 'move')

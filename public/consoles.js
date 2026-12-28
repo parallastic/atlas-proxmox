@@ -1,3 +1,4 @@
+import { droppedItems } from './local-folders.js';
 import { pageHelp, disabledAttrs, setDisabled } from './page-help.js';
 import { capturePanes } from './motion.js';
 import { ask } from './dialogs.js';
@@ -943,15 +944,18 @@ export function createWorkspace({
       if (!dataFiles(e)) return;
       e.preventDefault();
       e.stopPropagation();
-      if (Array.from(e.dataTransfer.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory))
-        return toast('Choose individual files instead of folders.');
       if (t.g.type === 'node' && !config().hostAccess)
         return toast('Host files are not enabled for this account.');
-      if (e.dataTransfer.files.length) {
-        const files = Array.from(e.dataTransfer.files);
+      const machine = t.g;
+      const check = () => {
+        if (t.g !== machine || !t.el.isConnected) throw Error('The target console changed. Drop the files again.');
+      };
+      droppedItems(e.dataTransfer, check).then(files => {
+        if (!files.length) return;
+        check();
         if (docked?.includes(t.id)) returnToConsole(t.id);
-        if (t.el.isConnected) openFiles(panelTarget(t), files);
-      }
+        if (t.el.isConnected) return openFiles(panelTarget(t), files);
+      }).catch(error => toast(error.message));
     });
     updateUsage(t, monitor?.data?.get(base));
     if (t.primary && main) main.primary = false;

@@ -1727,3 +1727,16 @@
   height: 24px;
   width: 24px;
 }
+
+.ex-review-paths pre {
+  max-height: min(32dvh, 21rem);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: var(--soft);
+  color: var(--fg);
+  font: .825rem/1.6 ui-monospace, monospace;
+}

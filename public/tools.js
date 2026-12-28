@@ -1,3 +1,5 @@
+import { droppedItems, pickedFolders } from './local-folders.js';
+import { filePlan, samePlan, countItems, reviewPaths, safeComponent, under, groupPlan, checkDestination, entryCount, tooLarge } from './file-tree.js';
 import { pageHelp, setDisabled } from './page-help.js';
 import { hasHostAccess, hostName, isOwner, canUseSudo, featureShortcut } from './access.js';
 import { directoryState, makeExplorer } from './explorer.js';
@@ -185,11 +187,11 @@ function createTools(helpers) {
     tiles = localStorage.getItem('atlas.fileView') === 'grid';
   } catch {}
   const canDelete = (f) =>
-    f?.type === 'file' &&
-    plainName(f.name) &&
+    ['dir', 'file'].includes(f?.type) &&
+    safeComponent(f.name) &&
     !!cwd &&
     browsing() &&
-    !windowsRoot() &&
+    !windowsRoot() && !(cwd === '/' && /^[A-Za-z]:$/.test(f.name)) &&
     !readOnly() &&
     (!config().protectedIds?.includes(+current.vmid) ||
       (viaHost() && bridge(current)?.writableProtected?.includes(+current.vmid))) &&
@@ -205,6 +207,7 @@ function createTools(helpers) {
     parent,
     readOnly,
     canDelete,
+    windowsRoot,
     multi: !!helpers.isActivePane,
     machineRoot: () => (current.type === 'node' ? current.node : kind(current) + ' ' + current.vmid),
     part,
@@ -434,7 +437,8 @@ function createTools(helpers) {
     const area = $('.filelist, .filelogin, .filedisc') || $('.filequeue');
     const ready = !lock && !doc && !document.querySelector('dialog[open]') && root.contains(e.target);
     if (!incoming) {
-      const accept = !readOnly() && ready && folder && folder.dataset.folder !== dragging.path;
+      const accept = !readOnly() && ready && folder && dragging.entries === listing &&
+        !dragging.items.some(f => under(folder.dataset.folder, join(cwd, f.name), backend === 'vm' && /^\/[a-z]:/i.test(cwd)));
       if (e.type === 'dragover') {
         if (accept) folder.classList.add('fileover');
         data.dropEffect = accept ? 'move' : 'none';
@@ -442,10 +446,10 @@ function createTools(helpers) {
       }
       const item = dragging;
       dragging = null;
-      if (accept) run(() => relocate('move', item.path, join(folder.dataset.folder, item.name)));
+      if (accept) run(() => localTransfer(item.items, 'move', cwd, folder.dataset.folder));
       return;
     }
-    const accept = ready && area && !readOnly();
+    const accept = ready && area && !readOnly() && !windowsRoot();
     if (e.type === 'dragover') {
       if (accept) area.classList.add('fileover');
       data.dropEffect = accept ? 'copy' : 'none';
@@ -455,10 +459,35 @@ function createTools(helpers) {
       return toast(
         reopen ? 'Reconnect to upload files.' : readOnly() ? 'This container is read only.' : 'Open a folder or the file connection screen first.',
       );
-    if (Array.from(data.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory))
-      return toast('Choose individual files. Folders cannot be uploaded.');
-    const selected = Array.from(data.files);
-    run(() => stage(selected));
+    run(() => captureUpload(data));
+  }
+  async function captureUpload(data) {
+    const gen = version, machine = current;
+    const job = (sending = { stopped: false });
+    const tray = $('[data-part=fileQueue]');
+    tray.innerHTML = '<div class="filebar"><strong role="status">Checking files…</strong>' +
+      button('stop', 'Cancel', 'thin') + '</div>';
+    const check = () => {
+      if (job.stopped) throw Error('Cancelled.');
+      if (gen !== version || current !== machine || pendingAccess || readOnly() || windowsRoot())
+        throw Error('Open a writable folder first.');
+    };
+    try {
+      // Capture handles before the browser releases the drag or paste event.
+      const files = await droppedItems(data, check, n => {
+        tray.querySelector('strong').textContent = 'Checking files and folders · ' + n;
+      });
+      check();
+      stage(files);
+      closeClipboard();
+    } catch (error) {
+      if (!job.stopped) throw error;
+    } finally {
+      if (gen === version) {
+        sending = null;
+        showQueue();
+      }
+    }
   }
   function guardUnload(e) {
     if (doc?.dirty || sending) {
@@ -488,15 +517,9 @@ function createTools(helpers) {
         (!target && e.target.closest('input:not([type=checkbox]),textarea,[contenteditable]'))
       )
         return;
-      const incoming = Array.from(e.clipboardData?.files || []);
-      if (incoming.length) {
+      if (e.clipboardData?.files?.length) {
         e.preventDefault();
-        run(() => {
-          if (Array.from(e.clipboardData?.items || []).some((item) => item.webkitGetAsEntry?.()?.isDirectory))
-            throw Error('Paste individual files. Folders cannot be uploaded.');
-          stage(incoming);
-          closeClipboard();
-        });
+        run(() => captureUpload(e.clipboardData));
       } else if (target) {
         $('[data-part=fileError]').textContent =
           'Your browser did not provide files. Choose Upload or drag files here.';
@@ -566,7 +589,7 @@ function createTools(helpers) {
       const row = e.target.closest('.filerow[draggable="true"]');
       if (!row || lock || readOnly()) return;
       const f = listing[row.dataset.key];
-      dragging = { path: join(cwd, f.name), name: f.name };
+      dragging = { entries: listing, items: view.selected.has(+row.dataset.key) ? selection() : [f] };
       e.dataTransfer.effectAllowed = 'move';
       e.dataTransfer.setData('application/x-atlas-file', String(row.dataset.key));
     };
@@ -610,10 +633,10 @@ function createTools(helpers) {
         if (g) pick(g);
         else e.target.value = current?.vmid || '';
       }
-      if (e.target.dataset.part === 'fileIn' && e.target.files?.length) {
+      if (e.target.dataset.part === 'folderIn' || (e.target.dataset.part === 'fileIn' && e.target.files?.length)) {
         const selected = Array.from(e.target.files);
         e.target.value = '';
-        run(() => stage(selected));
+        run(() => stage(e.target.dataset.part === 'folderIn' ? pickedFolders(selected) : selected));
       }
     };
     root.onsubmit = (e) => {
@@ -938,14 +961,18 @@ function createTools(helpers) {
           $('[data-part=fileBody]').innerHTML = machineHelp(g);
           return;
         }
-        const preferVm = vmBrowse && (!sftp || selected.every((f) => f.size <= vmLimit));
+        if (selected.some(f => f.tree) && !sftp && !via && !vmBrowse) {
+          $('[data-part=fileBody]').innerHTML = machineHelp(g, 'Folder uploads need Browse VM or SFTP. Compress folders before using a data disc.');
+          return;
+        }
+        const preferVm = vmBrowse && (!sftp || selected.every(f => !tooLarge(f, vmLimit)));
         const preferDisc =
-          canDisc && ((!sftp && !vmBrowse) || selected.some((f) => f.size > (sftp ? uploadLimit() : vmLimit)));
+          canDisc && !selected.some(f => f.tree) && ((!sftp && !vmBrowse) || selected.some((f) => f.size > (sftp ? uploadLimit() : vmLimit)));
         try {
           await choose(preferDisc ? 'disc' : preferBridge ? 'bridge' : preferVm ? 'vm' : sftp ? 'sftp' : 'agent');
         } catch (error) {
           if (gen !== version) return;
-          if (backend !== 'vm' || !canDisc || !selected.length) throw error;
+          if (backend !== 'vm' || !canDisc || !selected.length || selected.some(f => f.tree)) throw error;
           toast('VM browser unavailable. Checking for an empty disc drive.');
           await choose('disc');
         }
@@ -968,6 +995,7 @@ function createTools(helpers) {
           filesForDisc() &&
           !doc &&
           !queue.length &&
+          !selected.some(f => f.tree) &&
           !disc() &&
           ((agent() && (selected.length > 1 || selected[0].size > 40960)) ||
             (browsing() && selected.some((f) => f.size > maxFile())))
@@ -983,6 +1011,8 @@ function createTools(helpers) {
     const gen = version;
     const changeScope = method === 'elevated' || elevated();
     if (method === 'elevated' && !allowElevation(current)) return;
+    if (['agent', 'disc'].includes(method) && queue.some(f => f.tree))
+      throw Error('Clear queued folders before switching to a file-only method.');
     if (changeScope && queue.length && !(await approved('Clear the upload queue before switching host access?')))
       return;
     if (gen !== version || (await dirty()) || gen !== version) return;
@@ -1144,7 +1174,9 @@ function createTools(helpers) {
       $('.ex-device')?.remove();
       $('.ex-actions').replaceWith(template.content.querySelector('.ex-actions'));
       folderHint();
-      displayList(view.query);
+      const scrollTop = $('.ex-main').scrollTop;
+      displayList(view.query, folderPage);
+      $('.ex-main').scrollTop = scrollTop;
     }
     doc?.updateAccess?.();
     for (const b of root.querySelectorAll(':is([data-part=create],[data-part=relocate]) .primary'))
@@ -1182,6 +1214,7 @@ function createTools(helpers) {
       let info;
       try {
         info = await remote('list', { path: cwd });
+        if (info.cwd !== cwd) throw Error('The folder redirects elsewhere. Check the path before reconnecting.');
       } catch (error) {
         // The channel may be healthy even though the previous folder is gone.
         // Keep open editors intact and never replay a transfer in another folder.
@@ -1202,9 +1235,12 @@ function createTools(helpers) {
         throw error;
       }
       if (gen !== version) return;
-      const selected = new Set([...view.selected].map((k) => listing[k]?.name));
+      const selected = new Map([...view.selected].map(k => [listing[k].name, listing[k]]));
       listing = info.entries;
-      view.selected = new Set(listing.flatMap((entry, index) => (selected.has(entry.name) ? [index] : [])));
+      view.selected = new Set(listing.flatMap((entry, index) => {
+        const old = selected.get(entry.name);
+        return old && old.type === entry.type && old.size === entry.size && old.mtime === entry.mtime ? [index] : [];
+      }));
     }
     renderAccess();
   }
@@ -1357,6 +1393,9 @@ function createTools(helpers) {
       throw Error(`Can’t open ${folder}. ${hint}`);
     }
     if (gen !== version) return;
+    const same = cwd === info.cwd && !!$('.filelist');
+    const previousPage = same ? folderPage : 0, previousQuery = same ? view.query : '';
+    const scrollTop = same ? $('.ex-main').scrollTop : 0;
     doc = dragging = null;
     cwd = info.cwd;
     listing = info.entries;
@@ -1374,7 +1413,9 @@ function createTools(helpers) {
     folderHint();
     const crumbs = $('.ex-crumbs');
     crumbs.scrollLeft = crumbs.scrollWidth;
-    displayList('');
+    $('[data-part=fileQuery]').value = previousQuery;
+    displayList(previousQuery, previousPage);
+    $('.ex-main').scrollTop = scrollTop;
     showQueue();
     helpers.folderShown?.($('.ex-body'));
     focusFiles();
@@ -1397,7 +1438,7 @@ function createTools(helpers) {
             ? 'Read only · Open large logs in sections or download the full file'
             : 'Read only · Download files up to ' + sizeLabel() + ' each'
           : (elevated() ? 'Administrator · root via sudo · ' : current.type === 'node' ? 'Proxmox host · ' : '') +
-            'Drop files to upload · ' +
+            'Drop files or folders to upload · ' +
             sizeLabel() +
             (backend === 'vm'
               ? ' each · Edit existing files up to 32 KiB'
@@ -1463,6 +1504,7 @@ function createTools(helpers) {
   }
   const clampPage = (page, total) => Math.max(0, Math.min(page, Math.ceil(total / pageLength) - 1));
   const visibleKeys = () => {
+    if (windowsRoot()) return [];
     const keys = [], query = view.query.toLowerCase();
     listing.forEach((f, k) => {
       if ((f.type === 'file' || f.type === 'dir') && f.name.toLowerCase().includes(query)) keys.push(k);
@@ -1480,22 +1522,21 @@ function createTools(helpers) {
       input.checked = view.selected.has(+input.dataset.pick);
       input.closest('.filerow').classList.toggle('picked', input.checked);
     }
+    $('[data-part=exSelection]').dataset.count = view.selected.size;
     const trash = $('.ex-actions [data-f=trash]');
     if (trash) {
       const issue = !view.selected.size
-        ? 'Select files to delete'
-        : view.selected.size > 64
-          ? 'Choose up to 64 files'
-          : [...view.selected].some((k) => !canDelete(listing[k]))
-            ? 'Choose regular files only'
-            : '';
+        ? 'Select files or folders to delete'
+        : [...view.selected].some((k) => !canDelete(listing[k]))
+          ? 'Choose files or folders on a writable connection'
+          : '';
       trash.disabled = !!issue || !!sending;
-      trash.title = issue || 'Delete selected files (Delete)';
+      trash.title = issue || 'Delete selected items (Delete)';
     }
     if (!sending) {
       $('[data-part=exSelection]').innerHTML = explorer.selection(view, listing);
       const paste = $('.ex-clipboard [data-f=paste]');
-      if (paste) paste.disabled = readOnly();
+      if (paste) paste.disabled = readOnly() || windowsRoot();
     }
   }
   function displayList(q, page = 0) {
@@ -1511,7 +1552,7 @@ function createTools(helpers) {
     const start = folderPage * pageLength;
     const grid = $('[data-part=entries]');
     grid.innerHTML = explorer.items(view, rows.slice(start, start + pageLength), cwd, tiles);
-    grid.scrollTop = 0;
+    $('.ex-main').scrollTop = 0;
     $('[data-part=exCount]').innerHTML = rows.length > pageLength
       ? pageButtons('folderPage', folderPage, rows.length)
       : rows.length + (rows.length === 1 ? ' item' : ' items');
@@ -1523,75 +1564,94 @@ function createTools(helpers) {
     return files;
   }
   function regular(files) {
-    if (files.some((f) => f.type !== 'file'))
-      throw Error('Select individual files. Folders can be moved with Cut.');
+    if (files.some(f => f.type !== 'file')) throw Error('Choose a regular file.');
     if (files.some((f) => !Number.isSafeInteger(f.size) || f.size < 0 || f.size > maxFile()))
       throw Error('Choose files up to ' + sizeLabel() + ' each.');
   }
   async function deleteFiles(files) {
-    if (files.length > 64) throw Error('Delete up to 64 files at a time.');
-    if (!$('[data-part=entries]') || !files.every(canDelete))
-      throw Error('Select regular files in a writable folder.');
-    const gen = version,
-      paths = files.map((f) => join(cwd, f.name)),
-      total = paths.length,
-      label = total === 1 ? '1 file' : total + ' files',
-      query = view.query,
-      scrollTop = $('[data-part=entries]').scrollTop;
-    const confirm = await ask(
-      'Permanently delete ' +
-        label +
-        ' from ' +
-        connectionLabel() +
-        '? This cannot be undone.\n\n' +
-        paths.join('\n'),
-      { danger: true, title: 'Delete ' + label + '?', confirmLabel: 'Delete' },
-    );
-    if (!confirm || gen !== version) return;
+    if (!$('[data-part=entries]') || !files.length || !files.every(canDelete))
+      throw Error('Select files or folders on a writable connection.');
+    const gen = version, folder = cwd, account = helpers.user?.(), machine = current;
+    const page = folderPage, query = view.query, scrollTop = $('.ex-main').scrollTop;
     const job = (sending = { stopped: false });
-    let done = 0,
-      issue = '';
+    const bar = $('[data-part=exSelection]');
+    bar.innerHTML = '<strong role="status"></strong>' + button('stop', 'Cancel', 'thin');
+    const progress = msg => { bar.querySelector('strong').textContent = msg; };
+    const check = () => {
+      if (job.stopped) throw Error('Stopped.');
+      if (gen !== version || machine !== current || cwd !== folder || account !== helpers.user?.() ||
+          readOnly() || pendingAccess || !canDelete(files[0]))
+        throw Error('File access changed. Reopen this folder.');
+    };
+    const scan = () => filePlan(folder, files, {
+      check, progress, deleting: true, list: path => remote('list', { path, forDelete: true }),
+    });
+    const removed = [];
+    let attempted = false, issue = '', plan;
     try {
-      $('[data-part=exSelection]').innerHTML =
-        '<strong role="status"></strong>' + (total > 1 ? button('stop', 'Stop after file', 'thin') : '');
-      for (const path of paths) {
+      plan = await scan();
+      const folders = files.some(f => f.type === 'dir');
+      const label = countItems(plan);
+      const warning = folders && ssh()
+        ? ' SFTP cannot identify mount points. Check that these folders contain no mounted storage.' : '';
+      if (!(await ask('Permanently delete ' + label + ' from ' + connectionLabel() +
+          '? This cannot be undone.' + warning, {
+        danger: true, title: 'Delete ' + label + '?', confirmLabel: 'Delete permanently', form: reviewPaths(plan),
+      }))) return;
+      check();
+      if (folders && !samePlan(plan, await scan()))
+        throw Error('Folder contents changed. Refresh and review the selection again.');
+      check();
+      bar.querySelector('button').textContent = 'Stop after item';
+      // Reverse the reviewed order so we always remove children
+      // before the parent. The server only accepts an empty folder at rmdir.
+      const order = folders ? plan.slice().reverse() : plan;
+      for (const { path, item, directory } of order) {
         if (job.stopped) break;
-        if (!canDelete(files[done])) throw Error('File access changed.');
-        $('[data-part=exSelection] strong').textContent =
-          'Deleting ' + (done + 1) + ' of ' + total + ' · ' + files[done].name;
-        const result = await remote('delete', { path, confirm: true });
-        if (gen !== version) return;
-        if (result?.ok !== true) throw Error('The machine did not confirm deletion.');
-        done++;
-        if (view.basket?.folder === cwd) {
-          view.basket.items = view.basket.items.filter((f) => join(cwd, f.name) !== path);
-          if (!view.basket.items.length) view.basket = null;
+        check();
+        progress('Deleting ' + (removed.length + 1) + ' of ' + plan.length + ' · ' + path);
+        attempted = true;
+        try {
+          const details = directory ? { kind: 'dir' } : { expected: { size: item.size, mtime: item.mtime } };
+          const result = await remote('delete', { path, confirm: true, ...details });
+          if (gen !== version) return;
+          if (result?.ok !== true) throw Error('The machine did not confirm deletion.');
+          removed.push(path);
+        } catch (error) {
+          throw Error('Could not confirm deletion of ' + path + '. ' + error.message);
         }
       }
     } catch (error) {
-      issue = 'Could not confirm deletion of ' + paths[done] + '. ' + error.message;
+      if (!attempted && job.stopped) return;
+      issue = error.message;
     } finally {
-      if (gen === version) sending = null;
+      if (gen === version) {
+        sending = null;
+        refreshSelection();
+      }
     }
     if (gen !== version) return;
-    // Even a dropped response may have deleted the file. Refresh once, never retry a deletion.
+    if (!attempted) throw Error(issue);
+    if (removed.length) view.removed(removed);
+    // A dropped response may still mean success. Never retry a delete.
     try {
-      await list(cwd);
+      await list(folder);
     } catch (error) {
       if (gen !== version) return;
-      listing = listing.filter((f) => !files.slice(0, done).includes(f));
+      const gone = new Set(removed);
+      listing = listing.filter(f => !gone.has(join(folder, f.name)));
       view.selected.clear();
       issue += ' Refresh failed. ' + error.message;
     }
     if (gen !== version) return;
-    if (query || issue) {
+    if (cwd === folder && $('[data-part=entries]') && issue) {
       $('[data-part=fileQuery]').value = query;
-      displayList(query);
+      displayList(query, page);
+      $('.ex-main').scrollTop = scrollTop;
     }
-    $('[data-part=entries]').scrollTop = scrollTop;
-    const summary = 'Deleted ' + done + ' of ' + total + ' files.';
+    const summary = 'Deleted ' + removed.length + ' of ' + plan.length + ' items.';
     if (issue) throw Error(summary + ' ' + issue.trim());
-    toast(done === total ? 'Deleted ' + label + '.' : 'Stopped. ' + summary);
+    toast(removed.length === plan.length ? 'Deleted ' + countItems(plan) + '.' : 'Stopped. ' + summary);
   }
   function onArchive(event) {
     const row = event.target.closest('.filerow');
@@ -1761,15 +1821,9 @@ function createTools(helpers) {
     job.status.textContent = message;
   }
   async function copyAcross(items, folder) {
-    regular(items);
-    if (items.length > maxEntries || items.reduce((sum, f) => sum + f.size, 0) > uploadLimit())
-      throw Error('Choose up to 100,000 files totaling ' + bytes(uploadLimit()) + ' per copy.');
-    if (items.some((f) => !plainName(f.name))) throw Error('Choose regular files with plain names.');
     const gen = version,
       user = helpers.user?.(),
       source = connectionLabel();
-    const files = [];
-    let total = 0;
     if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
     publishTransfer(null);
     $('.ex-transfer')?.remove();
@@ -1779,28 +1833,34 @@ function createTools(helpers) {
         throw Error('Copy stopped. Check your source connection.');
     };
     try {
-      for (const item of items) {
-        const label = `Reading ${files.length + 1} of ${items.length} · ${item.name}`;
+      const plan = await filePlan(folder, items, {
+        list: path => remote('list', { path }), check,
+        progress: text => transferProgress(job, text),
+      });
+      const files = groupPlan(plan, maxFile(), uploadLimit());
+      let done = 0;
+      for (const item of files) for (const row of item.tree || [item]) {
+        if (row.directory) continue;
+        check();
+        const { path, size } = row;
+        const label = 'Reading ' + (++done) + ' · ' + path;
         transferProgress(job, label);
-        const path = join(folder, item.name);
-        let contents;
-        if (needsStream(item)) {
+        if (needsStream(row)) {
           const { token } = await remote('download', { path });
           check();
-          contents = await readArchiveStream(token, item.size, check, job.controller.signal, received =>
-            transferProgress(job, `${label} · ${bytes(received)} of ${bytes(item.size)}`));
+          row.contents = await readArchiveStream(token, size, check, job.controller.signal, received =>
+            transferProgress(job, label + ' · ' + bytes(received) + ' of ' + bytes(size)));
         } else {
           const { data } = await remote('read', { path });
-          contents = new Blob([decode(data)]);
+          row.contents = new Blob([decode(data)]);
         }
         if (gen !== version || job.stopped || helpers.user?.() !== user) return false;
         check();
-        total += contents.size;
-        if (contents.size !== item.size || contents.size > maxFile() || total > uploadLimit())
+        if (row.contents.size !== size)
           throw Error('File size changed. Refresh the folder before copying again.');
-        files.push({ name: item.name, size: contents.size, contents });
       }
-      publishTransfer({ user, source, folder, files });
+      check();
+      publishTransfer({ user, source, folder, files, machine: machineKey(current) });
       view.basket = null;
       view.selected.clear();
       focusFiles();
@@ -1816,13 +1876,12 @@ function createTools(helpers) {
   // A drag contains no file data or credentials. Only the pane that started
   // it can read the captured entries, while that exact listing is still open.
   function dragSource(key) {
-    if (lock || !$('.filelist') || !listing?.[key] || reopen) return;
+    if (lock || !$('.filelist') || !listing?.[key] || reopen || windowsRoot()) return;
     const entries = listing;
     const items = view.selected.has(+key) ? selection() : [entries[key]];
     const folder = cwd;
     const account = helpers.user?.();
     return {
-      regular: items.every((entry) => entry.type === 'file'),
       async copy() {
         if (entries !== listing || folder !== cwd || account !== helpers.user?.() || !$('.filelist'))
           throw Error('The source changed. Select the files again.');
@@ -1841,7 +1900,6 @@ function createTools(helpers) {
     if (!acceptsDrop(folder)) return;
     const gen = version;
     return run(async () => {
-      if (!source.regular) throw Error('Copy individual files between explorers. Move folders within one explorer.');
       if (folder && folder !== cwd) await list(folder);
       if (!root || gen !== version || readOnly() || !$('.filelist')) return;
       const basket = await source.copy();
@@ -1849,10 +1907,13 @@ function createTools(helpers) {
       await pasteAcross();
     });
   }
+  const machineKey = g => JSON.stringify([g.node, g.type, String(g.vmid)]);
+  const fileKey = name => backend === 'vm' && /^\/[A-Za-z]:/.test(cwd) ? name.toLowerCase() : name;
   function transferIssue(files) {
     if (reopen) return 'Reconnect, check this folder, then choose Paste here.';
     if (readOnly()) return 'This destination is read only.';
     if (agent()) return 'By path only replaces existing files. Choose a writable folder to add copies.';
+    if (disc() && files.some(f => f.tree)) return 'Use a writable folder or compress folders first for a data disc.';
     if (disc())
       return canMount()
         ? 'Queue these files for a data disc, then choose Upload & mount.'
@@ -1860,17 +1921,20 @@ function createTools(helpers) {
     if (!current) return 'Choose a destination machine.';
     if (!$('.filelist')) return 'Open a writable folder to paste.';
     if (windowsRoot()) return 'Open a drive to choose a destination folder.';
-    if (files.some((f) => f.size > maxFile()))
+    if (clipboard.data?.machine === machineKey(current) &&
+        files.some(f => f.tree && under(cwd, join(clipboard.data.folder, f.name), backend === 'vm' && /^\/[a-z]:/i.test(cwd))))
+      return 'Choose a destination outside the selected folder.';
+    if (files.some(f => tooLarge(f, maxFile())))
       return (
         'This connection accepts ' +
         sizeLabel() +
         ' per file.' +
         (filesForDisc() ? ' Choose Data disc for larger files.' : ' Choose another connection.')
       );
-    const key = backend === 'vm' && /^\/[A-Za-z]:/.test(cwd) ? (name) => name.toLowerCase() : (name) => name;
-    const names = new Set(listing.map((f) => key(f.name)));
+    try { checkDestination(cwd, files, backend === 'vm'); } catch (error) { return error.message; }
+    const names = new Set(listing.map(f => fileKey(f.name)));
     for (const f of files) {
-      const name = key(f.name);
+      const name = fileKey(f.name);
       if (names.has(name))
         return f.name + ' already exists. Choose another folder or remove the duplicate from this copy.';
       names.add(name);
@@ -1887,7 +1951,7 @@ function createTools(helpers) {
     const issue = sourceFolder
       ? 'Choose another machine or folder, then paste. Copies stay in this tab until cleared.'
       : transferIssue(files);
-    const count = files.length === 1 ? files[0].name : files.length + ' files';
+    const count = files.length === 1 ? files[0].name : files.some(f => f.tree) ? entryCount(files) + ' items' : files.length + ' files';
     const destination = !issue ? connectionLabel() + ' → ' + cwd : issue;
     const html = `<section class="ex-transfer" aria-label="Copy across machines">
       ${i('FolderInput', 18)}
@@ -1897,7 +1961,7 @@ function createTools(helpers) {
       </div>
       ${button('chooseTarget', 'Choose machine', 'thin')}
       ${issue ? '' : button('paste', i('ClipboardPaste', 15) + 'Paste here', 'primary')}
-      ${disc() && canMount() && !pendingISO ? button('queueDisc', 'Queue for data disc', 'primary') : ''}
+      ${disc() && canMount() && !pendingISO && !files.some(f => f.tree) ? button('queueDisc', 'Queue for data disc', 'primary') : ''}
       ${icon('release', 'X', 'Clear copied files')}
     </section>`;
     const bar = $('.ex-actions');
@@ -1917,7 +1981,7 @@ function createTools(helpers) {
     const unchanged = () => {
       if (gen !== version || clipboard.data !== basket || user !== helpers.user?.()) return false;
       if (
-        current !== destination ||
+        pendingAccess || current !== destination ||
         method !== backend ||
         cwd !== path ||
         readOnly() ||
@@ -1933,7 +1997,7 @@ function createTools(helpers) {
     const total = files.length;
     if (
       !(await approved(
-        `Copy ${total} file${total === 1 ? '' : 's'}?\n\nFrom ${source} · ${folder}\nTo ${connectionLabel()} · ${path}\n\n${files.map((f) => f.name).join('\n')}\n\nThe originals and any existing destination files will be kept.`,
+        `Copy ${entryCount(files)} ${files.some(f => f.tree) ? 'items including folders' : total === 1 ? 'file' : 'files'}?\n\nFrom ${source} · ${folder}\nTo ${connectionLabel()} · ${path}\n\n${files.slice(0, 100).map(f => f.name + (f.tree ? '/' : '')).join('\n')}${total > 100 ? '\n… and ' + (total - 100) + ' more' : ''}\n\nThe originals and any existing destination files will be kept.`,
       )) ||
       !unchanged()
     )
@@ -1945,17 +2009,9 @@ function createTools(helpers) {
         const f = files[0];
         transferProgress(job, `Copying ${total - files.length + 1} of ${total} · ${f.name}`);
         const targetPath = join(path, f.name);
-        if (largeFiles() && f.size > MiB) {
-          const complete = await uploadLarge(targetPath, f.contents, job, sent => {
-            if (!unchanged() || pendingAccess) throw Error('Destination changed. Check the copy before retrying.');
-            transferProgress(job, `Copying ${f.name} · ${bytes(sent)} of ${bytes(f.size)}`);
-          });
-          if (!complete) break;
-        } else {
-          const data = encode(new Uint8Array(await f.contents.arrayBuffer()));
-          if (job.stopped || !unchanged()) return;
-          await remote('write', { path: targetPath, data, revision: null });
-        }
+        await copyItem(f, targetPath, job, () => {
+          if (job.stopped || !unchanged()) throw Error('Copy stopped. Check the destination before retrying.');
+        }, text => transferProgress(job, text));
         if (gen !== version || clipboard.data !== basket) return;
         files.shift();
       }
@@ -1971,20 +2027,20 @@ function createTools(helpers) {
       if (gen === version) {
         sending = null;
         if (
-          !reopen && files.length < total &&
+          !reopen && (files.length < total || files[0]?.tree) &&
           current === destination &&
           path === cwd &&
           method === backend &&
           user === helpers.user?.()
         )
-          await list(path);
+          await list(path).catch(() => toast('Refresh this folder to check the copied items.'));
       }
     }
   }
   function collect(mode) {
     const items = selection();
     if (readOnly()) throw Error('This container is read only.');
-    if (mode === 'copy') regular(items);
+    if (windowsRoot()) throw Error('Open a drive first.');
     if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
     publishTransfer(null);
     view.basket = { items, mode, folder: cwd };
@@ -1997,65 +2053,132 @@ function createTools(helpers) {
         : 'Open a destination folder and choose Paste.',
     );
   }
-  async function putSelection() {
-    const basket = view.basket;
-    if (!basket || !basket.items.length) return;
-    const { items, mode, folder } = basket,
-      gen = version;
-    if (folder === cwd) throw Error('Open another folder to paste here.');
-    const existing = new Set(listing.map(f => f.name));
-    if (items.some((f) => existing.has(f.name)))
-      throw Error('A name already exists in this folder. Choose another destination.');
-    if (items.some((f) => cwd === join(folder, f.name) || cwd.startsWith(join(folder, f.name) + '/')))
-      throw Error('Choose a destination outside the selected folder.');
-    const verb = mode === 'copy' ? 'Copy' : 'Move';
-    if (
-      !(await approved(
-        verb +
-          ' ' +
-          items.length +
-          (items.length === 1 ? ' item on ' : ' items on ') +
-          guestName() +
-          '?\n\n' +
-          folder +
-          ' → ' +
-          cwd +
-          '\n\n' +
-          items.map((f) => f.name).join('\n'),
-      ))
-    )
-      return;
-    const job = (sending = { stopped: false }),
-      total = items.length;
+  // All folder creation is exclusive. Stop on any failure, even a lost
+  // response. Never roll back by deleting an uncertain destination.
+  async function copyItem(item, path, job, check, progress) {
+    const create = async (entry, dest) => {
+      check();
+      if (entry.directory) {
+        const result = await remote('mkdir', { path: dest });
+        if (result?.ok !== true) throw Error('Could not confirm folder creation.');
+      } else if (entry.contents) {
+        if (largeFiles() && entry.size > MiB) {
+          const complete = await uploadLarge(dest, entry.contents, job, sent => {
+            check();
+            progress(dest + ' · ' + bytes(sent) + ' of ' + bytes(entry.size));
+          });
+          if (!complete) throw Error('Transfer stopped.');
+        } else {
+          const data = encode(new Uint8Array(await entry.contents.arrayBuffer()));
+          check();
+          await remote('write', { path: dest, data, revision: null });
+        }
+      } else {
+        const result = await remote('copy', { path: entry.path, destination: dest });
+        if (result?.ok !== true) throw Error('Could not confirm the copy.');
+      }
+    };
+    if (!item.tree) return create(item, path);
+    let done = 0;
     try {
-      while (items.length && !job.stopped) {
-        const f = items[0];
-        $('[data-part=exSelection]').innerHTML =
-          '<strong role="status">' +
-          verb +
-          ' ' +
-          (total - items.length + 1) +
-          ' of ' +
-          total +
-          ' · ' +
-          esc(f.name) +
-          '</strong>' +
-          button('stop', 'Stop after item', 'thin');
-        await remote(mode, { path: join(folder, f.name), destination: join(cwd, f.name) });
+      await create({ directory: true }, path);
+      for (const child of item.tree) {
+        progress((done + 1) + ' of ' + item.tree.length + ' · ' + child.relative, done + 1);
+        await create(child, join(path, child.relative));
+        done++;
+      }
+    } catch (error) {
+      throw Error('Folder transfer stopped. Check ' + path + ' for partial results. ' + error.message);
+    }
+  }
+
+  async function localTransfer(items, mode, folder, destination, renamed, basket) {
+    const gen = version, account = helpers.user?.(), machine = current, start = cwd;
+    if (windowsRoot() || !browsing() || readOnly()) throw Error('Open a writable destination folder first.');
+    const windows = backend === 'vm' && /^\/[a-z]:/i.test(start);
+    if (windows && (destination[1]?.toLowerCase() !== folder[1]?.toLowerCase() || !/^\/[a-z]:(?:\/|$)/i.test(destination)))
+      throw Error('Choose a folder on the same drive.');
+    const key = name => windows ? name.toLowerCase() : name;
+    const existing = new Set(destination === cwd ? listing.map(f => key(f.name)) : []);
+    for (const f of items) {
+      const name = renamed || f.name;
+      if (!safeComponent(name) || !safeComponent(f.name)) throw Error('Choose files or folders with plain names.');
+      if (existing.has(key(name))) throw Error('A name already exists in this folder. Choose another destination.');
+      existing.add(key(name));
+      if (under(join(destination, name), join(folder, f.name), windows))
+        throw Error('Choose a destination outside the selected folder.');
+    }
+    const verb = mode === 'copy' ? 'Copy' : 'Move';
+    const job = (sending = { stopped: false });
+    const check = () => {
+      if (job.stopped || gen !== version || account !== helpers.user?.() || machine !== current ||
+          start !== cwd || readOnly() || pendingAccess || (basket && basket !== view.basket))
+        throw Error('Transfer stopped. Check the source and destination before retrying.');
+    };
+    const bar = $('[data-part=exSelection]') || $('[data-part=fileTransfer]');
+    bar.innerHTML = '<strong role="status"></strong>' + button('stop', 'Cancel', 'thin');
+    const progress = text => { bar.querySelector('strong').textContent = text; };
+    let attempted = false, completed = 0;
+    const totalRoots = items.length;
+    try {
+      if (destination !== cwd && (items.length > 1 || items.some(f => f.type === 'dir'))) {
+        const info = await remote('list', { path: destination });
+        check();
+        if (info.cwd !== destination || info.incomplete)
+          throw Error('Open the destination folder directly and check it before continuing.');
+        if (info.entries.some(f => existing.has(key(f.name))))
+          throw Error('A name already exists in this folder. Choose another destination.');
+      }
+      const groups = mode === 'copy'
+        ? groupPlan(await filePlan(folder, items, {
+          list: path => remote('list', { path }), check, progress,
+        }), maxFile())
+        : items.map(item => ({ name: item.name, path: join(folder, item.name) }));
+      const targets = groups.map(item => ({ ...item, name: renamed || item.name }));
+      checkDestination(destination, targets, backend === 'vm');
+      const total = entryCount(targets);
+      const description = total === 1 ? '1 item' : total + ' items';
+      const message = verb + ' ' + description + ' on ' + connectionLabel() + '?\n\n' +
+        (renamed ? groups[0].path + '\n→ ' + join(destination, renamed)
+          : folder + ' → ' + destination + '\n\n' + groups.slice(0, 100).map(f => f.name).join('\n') +
+            (groups.length > 100 ? '\n… and ' + (groups.length - 100) + ' more' : ''));
+      if (!(await approved(message))) return;
+      check();
+      bar.querySelector('button').textContent = 'Stop after item';
+      for (const [index, item] of targets.entries()) {
+        if (job.stopped) break;
+        check();
+        const path = join(destination, item.name);
+        progress(verb + ' ' + (index + 1) + ' of ' + targets.length + ' · ' + item.name);
+        attempted = true;
+        if (mode === 'copy') await copyItem(item, path, job, check, progress);
+        else await remote('move', { path: item.path, destination: path });
         if (gen !== version) return;
-        items.shift();
+        completed++;
+        if (basket && basket === view.basket) basket.items.shift();
+        if (mode === 'move') view.moved(item.path, path, !!basket);
       }
-      if (!items.length) {
-        view.basket = null;
-        toast(mode === 'move' ? 'Move complete' : 'Copy complete');
-      }
+      if (basket && !basket.items.length) view.basket = null;
+      toast(job.stopped ? 'Stopped after ' + completed + ' of ' + totalRoots + ' items.' :
+        mode === 'move' ? 'Move complete' : 'Copy complete');
+    } catch (error) {
+      if (attempted && totalRoots > 1)
+        throw Error(verb + ' stopped. Confirmed ' + completed + ' of ' + totalRoots + ' selected items. ' + error.message);
+      throw error;
     } finally {
       if (gen === version) {
         sending = null;
+        bar.replaceChildren();
         refreshSelection();
-        if (!reopen && items.length !== total) await list(cwd);
+        if (attempted && !reopen) await list(start).catch(() => toast('Refresh to check the destination.'));
       }
     }
+  }
+  async function putSelection() {
+    const basket = view.basket;
+    if (!basket?.items.length) return;
+    if (basket.folder === cwd) throw Error('Open another folder to paste here.');
+    return localTransfer(basket.items, basket.mode, basket.folder, cwd, null, basket);
   }
   function createForm(mode) {
     const folder = mode === 'mkdir';
@@ -2067,7 +2190,7 @@ function createTools(helpers) {
   }
   async function createItem(mode, name) {
     if (!plainName(name)) throw Error('Enter a plain name.');
-    if (listing.some((f) => f.name === name)) throw Error('A file or folder already has that name.');
+    if (listing.some((f) => fileKey(f.name) === fileKey(name))) throw Error('A file or folder already has that name.');
     if (mode === 'new') return editor(join(cwd, name), { data: '', revision: null });
     const gen = version;
     await remote('mkdir', { path: join(cwd, name) });
@@ -2077,11 +2200,11 @@ function createTools(helpers) {
     const path = join(cwd, f.name),
       copy = mode === 'copy';
     $('[data-part=fileBody]').innerHTML =
-      `<section class="card filelogin"><h2>${copy ? 'Copy file' : 'Rename or move'}</h2>
+      `<section class="card filelogin"><h2>${copy ? (f.type === 'dir' ? 'Copy folder' : 'Copy file') : 'Rename or move'}</h2>
     <p>${esc(path)} · ${esc(guestName())}</p>
     <form ${part('relocate')} data-mode="${mode}" data-path="${esc(path)}"><label>Full destination path, including the name
     <input name="destination" value="${esc(path)}" autocomplete="off" required></label>
-    <small>Existing files and folders will be kept.${copy ? ' Copies are limited to ' + sizeLabel() + '.' : ''}</small>
+    <small>Existing files and folders will be kept.${copy ? ' Up to ' + sizeLabel() + ' per file.' : ''}</small>
     <div>${button('back', 'Cancel')} <button class="primary">${copy ? 'Copy' : 'Move'}</button></div></form></section>`;
     const input = $('[data-part=relocate] input');
     input.focus();
@@ -2100,13 +2223,9 @@ function createTools(helpers) {
       destination.startsWith(path + '/')
     )
       throw Error('Choose a different absolute path in an existing folder.');
-    if (!(await approved(`${mode === 'copy' ? 'Copy' : 'Move'} on ${guestName()}?\n\n${path}\n→ ${destination}`)))
-      return;
-    const gen = version;
-    await remote(mode, { path, destination });
-    if (gen !== version) return;
-    toast(mode === 'copy' ? 'File copied' : 'Item moved');
-    await list(cwd);
+    const item = listing.find(f => join(cwd, f.name) === path);
+    if (!item) throw Error('The source changed. Refresh and try again.');
+    return localTransfer([item], mode, cwd, parent(destination), base(destination));
   }
 
   function stage(files) {
@@ -2116,13 +2235,15 @@ function createTools(helpers) {
       throw Error('Data discs accept up to 512 MiB in total.');
     if (agent() && queue.length + files.length > 1) throw Error('Choose one VM replacement at a time.');
     if (disc() && queue.length + files.length > 64) throw Error('Data discs accept up to 64 files.');
-    if (queue.length + files.length > maxEntries) throw Error('Queue up to 100,000 files at a time.');
-    const names = new Set(queue.map((f) => f.name));
+    if ((disc() || agent()) && files.some(f => f.tree))
+      throw Error('Choose a writable folder or compress your folders into a file first.');
+    if (entryCount(queue) + entryCount(files) > maxEntries) throw Error('Queue up to 100,000 items including folder contents.');
+    const names = new Set(queue.map(f => fileKey(f.name)));
     for (const file of files) {
       if (!plainName(file.name)) throw Error('Choose files with plain filenames.');
-      if (names.has(file.name)) throw Error(file.name + ' is already in the queue.');
-      if (!disc() && file.size > maxFile()) throw Error(file.name + ' exceeds the ' + sizeLabel() + ' limit.');
-      names.add(file.name);
+      if (names.has(fileKey(file.name))) throw Error(file.name + ' is already in the queue.');
+      if (!disc() && tooLarge(file, maxFile())) throw Error(file.name + ' exceeds the ' + sizeLabel() + ' limit.');
+      names.add(fileKey(file.name));
     }
     pendingISO = null;
     for (const file of files) queue.push(file);
@@ -2147,11 +2268,11 @@ function createTools(helpers) {
       : agent()
         ? !!$('.fileagent')
         : !!$('.filelist') && !windowsRoot() && !readOnly();
-    const existing = new Set(browsing() && ready ? listing.map(f => f.name) : []);
-    const conflicts = (f) => existing.has(f.name);
+    const existing = new Set(browsing() && ready ? listing.map(f => fileKey(f.name)) : []);
+    const conflicts = f => existing.has(fileKey(f.name));
     const canSend =
       ready &&
-      !(browsing() && queue.some((f) => f.size > maxFile())) &&
+      !(browsing() && queue.some(f => tooLarge(f, maxFile()))) &&
       !queue.some(conflicts) &&
       (!agent() || (queue.length === 1 && queue[0].size <= 40960));
     const hint = reopen
@@ -2168,7 +2289,7 @@ function createTools(helpers) {
                 : 'Use an empty CD/DVD drive to access these files in the VM.'
               : agent()
                 ? 'Replace one existing VM file up to 40 KiB.'
-                : !disc() && queue.some((f) => f.size > maxFile())
+                : !disc() && queue.some(f => tooLarge(f, maxFile()))
                   ? 'Choose files up to ' + sizeLabel() + ' each or use Data disc.'
                   : !cwd
                     ? 'Connect to choose a destination folder.'
@@ -2176,24 +2297,26 @@ function createTools(helpers) {
                       ? 'Remove duplicate names or choose another folder.'
                       : 'Open the destination folder, then choose Upload here.';
     tray.innerHTML = `<section class="card filequeue" aria-label="Upload queue">
-      <div class="filebar"><strong>${queue.length} queued · ${bytes(queue.reduce((sum, f) => sum + f.size, 0))}</strong>
+      <div class="filebar"><strong>${entryCount(queue)} queued · ${bytes(queue.reduce((sum, f) => sum + f.size, 0))}</strong>
       ${button('clear', 'Clear', 'textbtn')}${button('send', disc() ? (pendingISO ? 'Retry mount' : 'Upload & mount') : agent() ? 'Replace file' : 'Upload here', 'primary', canSend ? '' : 'disabled')}</div>
       ${queue.length > pageLength ? pageButtons('queuePage', queuePage, queue.length) : ''}
-      <div class="fileitems">${queue.slice(queuePage * pageLength, (queuePage + 1) * pageLength).map((f, k) => `<div><span>${esc(f.name)}</span><small>${conflicts(f) ? 'Already exists' : bytes(f.size)}</small>${icon('remove', 'X', 'Remove ' + f.name, `data-key="${queuePage * pageLength + k}"`)}</div>`).join('')}</div>
+      <div class="fileitems">${queue.slice(queuePage * pageLength, (queuePage + 1) * pageLength).map((f, k) => `<div><span>${esc(f.name)}${f.tree ? '/ · ' + f.tree.length + ' inside' : ''}</span><small>${conflicts(f) ? 'Already exists' : bytes(f.size)}</small>${icon('remove', 'X', 'Remove ' + f.name, `data-key="${queuePage * pageLength + k}"`)}</div>`).join('')}</div>
       <div class="filequeuefoot"><small>${hint}</small>
       ${ready && agent() ? `<input ${part('vmDestination')} aria-label="Existing VM file to replace" placeholder="Full path to the existing VM file" autocomplete="off">` : ''}
       ${ready && browsing() ? `<strong>${esc(guestName())} → ${esc(cwd)}</strong>` : ''}</div></section>`;
   }
   async function send() {
     if (!queue.length || doc || readOnly()) return;
+    if ((disc() || agent()) && queue.some(f => f.tree)) throw Error('Use a writable folder for folder uploads.');
     if (disc()) return sendDisc();
     if (windowsRoot()) throw Error('Open a drive to choose a destination folder.');
-    if (!agent() && (!browsing() || !$('.filelist') || queue.some((f) => f.size > maxFile())))
+    if (!agent() && (!browsing() || !$('.filelist') || queue.some(f => tooLarge(f, maxFile()))))
       throw Error('Choose a writable folder and files up to ' + sizeLabel() + ' each.');
     const gen = version;
     const dest = agent() ? $('[data-part=vmDestination]')?.value : cwd;
     if (!dest || (agent() && !/^(\/|[a-zA-Z]:[\\/])/.test(dest)))
       throw Error('Enter the absolute path of an existing VM file.');
+    if (!agent()) checkDestination(dest, queue, backend === 'vm');
     let revision = null;
     if (agent()) {
       if (queue.length !== 1 || queue[0].size > 40960) throw Error('Choose one file up to 40 KiB.');
@@ -2208,26 +2331,36 @@ function createTools(helpers) {
       revision = previous.revision;
     } else if (
       !(await approved(
-        `Upload ${queue.length} file${queue.length === 1 ? '' : 's'} to ${guestName()}?\n\n${dest}\n\nExisting files will be kept.`,
+        `Upload ${entryCount(queue)} ${queue.some(f => f.tree) ? 'items including folders' : queue.length === 1 ? 'file' : 'files'} to ${guestName()}?\n\n${dest}\n\nExisting files will be kept.`,
       ))
     )
       return;
-    const total = queue.length;
+    const total = queue.length, trees = queue.some(f => f.tree), count = entryCount(queue);
+    let completed = 0;
     const job = (sending = { stopped: false });
     $('[data-part=fileQueue]').innerHTML =
-      `<section class="card filequeue"><div class="filebar"><strong role="status"></strong>${largeFiles() ? button('stop', 'Cancel', 'thin') : total > 1 ? button('stop', 'Stop after file', 'thin') : ''}</div>
-      <progress aria-label="Files transferred" max="${total}" value="0"></progress></section>`;
+      `<section class="card filequeue"><div class="filebar"><strong role="status"></strong>${largeFiles() ? button('stop', 'Cancel', 'thin') : total > 1 || trees ? button('stop', 'Stop after item', 'thin') : ''}</div>
+      <progress aria-label="Items transferred" max="${count}" value="0"></progress></section>`;
     try {
       while (queue.length && !job.stopped) {
         const file = queue[0],
           path = agent() ? dest : join(dest, file.name);
-        $('[data-part=fileQueue] strong').textContent = `${total - queue.length + 1} of ${total} · ${file.name}`;
-        if (largeFiles() && file.size > MiB) {
+        $('[data-part=fileQueue] strong').textContent = `${completed + 1} of ${count} · ${file.name}`;
+        if (file.tree) {
+          await copyItem(file, path, job, () => {
+            if (gen !== version || job.stopped || readOnly() || pendingAccess || cwd !== dest)
+              throw Error('Upload stopped. Check your destination.');
+          }, (text, inside) => {
+            if (gen !== version) return;
+            $('[data-part=fileQueue] strong').textContent = text;
+            if (inside) $('[data-part=fileQueue] progress').value = completed + inside;
+          });
+        } else if (largeFiles() && file.size > MiB) {
           const done = await uploadLarge(path, file, job, (sent) => {
             if (job.stopped) return;
             $('[data-part=fileQueue] strong').textContent =
               `${file.name} · ${bytes(sent)} of ${bytes(file.size)} · ${Math.floor((100 * sent) / file.size)}%`;
-            $('[data-part=fileQueue] progress').value = total - queue.length + sent / file.size;
+            $('[data-part=fileQueue] progress').value = completed + sent / file.size;
           });
           if (!done) break;
         } else {
@@ -2238,13 +2371,14 @@ function createTools(helpers) {
         if (gen !== version) return;
         pendingISO = null;
         queue.shift();
-        $('[data-part=fileQueue] progress').value = total - queue.length;
+        completed += 1 + (file.tree?.length || 0);
+        $('[data-part=fileQueue] progress').value = completed;
       }
       if (gen !== version) return;
       toast(
         queue.length
-          ? `${total - queue.length} uploaded · ${queue.length} queued`
-          : total === 1
+          ? `${completed} uploaded · ${entryCount(queue)} queued`
+          : trees ? 'Upload complete' : total === 1
             ? 'File uploaded'
             : `${total} files uploaded`,
       );
@@ -2252,7 +2386,8 @@ function createTools(helpers) {
       if (gen === version) {
         sending = null;
         showQueue();
-        if (!reopen && !agent() && total > queue.length) await list(dest);
+        if (!reopen && !agent() && (trees || total > queue.length))
+          await list(dest).catch(() => toast('Refresh this folder to check the uploaded items.'));
       }
     }
   }
@@ -2722,6 +2857,7 @@ function createTools(helpers) {
       case 'paste':
         return clipboard.data ? pasteAcross() : putSelection();
       case 'queueDisc': {
+        if (clipboard.data?.files.some(f => f.tree)) throw Error('Compress folders before using a data disc.');
         if (!disc() || !canMount() || pendingISO || !clipboard.data || clipboard.data.user !== helpers.user?.())
           return;
         if (clipboard.job) throw Error('Finish the copy in the other file pane first.');
@@ -2751,6 +2887,8 @@ function createTools(helpers) {
           path = join(cwd, f.name);
         return f.type === 'dir' ? list(path) : openFile(path);
       }
+      case 'uploadFolder':
+        return $('[data-part=folderIn]').click();
       case 'upload':
         return $('[data-part=fileIn]').click();
       case 'remove':
@@ -2792,6 +2930,7 @@ function createTools(helpers) {
         );
       }
       case 'get': {
+        if (listing[d.key].type === 'dir') return processArchive([listing[d.key]], false, true);
         const path = join(cwd, listing[d.key].name),
           gen = version;
         if (needsStream(listing[d.key])) return streamDownload(path);

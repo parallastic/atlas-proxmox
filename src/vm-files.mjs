@@ -10,7 +10,7 @@ const maxEdit = 32 * 1024;
 const chunkSize = 24 * 1024;
 
 const linux = String.raw`
-import os, sys, stat, json, base64, hashlib, fcntl, re
+import os, sys, stat, json, base64, hashlib, fcntl, re, errno
 req = json.load(sys.stdin)
 op, path = req['op'], req['path']
 limit = 1048576
@@ -24,21 +24,25 @@ def digest(data):
 
 # Filter non-local or special mounts before touching a path component.
 blocked = {'/dev','/sys','/proc'}
+local = 'ext2 ext3 ext4 xfs btrfs zfs tmpfs overlay f2fs vfat exfat ntfs ntfs3 squashfs erofs ramfs rootfs bcachefs jfs reiserfs ubifs ecryptfs iso9660 udf'.split()
+mountpoints = set()
+scanning = op == 'list' and req.get('forDelete') is True
+dirflags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
 with open('/proc/self/mountinfo', encoding='utf8', errors='replace') as mounts:
     for line in mounts:
         before, after = line.split(' - ', 1)
         kind = after.split()[0]
-        if kind not in ('ext2','ext3','ext4','xfs','btrfs','zfs','tmpfs','overlay','f2fs','vfat','exfat','ntfs','ntfs3','squashfs','erofs','ramfs','rootfs','bcachefs','jfs','reiserfs','ubifs','ecryptfs','iso9660','udf'):
-            blocked.add(re.sub(r'\\([0-7]{3})',lambda m: chr(int(m.group(1),8)),before.split()[4]))
+        mount = re.sub(r'\\([0-7]{3})',lambda m: chr(int(m.group(1),8)),before.split()[4])
+        mountpoints.add(mount)
+        if kind not in local: blocked.add(mount)
 
 def parent(p):
     if any(p == mount or p.startswith(mount.rstrip('/') + '/') for mount in blocked):
         fail('path')
     parts = p.split('/')[1:]
-    flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
-    fd = os.open('/',flags)
+    fd = os.open('/',dirflags)
     for part in parts[:-1]:
-        old, fd = fd, os.open(part,flags,dir_fd=fd)
+        old, fd = fd, os.open(part,dirflags,dir_fd=fd)
         os.close(old)
     return fd, parts[-1] or '.'
 
@@ -47,10 +51,21 @@ def kind(st):
     if stat.S_ISREG(st.st_mode) and st.st_nlink == 1: return 'file'
     return 'other'
 
+def check_delete(st):
+    if kind(st) == 'other' or not st.st_mode & 0o222 or st.st_mode & 0o7000: fail('path')
+
+def recheck(src, st):
+    # Reopen the parent without following links and compare the pinned item.
+    again, leaf = parent(path)
+    if not os.path.samestat(os.fstat(src),os.fstat(again)): fail('changed')
+    end = os.stat(leaf,dir_fd=again,follow_symlinks=False)
+    if kind(end) != kind(st) or not os.path.samestat(st,end) or end.st_ctime_ns != st.st_ctime_ns: fail('changed')
+    return end
+
 def open_file(fd, name, edit):
     st = os.stat(name,dir_fd=fd,follow_symlinks=False)
     if kind(st) != 'file': fail('path')
-    if op == 'delete' and not st.st_mode & 0o222: fail('path')
+    if op == 'delete': check_delete(st)
     mode = os.O_RDWR if edit else os.O_RDONLY
     fp = os.open(name, mode | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
     current = os.fstat(fp)
@@ -121,20 +136,25 @@ def create_file(fd, name, data):
                 os.unlink(temp,dir_fd=fd)
 
 try:
+    # Include bind mounts, which can have the same device as their parent.
+    if (scanning or op == 'delete') and (path == '/' or path in mountpoints): fail('path')
     src, name = parent(path)
     if op == 'list':
-        folder = os.open(name,os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,dir_fd=src)
+        folder = os.open(name,dirflags,dir_fd=src)
+        if scanning: check_delete(os.fstat(folder))
         entries = []
         with os.scandir(folder) as it:
             for item in it:
                 if len(entries) >= 4096: fail('many')
                 child = path.rstrip('/') + '/' + item.name
                 try:
-                    if child in blocked: raise PermissionError()
+                    if child in blocked or (scanning and child in mountpoints): raise PermissionError()
                     st = item.stat(follow_symlinks=False)
+                    if scanning: check_delete(st)
                     entries.append(dict(name=item.name,type=kind(st),size=st.st_size,mtime=int(st.st_mtime),
                                         mode=st.st_mode,uid=st.st_uid,gid=st.st_gid))
                 except OSError:
+                    if scanning: fail('path')
                     entries.append(dict(name=item.name,type='other',size=0,mtime=0))
         done(entries=entries)
     if op == 'read':
@@ -142,15 +162,23 @@ try:
         done(data=base64.b64encode(data).decode('ascii'))
     if op == 'delete':
         if req.get('confirm') is not True: fail('path')
+        if req.get('kind') == 'dir':
+            folder = os.open(name,dirflags,dir_fd=src)
+            st = os.fstat(folder)
+            check_delete(st)
+            recheck(src,st)
+            # The kernel refuses this operation if anything is left or has arrived.
+            try: os.rmdir(name,dir_fd=src)
+            except OSError as e:
+                if e.errno in (errno.ENOTEMPTY, errno.EEXIST): fail('nonempty')
+                raise
+            done(ok=True)
         f, st = open_file(src,name,True)
         with f:
-            if not st.st_mode & 0o222: fail('path')
-            # Pin the original parent and file, then recheck the name without
-            # following links. Never read the payload or recurse into a folder.
-            again, leaf = parent(path)
-            if not os.path.samestat(os.fstat(src),os.fstat(again)): fail('changed')
-            end = os.stat(leaf,dir_fd=again,follow_symlinks=False)
-            if kind(end) != 'file' or not os.path.samestat(st,end) or end.st_ctime_ns != st.st_ctime_ns: fail('changed')
+            check_delete(st)
+            end = recheck(src,st)
+            expected = req.get('expected')
+            if expected and (end.st_size != expected['size'] or int(end.st_mtime) != expected['mtime']): fail('changed')
             os.unlink(name,dir_fd=src)
             if os.fstat(f.fileno()).st_nlink: fail('changed')
         done(ok=True)
@@ -218,6 +246,11 @@ function Finish($result) {
   exit 0
 }
 function Fail($reason) { Finish @{error=$reason} }
+function CheckFileLink([string]$p) {
+  $item = Get-Item -LiteralPath $p -Force
+  if (($r.forDelete -or $r.op -eq 'delete') -and !$item.PSObject.Properties['LinkType']) { Fail 'path' }
+  if ($item.LinkType -eq 'HardLink') { Fail 'path' }
+}
 function LocalPath([string]$value, [bool]$creating) {
   $parts = $value.Substring(1).Split('/')
   $drive = [System.IO.DriveInfo]::new($parts[0] + '\')
@@ -230,11 +263,9 @@ function LocalPath([string]$value, [bool]$creating) {
     } else {
       $attrs = [IO.File]::GetAttributes($p)
       if (($attrs -band [IO.FileAttributes]::ReparsePoint) -or ($attrs -band [IO.FileAttributes]::Device)) { Fail 'path' }
-      if (!($attrs -band [IO.FileAttributes]::Directory)) {
-        $item = Get-Item -LiteralPath $p -Force
-        if ($r.op -eq 'delete' -and !$item.PSObject.Properties['LinkType']) { Fail 'path' }
-        if ($item.LinkType -eq 'HardLink') { Fail 'path' }
-      }
+      if (($r.forDelete -or $r.op -eq 'delete') -and $i -eq $parts.Length-1 -and
+          ($attrs -band [IO.FileAttributes]'ReadOnly, System')) { Fail 'path' }
+      if (!($attrs -band [IO.FileAttributes]::Directory)) { CheckFileLink $p }
     }
   }
   return $p
@@ -296,6 +327,7 @@ function SaveNew($virtualPath, $dest, $data) {
 }
 try {
   $r = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+  if (($r.forDelete -or $r.op -eq 'delete') -and $r.path.Length -le 3) { Fail 'path' }
   if ($r.path -eq '/') {
     $entries = @(foreach ($drive in [IO.DriveInfo]::GetDrives()) {
       if ($drive.DriveType -eq 'Fixed' -and $drive.IsReady) {
@@ -315,6 +347,10 @@ try {
     $count = 0
     $entries = @(foreach ($item in $dir.EnumerateFileSystemInfos()) {
       if (++$count -gt 4096) { Fail 'many' }
+      if ($r.forDelete) {
+        if ($item.Attributes -band [IO.FileAttributes]'ReparsePoint, Device, ReadOnly, System') { Fail 'path' }
+        if ($item -is [IO.FileInfo]) { CheckFileLink $item.FullName }
+      }
       $kind = 'other'
       $size = 0
       if (!(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or ($item.Attributes -band [IO.FileAttributes]::Device))) {
@@ -331,6 +367,16 @@ try {
   }
   if ($r.op -eq 'delete') {
     if ($r.confirm -isnot [bool] -or !$r.confirm) { Fail 'path' }
+    if ($r.kind -eq 'dir') {
+      $before = [IO.DirectoryInfo]::new($p)
+      if (!$before.Exists) { Fail 'path' }
+      $current = [IO.DirectoryInfo]::new((LocalPath $r.path $false))
+      if (!$current.Exists -or $current.CreationTimeUtc -ne $before.CreationTimeUtc -or
+          $current.LastWriteTimeUtc -ne $before.LastWriteTimeUtc) { Fail 'changed' }
+      [IO.Directory]::Delete($p,$false)
+      if ([IO.Directory]::Exists($p) -or [IO.File]::Exists($p)) { Fail 'changed' }
+      Finish @{ok=$true}
+    }
     $blocked = [IO.FileAttributes]'Directory, ReparsePoint, Device, ReadOnly, System'
     $before = [IO.FileInfo]::new($p)
     if ($before.Attributes -band $blocked) { Fail 'path' }
@@ -340,6 +386,8 @@ try {
       if (($current.Attributes -band $blocked) -or $current.CreationTimeUtc -ne $before.CreationTimeUtc -or
           $current.LastWriteTimeUtc -ne $before.LastWriteTimeUtc -or $current.Length -ne $before.Length -or
           $s.Length -ne $before.Length) { Fail 'changed' }
+      if ($r.expected -and ($current.Length -ne $r.expected.size -or
+          ([DateTimeOffset]$current.LastWriteTimeUtc).ToUnixTimeSeconds() -ne $r.expected.mtime)) { Fail 'changed' }
       [IO.File]::Delete($p)
     } finally { $s.Dispose() }
     if ([IO.File]::Exists($p)) { Fail 'changed' }
@@ -389,17 +437,21 @@ try {
 } catch [IO.FileNotFoundException] { Fail 'missing' }
   catch [IO.DirectoryNotFoundException] { Fail 'missing' }
   catch [IO.IOException] {
+    if (($_.Exception.HResult -band 65535) -eq 145) { Fail 'nonempty' }
     if (($_.Exception.HResult -band 65535) -in 80,183) { Fail 'exists' }
     Fail 'io'
   } catch { Fail 'io' }
 `;
 
 const commands = {
-  linux: ['/usr/bin/python3', '-I', '-S', '-c', linux],
+  // Keep room in the Proxmox form for a 32 KiB edit and a fully escaped path.
+  linux: ['/usr/bin/python3', '-I', '-S', '-c', linux.replace(/^ *#.*\n/gm, '')],
   windows: ['powershell.exe', '-NoLogo', '-NonInteractive', '-NoProfile', '-Command', windows],
 };
 const errors = {
-  changed: [409, 'The file changed or is busy. Refresh before retrying.'],
+  changed: [409, 'The item changed or is busy. Refresh before retrying.'],
+  nonempty: [409, 'The folder is not empty. Refresh and review its contents.'],
+  protected: [400, 'Check for links, mount points, protected items or unsupported names before deleting.'],
   exists: [409, 'A file or folder already has this name.'],
   missing: [404, 'This item no longer exists. Refresh the folder.'],
   many: [413, 'This folder contains more than 4,096 items. Open a smaller folder.'],
@@ -408,6 +460,9 @@ const errors = {
   path: [400, 'Only regular files and folders on local drives are supported.'],
   io: [422, 'The VM could not complete the operation. Check the location and file permissions.'],
 };
+// validPath already rejects separators, controls and dot components.
+const deleteName = (name) => name.trim() !== '' && !/[\x80-\x9f\u2028-\u202e\u2066-\u2069\ufffd]/u.test(name);
+
 function validPath(path, win, allowRoot) {
   if (
     typeof path !== 'string' ||
@@ -448,9 +503,9 @@ function agentEnabled(value) {
 }
 
 const fields = {
-  list: [],
+  list: ['forDelete'],
   read: [],
-  delete: ['confirm'],
+  delete: ['confirm', 'kind', 'expected'],
   write: ['data', 'revision'],
   mkdir: [],
   move: ['destination'],
@@ -472,7 +527,19 @@ export function createVmFiles({ check, Problem, pve, config, guestPath, only, is
       403,
       'File access is locked for this VM.',
     );
-    if (op === 'delete') check(body.confirm === true, 400, 'Confirm deletion of this file.');
+    if (op === 'list' && Object.hasOwn(body, 'forDelete')) check(body.forDelete === true);
+    if (op === 'delete') {
+      check(body.confirm === true, 400, 'Confirm deletion of this item.');
+      if (Object.hasOwn(body, 'kind')) check(body.kind === 'dir');
+      if (Object.hasOwn(body, 'expected')) {
+        const { expected } = body;
+        check(
+          !body.kind && expected && Number.isSafeInteger(expected.size) && expected.size >= 0 &&
+            Number.isSafeInteger(expected.mtime),
+        );
+        only(expected, ['size', 'mtime']);
+      }
+    }
     let bytes;
     if (op === 'write') {
       bytes = decoded(body.data);
@@ -491,8 +558,14 @@ export function createVmFiles({ check, Problem, pve, config, guestPath, only, is
       const win = /^w(?:in|xp|2k|vista)/i.test(cfg.ostype);
       const command = win ? commands.windows : commands.linux;
       const input = { op, path: body.path };
-      check(validPath(body.path, win, op === 'list'), 400, 'Choose a valid local path.');
-      if (op === 'delete') input.confirm = true;
+      check(validPath(body.path, win, op === 'list' && !body.forDelete), 400, 'Choose a valid local path.');
+      if (op === 'delete' || body.forDelete) check(body.path.slice(1).split('/').every(deleteName), ...errors.protected);
+      if (op === 'list' && body.forDelete) input.forDelete = true;
+      if (op === 'delete') {
+        input.confirm = true;
+        if (body.kind) input.kind = body.kind;
+        if (body.expected) input.expected = body.expected;
+      }
       if (op === 'move' || op === 'copy') {
         check(validPath(body.destination, win, false), 400, 'Choose a valid destination.');
         const from = win ? body.path.toLowerCase() : body.path;
@@ -553,6 +626,7 @@ export function createVmFiles({ check, Problem, pve, config, guestPath, only, is
           throw new Problem(502, 'Invalid file response from the VM.');
         }
         check(result && typeof result === 'object', 502, 'Missing VM file response.');
+        if (result.error === 'path' && (body.forDelete || op === 'delete')) throw new Problem(...errors.protected);
         if (typeof result.error === 'string' && Object.hasOwn(errors, result.error))
           throw new Problem(...errors[result.error]);
         return result;
@@ -604,6 +678,8 @@ export function createVmFiles({ check, Problem, pve, config, guestPath, only, is
       const result = await execute(input);
       if (op === 'list') {
         check(Array.isArray(result.entries) && result.entries.length <= 4096, 502, 'Invalid folder listing.');
+        const seen = body.forDelete ? new Set() : null;
+        if (seen) check(Object.keys(result).length === 1, 502, 'Incomplete folder listing.');
         const entries = result.entries.map((row) => {
           check(
             row &&
@@ -618,6 +694,11 @@ export function createVmFiles({ check, Problem, pve, config, guestPath, only, is
           );
           const child = (body.path === '/' ? '' : body.path) + '/' + row.name;
           const selectable = validPath(child, win, true) && !(win && body.path === '/' && row.type !== 'dir');
+          if (seen) {
+            const key = win ? row.name.toLowerCase() : row.name;
+            check(selectable && row.type !== 'other' && deleteName(row.name) && !seen.has(key), ...errors.protected);
+            seen.add(key);
+          }
           return {
             name: row.name, type: selectable ? row.type : 'other', size: row.size, mtime: row.mtime,
             ...(!win && fileAttributes(row)),

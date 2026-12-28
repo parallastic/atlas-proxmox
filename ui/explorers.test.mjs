@@ -19,7 +19,7 @@ window.HTMLDialogElement.prototype.close = function () {
   this.open = false;
   this.dispatchEvent(new Event('close'));
 };
-Object.assign(globalThis, { window, document, BroadcastChannel: undefined });
+Object.assign(globalThis, { window, document, File: window.File, BroadcastChannel: undefined });
 for (const key of ['localStorage', 'location', 'history', 'Event', 'KeyboardEvent', 'FormData', 'HTMLElement',
   'AbortController', 'MutationObserver', 'ResizeObserver', 'matchMedia', 'innerHeight', 'innerWidth'])
   globalThis[key] = window[key];
@@ -107,11 +107,27 @@ function fixture(multi, readMode) {
       const entries = body.path === '/' ? [{ name: 'docs', type: 'dir' }] : [];
       for (const [file, text] of storage) {
         if ((file.slice(0, file.lastIndexOf('/')) || '/') === body.path)
-          entries.push({ name: file.split('/').at(-1), type: text === null ? 'dir' : 'file', size: text?.length ?? 0 });
+          entries.push({ name: file.split('/').at(-1), type: text === null ? 'dir' : 'file', size: text?.length ?? 0, mtime: 123 });
       }
       return { cwd: body.path, entries };
     }
     if (route.endsWith('/read')) return { data: Buffer.from(storage.get(body.path)).toString('base64'), revision: 'r1' };
+    if (route.endsWith('/delete')) {
+      assert.notEqual(body.vmid, 'lxc:103');
+      assert.equal(body.confirm, true);
+      assert.ok(storage.has(body.path));
+      assert.equal(storage.get(body.path) === null, body.kind === 'dir');
+      if ([...storage.keys()].some(p => p.startsWith(body.path + '/')))
+        return Response.json({ error: 'Not empty' }, {status:409});
+      storage.delete(body.path);
+      return {ok:true};
+    }
+    if (route.endsWith('/copy')) {
+      assert.ok(storage.has(body.path) && !storage.has(body.destination));
+      assert.notEqual(storage.get(body.path), null);
+      storage.set(body.destination, storage.get(body.path));
+      return {ok:true};
+    }
     if (route.endsWith('/move')) {
       assert.ok(storage.has(body.path));
       assert.ok(!storage.has(body.destination));
@@ -847,7 +863,8 @@ test('cross-host drag confirms a copy, preserves originals, and refuses duplicat
   const writes = () => server.calls.filter(c => c.route.endsWith('/write'));
   const copy = () => drop(row(first, '101.txt'), $('.filelist', other));
   assert.equal(await drop(row(first, '101.txt'), $('.filelist', archive)), 'none');
-  assert.equal(await drop(row(first, 'docs'), $('.filelist', other)), 'none');
+  assert.equal(await drop(row(first, 'docs'), $('.filelist', other)), 'copy');
+  assert.match($('[data-part=fileError]', other).textContent, /already exists/);
   assert.equal($('.atlas-ask[open]'), null);
   assert.equal(await copy(), 'copy');
   const dialog = $('.atlas-ask[open]');
@@ -1142,4 +1159,258 @@ test('large files cross panes by download ticket and ordered chunks after confir
   await archiveDone(destination);
   assert.equal(committed, true);
   assert.equal($('.ex-transfer', source), null);
+});
+
+test('folder Delete previews hidden files and empty folders, cancels, then deletes only reviewed items', async () => {
+  const pane = await signIn(true);
+  const files = server.files.get('lxc:101');
+  files.set('/project', null);
+  files.set('/project/empty', null);
+  files.set('/project/.env', 'private');
+  files.set('/project/sub', null);
+  files.set('/project/sub/notes.txt', 'test');
+  await click('[data-f=reload]', pane);
+  await click('[data-f=delete]', row(pane, 'project'));
+  const dialog = $('.atlas-ask[open]');
+  assert.match(dialog.textContent, /2 files/);
+  assert.match(dialog.textContent, /3 folders/);
+  assert.match(dialog.textContent, /\/project\/.env/);
+  await click('.thin', dialog);
+  assert.equal(server.calls.filter(c => c.route.endsWith('/delete')).length, 0);
+  await click('[data-pick]', row(pane, 'project'));
+  await click('[data-pick]', row(pane, '101.txt'));
+  key($('.filelist', pane), 'Delete');
+  await settle();
+  assert.match($('.atlas-ask[open]').textContent, /3 files/);
+  await click('.atlas-ask[open] .primary');
+  await archiveDone(pane);
+  const calls = server.calls.filter(c => c.route.endsWith('/delete'));
+  assert.equal(calls.length, 6);
+  assert.ok(calls.every(c => c.confirm === true && c.vmid === 'lxc:101'));
+  assert.equal(calls.filter(c => c.kind === 'dir').length, 3);
+  assert.deepEqual(calls.find(c => c.path === '/project/.env').expected, {size:7,mtime:123});
+  assert.ok(!row(pane, 'project'));
+  assert.equal(files.get('/docs/notes.txt'), 'Notes');
+});
+
+test('archive dropdowns still accept native keyboard and mouse events inside a confirmation', async () => {
+  const pane = await signIn(true);
+  await click('[data-pick]', row(pane, 'docs'));
+  await click('[data-f=compress]', pane);
+  for (const select of all('.ex-pack select')) {
+    assert.ok(select.dispatchEvent(new window.MouseEvent('mousedown', { bubbles:true, cancelable:true })));
+    assert.ok(select.dispatchEvent(new KeyboardEvent('keydown', { key:'ArrowDown', bubbles:true, cancelable:true })));
+  }
+});
+
+test('copy folder to a new name includes empty and hidden entries, with no merge or self-copy', async () => {
+  const pane = await signIn(true);
+  const storage = server.files.get('lxc:101');
+  storage.set('/docs/.cache', null);
+  storage.set('/docs/.notes', 'secret');
+  await click('[data-f=copy]', row(pane, 'docs'));
+  const form = $('[data-part=relocate]', pane);
+  assert.match(form.parentElement.textContent, /Copy folder/);
+  input(form.elements.destination, '/docs/duplicate');
+  await click('button.primary', form);
+  assert.match($('[data-part=fileError]', pane).textContent, /different absolute path|outside/);
+  assert.ok(!$('.atlas-ask[open]'));
+  input(form.elements.destination, '/docs-backup');
+  await click('button.primary', form);
+  assert.match($('.atlas-ask[open]').textContent, /4 items.*web/);
+  await click('.atlas-ask[open] .primary');
+  await archiveDone(pane);
+  assert.equal(storage.get('/docs-backup'), null);
+  assert.equal(storage.get('/docs-backup/.cache'), null);
+  assert.equal(storage.get('/docs-backup/.notes'), 'secret');
+  assert.equal(storage.get('/docs-backup/notes.txt'), 'Notes');
+  assert.equal(storage.get('/docs/notes.txt'), 'Notes');
+  await click('[data-f=copy]', row(pane, 'docs'));
+  input($('[data-part=relocate] input', pane), '/docs-backup');
+  await click('[data-part=relocate] .primary', pane);
+  assert.match($('[data-part=fileError]', pane).textContent, /already exists/);
+  assert.equal(server.calls.filter(c => c.route.endsWith('/copy')).length, 2);
+});
+
+test('a folder can be copied from a read-only LXC to a VM, keeping empty directories and descendants', async () => {
+  const destination = await signIn(true);
+  const source = await add('archive');
+  const vm = await add('workstation');
+  const origin = server.files.get('lxc:103');
+  const target = server.files.get('vm:104');
+  origin.set('/photos', null);
+  origin.set('/photos/empty', null);
+  origin.set('/photos/sub', null);
+  origin.set('/photos/sub/image', 'data');
+  await click('[data-f=reload]', source);
+  assert.equal($('[data-f=delete]', row(source,'photos')), null);
+  assert.equal(await drop(row(source,'photos'), $('.filelist',vm)), 'copy');
+  assert.match($('.atlas-ask[open]').textContent, /photos/);
+  assert.ok(!target.has('/photos'));
+  await click('.atlas-ask[open] .primary');
+  await archiveDone(vm);
+  assert.equal(target.get('/photos/empty'), null);
+  assert.equal(target.get('/photos/sub/image'), 'data');
+  assert.ok(row(vm, 'photos') && row(source,'photos') && !row(destination, 'photos'));
+  assert.ok(!server.calls.some(c => c.vmid === 'lxc:103' && /\/(write|mkdir|delete)$/.test(c.route)));
+});
+
+test('a partial copy leaves a visible destination and cannot silently merge on retry', async () => {
+  const pane = await signIn();
+  const storage = server.files.get('lxc:101');
+  storage.set('/example', null);
+  storage.set('/example/a', 'a');
+  storage.set('/example/b', 'b');
+  await click('[data-f=reload]', pane);
+  await click('[data-pick]', row(pane,'example'));
+  await click('[data-f=duplicate]', pane);
+  await click('.fileline', row(pane, 'docs'));
+  const respond = server.respond;
+  server.respond = async (route, body) => route.endsWith('/copy') && body.path === '/example/b'
+    ? Response.json({error:'Permission denied'}, {status:403}) : respond(route,body);
+  await click('[data-f=paste]', pane);
+  await click('.atlas-ask[open] .primary');
+  assert.match($('[data-part=fileError]', pane).textContent, /partial results.*Permission denied/);
+  assert.ok(row(pane,'example'));
+  assert.equal(storage.get('/docs/example/a'), 'a');
+  assert.ok(!storage.has('/docs/example/b'));
+  await click('[data-f=paste]', pane);
+  assert.match($('[data-part=fileError]', pane).textContent, /already exists/);
+  assert.equal($('.atlas-ask[open]'), null);
+});
+
+test('multi-select drag moves every selected item in the same pane only after approval', async () => {
+  const pane = await signIn();
+  const storage = server.files.get('lxc:101');
+  storage.set('/second.txt', 'hello');
+  await click('[data-f=reload]', pane);
+  for (const name of ['101.txt','second.txt']) await click('[data-pick]', row(pane,name));
+  await drop(row(pane, '101.txt'), row(pane, 'docs'));
+  assert.match($('.atlas-ask[open]').textContent, /2 items/);
+  assert.ok(storage.has('/101.txt') && storage.has('/second.txt'));
+  await click('.atlas-ask[open] .primary');
+  assert.ok(storage.has('/docs/101.txt') && storage.has('/docs/second.txt'));
+  assert.equal(server.calls.filter(c => c.route.endsWith('/move')).length, 2);
+});
+
+test('OS folder drop queues without writing, then preserves empty directories and nested files', async () => {
+  const pane = await signIn();
+  const storage = server.files.get('lxc:101');
+  const folder = (name, children) => ({ name, isDirectory:true, createReader:() => {
+    const items = [...children];
+    return { readEntries: done => done(items.splice(0,1)) };
+  }});
+  const file = new window.File(['content'], 'note');
+  file.arrayBuffer = async () => Buffer.from('content');
+  const root = folder('incoming',[folder('empty',[]),folder('more',[{name:'note', isFile:true, file: fn => fn(file)}])]);
+  drag($('.filelist',pane), 'drop', {files:[],types:['Files'],items:[{webkitGetAsEntry:()=>root}]});
+  await settle();
+  assert.match($('[data-part=fileQueue]',pane).textContent,/4 queued/);
+  await click('[data-f=send]',pane);
+  assert.ok(!storage.has('/incoming'));
+  await click('.atlas-ask[open] .primary');
+  await archiveDone(pane);
+  assert.equal(storage.get('/incoming/empty'),null);
+  assert.equal(storage.get('/incoming/more/note'),'content');
+  assert.ok(row(pane,'incoming'));
+});
+
+test('delete across pages keeps the context selection, path review pages and the current page', async () => {
+  const pane = await signIn();
+  const storage = server.files.get('lxc:101');
+  for (let i=0;i<255;i++) storage.set('/many-' + i,'x');
+  await click('[data-f=reload]',pane);
+  input($('[data-part=fileQuery]',pane),'many-');
+  await click('[data-pick]',row(pane,'many-0'));
+  await click('[data-f=folderPage][data-page="1"]',pane);
+  await click('[data-pick]',row(pane,'many-252'));
+  for (const b of all('[data-part=exSelection] button',pane)) b.getClientRects = () => [new window.DOMRect(50,50,25,25)];
+  const menu = await archiveMenu(pane, 'many-252');
+  menu.find(b => b.textContent.includes('Delete selected')).click();
+  await settle();
+  assert.match($('.atlas-ask[open]').textContent,/2 files/);
+  await click('.atlas-ask[open] .primary');
+  assert.equal($('[data-part=fileQuery]',pane).value,'many-');
+  assert.ok(row(pane,'many-254'));
+  assert.equal(all('.filerow',pane).length,3);
+  await click('[data-part=exAll]',pane);
+  await click('[data-f=trash]',pane);
+  const dialog = $('.atlas-ask[open]');
+  assert.match(dialog.textContent,/253 files/);
+  assert.match(dialog.textContent,/1–100 of 253/);
+  await click('.ex-review-paths button:enabled',dialog);
+  assert.match(dialog.textContent,/101–200 of 253/);
+  await click('.power .thin',dialog);
+  assert.equal(server.calls.filter(c => c.route.endsWith('/delete')).length,2);
+});
+
+test('an uncertain response stops deletion without replay, even when refresh fails too', async () => {
+  const pane = await signIn();
+  const storage = server.files.get('lxc:101');
+  storage.set('/tmp-dir',null);
+  storage.set('/tmp-dir/file','x');
+  await click('[data-f=reload]',pane);
+  const respond = server.respond;
+  let attempts = 0;
+  server.respond = async (route,body) => {
+    if (route.endsWith('/delete')) {
+      attempts++;
+      storage.delete(body.path);
+      return Response.json({error:'Connection lost'}, {status:502});
+    }
+    if (attempts && route.endsWith('/list')) return Response.json({error:'Offline'}, {status:502});
+    return respond(route,body);
+  };
+  await click('[data-f=delete]',row(pane,'tmp-dir'));
+  await click('.atlas-ask[open] .primary');
+  assert.equal(attempts,1);
+  assert.equal(storage.get('/tmp-dir'),null);
+  assert.match($('[data-part=fileError]',pane).textContent,/0 of 2.*Connection lost.*Refresh failed/);
+});
+
+test('folder copies between two views of one machine cannot be pasted inside the source', async () => {
+  const first = await signIn();
+  const second = await add('web');
+  await click('.fileline',row(second,'docs'));
+  await drop(row(first,'docs'),$('.filelist',second));
+  assert.match($('[data-part=fileError]',second).textContent,/outside the selected folder/);
+  assert.equal($('.atlas-ask[open]'),null);
+  assert.ok(!server.calls.some(c => /\/(write|mkdir|copy)$/.test(c.route)));
+});
+
+test('a later name collision stops a multi-item drag before moving the first file', async () => {
+  const pane = await signIn();
+  server.files.get('lxc:101').set('/notes.txt','another');
+  await click('[data-f=reload]',pane);
+  for (const name of ['101.txt','notes.txt']) await click('[data-pick]',row(pane,name));
+  await drop(row(pane,'101.txt'),row(pane,'docs'));
+  assert.match($('[data-part=fileError]',pane).textContent,/already exists/);
+  assert.equal($('.atlas-ask[open]'),null);
+  assert.ok(!server.calls.some(c => c.route.endsWith('/move')));
+});
+
+test('cancelling a directory scan keeps the original queue intact', async () => {
+  const pane = await signIn();
+  drag($('.filelist',pane),'drop',{files:[new window.File(['a'],'original')],types:['Files']});
+  await settle();
+  let finish;
+  const folder = {name:'incoming',isDirectory:true,createReader:()=>({readEntries:done=>{finish=done;}})};
+  drag($('.filelist',pane),'drop',{files:[],types:['Files'],items:[{webkitGetAsEntry:()=>folder}]});
+  await click('[data-f=stop]',pane);
+  finish([]);
+  await settle();
+  assert.match($('[data-part=fileQueue]',pane).textContent,/1 queued.*original/s);
+  assert.ok(!server.calls.some(c => /\/(write|mkdir)$/.test(c.route)));
+});
+
+test('an incomplete folder listing blocks review and cannot delete the ordinary files in the same batch', async () => {
+  const pane = await signIn();
+  const respond = server.respond;
+  server.respond = async (route,body) => body.forDelete
+    ? {cwd:body.path, entries:[], incomplete:true} : respond(route,body);
+  await click('[data-part=exAll]',pane);
+  await click('[data-f=trash]',pane);
+  assert.match($('[data-part=fileError]',pane).textContent,/Incomplete/);
+  assert.equal($('.atlas-ask[open]'),null);
+  assert.ok(!server.calls.some(c=>c.route.endsWith('/delete')));
 });
