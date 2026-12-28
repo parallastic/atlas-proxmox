@@ -39,6 +39,10 @@ const makeJob = (items, state = 'running') => ({
   id: 'job', mode: 'upgrade', state,
   targets: items.map((t, i) => ({ ...t, state: state === 'finished' ? 'succeeded' : i ? 'queued' : 'running' })),
 });
+const failedRefresh = log => ({
+  state: 'failed', phase: 'refresh', exitCode: 100, log,
+  message: 'APT refresh failed. Review the output before retrying.',
+});
 let view;
 afterEach(() => {
   view?.unmount();
@@ -146,6 +150,56 @@ test('a failed list refresh keeps its error in view without scheduling another c
   await click('start');
   assert.match(find('dialog pre').textContent, /could not contact the mirror/);
   assert.deepEqual(f.scans, []);
+});
+
+test('refresh guidance stays with the failing machine across grid, focus and shell views', async () => {
+  const f = await fixture();
+  f.job = makeJob([machine('alpha', 101), machine('beta', 201), host('alpha')], 'finished');
+  const keyLog = 'Hit:1 [source] bookworm InRelease\nErr:4 [source] stable InRelease\n' +
+    '  The following signatures couldn’t be verified because the public key is not available: NO_PUBKEY 0123456789ABCDEF\n' +
+    'W: GPG error: [source] stable InRelease NO_PUBKEY 0123456789ABCDEF <img src=x>';
+  Object.assign(f.job.targets[0], failedRefresh(keyLog));
+  Object.assign(f.job.targets[1], failedRefresh('Err:2 [source] oracular-updates Release\n  404  Not Found\n' +
+    "E: The repository '[source] oracular-security Release' no longer has a Release file."));
+  Object.assign(f.job.targets[2], failedRefresh('Hit:1 [source] oracular InRelease\n' +
+    "E: The repository '[source] stable Release' does not have a Release file."));
+  await f.open();
+  await click('output');
+  const [key, oracular, other] = all('.ub-note').map(el => el.textContent);
+  assert.match(key, /Missing signing key 0123456789ABCDEF.*repository.*fingerprint.*vendor/);
+  assert.doesNotMatch(key, /Oracular|img|\[source\]/);
+  assert.equal(find('dialog img'), null);
+  assert.equal(find('dialog pre').textContent, keyLog);
+  assert.match(oracular, /Ubuntu 24\.10.*Oracular.*end of life.*back up.*supported LTS/);
+  assert.match(other, /Release file.*repository URL.*suite.*os-release/);
+  assert.doesNotMatch(other, /Oracular|01234567/);
+  await click(all('[data-batch=focus]')[1]);
+  assert.equal(find('.ub-note').textContent, oracular);
+  await click('shell');
+  assert.deepEqual(f.shells, [['lxc:201']]);
+  assert.deepEqual(f.calls.map(([op]) => op), ['status', 'status']);
+});
+
+test('only failed refreshes with matching diagnostics replace the original message', async () => {
+  const f = await fixture();
+  const cases = [
+    [failedRefresh('Err:1 [source] oracular Release\n  404  Not Found [IP: 192.0.2.1 80]'), /Oracular/],
+    [failedRefresh("E: The repository '[source] oracular-security Release' no longer has a Release file."), /Oracular/],
+    [failedRefresh("Temporary failure resolving 'mirror.invalid'"), /DNS/],
+    [failedRefresh('E: Could not get lock /var/lib/apt/lists/lock. It is held by process 42'), /Wait.*lock files/],
+    [failedRefresh('Err:4 [source] stable InRelease\n  404 Not Found\nTemporary failure resolving mirror.invalid'), /DNS/],
+    [failedRefresh('Missing key 0123456789abcdef0123456789abcdef01234567, which is needed to verify signature'), /Missing signing key 0123456789ABCDEF/],
+    [failedRefresh('NO_PUBKEY invalid\nE: Failed to fetch [source] 404 Not Found'), /Review the output/],
+    [{ ...failedRefresh('NO_PUBKEY 0123456789ABCDEF'), phase: 'upgrade', message: 'Upgrade failed.' }, /^Upgrade failed\.$/],
+    [{ ...failedRefresh('Could not resolve'), state: 'unknown', message: 'Check this machine.' }, /^Check this machine\.$/],
+  ];
+  f.job = makeJob(cases.map((_, i) => machine('alpha', 101 + i)), 'finished');
+  cases.forEach(([report], i) => Object.assign(f.job.targets[i], report));
+  await f.open();
+  await click('output');
+  await click('layout');
+  const notes = all('.ub-note');
+  cases.forEach(([, pattern], i) => assert.match(notes[i].textContent, pattern));
 });
 
 test('a changed or protected LXC cannot be refreshed from its previous report', async () => {
@@ -455,6 +509,7 @@ test('previous operations checks only the requested worker, leaves denied target
   try {
     const original = f.model.helpers.request;
     const id = 'a'.repeat(32);
+    let report = { state: 'succeeded', log: '<img src=x onerror=alert(1)>', rebootRequired: true };
     Object.assign(f.model.helpers, {
       modal: (_, markup) => { overlay.innerHTML = markup; overlay.showModal(); },
       overlay,
@@ -465,7 +520,7 @@ test('previous operations checks only the requested worker, leaves denied target
           { ...machine('alpha', 101), id, state: 'unknown', started: 1234, mode: 'security' },
           { ...host('beta'), id: 'b'.repeat(32), state: 'running', started: 5678, mode: 'refresh', reason: 'Connect first' },
         ] };
-        return { state: 'succeeded', log: '<img src=x onerror=alert(1)>', rebootRequired: true };
+        return report;
       },
     });
     await f.open();
@@ -478,6 +533,10 @@ test('previous operations checks only the requested worker, leaves denied target
     assert.match(overlay.textContent, /Reboot required/);
     assert.equal(overlay.querySelector('img'), null);
     assert.deepEqual(f.calls.slice(2), [['/api/updates/previous', {}], ['/api/updates/check', { id }]]);
+    report = failedRefresh('NO_PUBKEY 0123456789ABCDEF');
+    await click(buttons[0]);
+    assert.match(overlay.querySelector('section [role=status]').textContent, /Missing signing key 0123456789ABCDEF/);
+    assert.doesNotMatch(overlay.textContent, /Reboot required|Review the output/);
   } finally {
     overlay.remove();
   }

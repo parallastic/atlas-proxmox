@@ -1,25 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { JSDOM } from 'jsdom';
-import { createNodeOverview, usageAmountLabel } from '../public/overview-nodes.js';
+import { createNodeOverview } from '../public/overview-nodes.js';
 
 const GiB = 2 ** 30;
-
-test('usage labels use GiB and fractional cores without rounding tiny samples to zero', () => {
-  assert.equal(usageAmountLabel('cpu', 1.0001), '1 core');
-  assert.equal(usageAmountLabel('cpu', .001), '<0.01 cores');
-  assert.equal(usageAmountLabel('mem', 1), '<0.01 GiB');
-  assert.equal(usageAmountLabel('mem', 9.5 * GiB), '9.5 GiB');
-  assert.equal(usageAmountLabel('mem', null), '—');
-  assert.equal(usageAmountLabel('cpu', Infinity), '—');
-});
 
 function panel(t) {
   const { window } = new JSDOM('<main></main>');
   t.after(() => window.close());
   const root = window.document.querySelector('main');
   const overview = createNodeOverview({
-    i: () => '', esc: String, bytes: value => value / GiB + ' GiB', stateBadge: String,
+    i: () => '', esc: String, bytes: value => Number((value / GiB).toFixed(1)) + ' GiB', stateBadge: String,
   });
   const nodes = [
     { node: 'alpha', type: 'node', status: 'online', cpu: .5, maxcpu: 2, mem: 3 * GiB, maxmem: 4 * GiB },
@@ -33,71 +24,97 @@ function panel(t) {
   return {
     find, refresh, nodes, overview,
     order: () => [...root.querySelectorAll('[data-node-card]')].map(el => el.dataset.nodeCard),
-    value: (node, metric) => find(`[data-node-card=${node}] [data-reading=${metric}] strong`).textContent,
-    unit: (metric, unit) => find(`[data-node-unit=${metric}][value="${unit}"]`).click(),
+    reading(node, metric) {
+      const cell = find(`[data-node-card=${node}] [data-reading=${metric}]`);
+      return [cell.querySelector('small').textContent, cell.querySelector('strong').textContent, cell.querySelector('b').style.width];
+    },
+    unit: unit => find(`[data-node-unit=mem][value="${unit}"]`).click(),
   };
 }
 
-test('node sorting switches CPU and RAM units independently and keeps the chosen direction', t => {
-  const { find, order, value, unit, overview, refresh } = panel(t);
-  const card = find('[data-node-card=beta]');
-  unit('cpu', '%');
+test('CPU compares host utilization only, regardless of logical CPU count', t => {
+  const { find, order, reading, nodes, refresh } = panel(t);
+  assert.equal(find('[data-node-unit=cpu]'), null);
+  const cpu = find('[data-node-order=cpu]');
+  cpu.click();
   assert.deepEqual(order(), ['alpha', 'beta', 'gamma']);
-  assert.equal(value('alpha', 'cpu'), '50%');
-  unit('cpu', 'Cores');
-  assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
-  assert.equal(value('alpha', 'cpu'), '1 core');
-  assert.equal(value('beta', 'cpu'), '3.2 cores');
-  assert.equal(value('gamma', 'cpu'), '—');
-  find('[data-node-order=cpu]').click();
-  assert.deepEqual(order(), ['alpha', 'beta', 'gamma']);
-  unit('cpu', '%');
+  assert.deepEqual(reading('alpha', 'cpu'), ['', '50%', '50%']);
+  assert.deepEqual(reading('beta', 'cpu'), ['', '20%', '20%']);
+  assert.deepEqual(reading('gamma', 'cpu'), ['Unavailable', '—', '0%']);
+  cpu.click();
   assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
   assert.equal(find('[data-node-column=cpu]').getAttribute('aria-sort'), 'ascending');
-  unit('cpu', 'Cores');
-  find('[data-node-layout=table]').click();
-  unit('mem', '%');
+  delete nodes[0].maxcpu;
+  nodes[0].cpu = .00001;
+  nodes[1].cpu = 0;
+  refresh();
+  assert.deepEqual(reading('alpha', 'cpu'), ['', '<0.01%', '0%']);
+  assert.deepEqual(reading('beta', 'cpu'), ['', '0%', '0%']);
+  cpu.click();
+  assert.deepEqual(order(), ['alpha', 'beta', 'gamma']);
+  nodes[0].cpu = null;
+  refresh();
+  assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
+});
+
+test('RAM sort changes rank while both layouts keep used / total, percentage and meter', t => {
+  const { find, order, reading, unit, overview, refresh } = panel(t);
+  const card = find('[data-node-card=beta]');
+  const checkReadings = () => {
+    assert.deepEqual(reading('alpha', 'mem'), ['3 GiB / 4 GiB', '75%', '75%']);
+    assert.deepEqual(reading('beta', 'mem'), ['6 GiB / 32 GiB', '18.8%', '18.75%']);
+    assert.deepEqual(reading('gamma', 'mem'), ['Unavailable', '—', '0%']);
+  };
+  unit('%');
   assert.deepEqual(order(), ['alpha', 'beta', 'gamma']);
   assert.equal(find('[data-node-column=mem]').getAttribute('aria-sort'), 'descending');
-  unit('mem', 'GiB');
+  checkReadings();
+  unit('GiB');
   assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
-  assert.equal(value('beta', 'mem'), '6 GiB');
-  assert.equal(value('beta', 'cpu'), '3.2 cores');
+  assert.equal(find('[data-node-unit=mem][aria-pressed=true]').value, 'GiB');
+  checkReadings();
+  find('[data-node-layout=table]').click();
   assert.equal(find('[data-node-card=beta]'), card);
   find('[data-node-order=mem]').click();
   assert.deepEqual(order(), ['alpha', 'beta', 'gamma']);
+  checkReadings();
+  unit('%');
+  assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
+  assert.equal(find('[data-node-column=mem]').getAttribute('aria-sort'), 'ascending');
+  checkReadings();
+  unit('GiB');
   overview.reset();
   refresh();
-  assert.equal(value('beta', 'cpu'), '20%');
-  assert.equal(value('alpha', 'mem'), '75%');
   assert.equal(find('[data-node-unit=mem][aria-pressed=true]').value, '%');
+  checkReadings();
 });
 
-test('live sorting uses unrounded values and keeps missing readings last in both directions', t => {
-  const { nodes, order, unit, find, value, refresh } = panel(t);
-  unit('mem', 'GiB');
+test('live RAM sorting uses exact bytes and preserves partial readings with unavailable values last', t => {
+  const { nodes, order, unit, find, reading, refresh } = panel(t);
+  unit('GiB');
   nodes[1].mem = nodes[0].mem + 1;
+  nodes[1].maxmem = nodes[0].maxmem;
   refresh();
-  assert.equal(value('alpha', 'mem'), value('beta', 'mem'));
+  assert.deepEqual(reading('alpha', 'mem'), reading('beta', 'mem'));
   assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
   nodes[1].maxmem = 0;
   refresh();
-  assert.equal(value('beta', 'mem'), '3 GiB');
-  unit('mem', '%');
-  assert.equal(value('beta', 'mem'), '—');
-  nodes[0].maxcpu = 0;
-  nodes[1].cpu = 0;
-  refresh();
-  unit('cpu', 'Cores');
-  assert.equal(value('alpha', 'cpu'), '—');
-  assert.equal(value('beta', 'cpu'), '0 cores');
+  assert.deepEqual(reading('beta', 'mem'), ['3 GiB / —', '—', '0%']);
   assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
-  find('[data-node-order=cpu]').click();
-  assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
-  nodes[0].maxcpu = 2;
-  nodes[1].cpu = 1.0001 / 16;
-  refresh();
+  unit('%');
+  assert.deepEqual(reading('beta', 'mem'), ['3 GiB / —', '—', '0%']);
   assert.deepEqual(order(), ['alpha', 'beta', 'gamma']);
-  find('[data-node-order=cpu]').click();
+  find('[data-node-order=mem]').click();
+  assert.deepEqual(order(), ['alpha', 'beta', 'gamma']);
+  nodes[0].mem = null;
+  nodes[1].mem = 0;
+  refresh();
+  assert.deepEqual(reading('alpha', 'mem'), ['— / 4 GiB', '—', '0%']);
+  assert.deepEqual(reading('beta', 'mem'), ['0 GiB / —', '—', '0%']);
+  unit('GiB');
+  assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
+  assert.deepEqual(reading('alpha', 'mem'), ['— / 4 GiB', '—', '0%']);
+  assert.deepEqual(reading('beta', 'mem'), ['0 GiB / —', '—', '0%']);
+  find('[data-node-order=mem]').click();
   assert.deepEqual(order(), ['beta', 'alpha', 'gamma']);
 });

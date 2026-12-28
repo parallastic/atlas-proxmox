@@ -612,7 +612,7 @@ function backupViews(root, h, data, initial) {
               'Cpu',
               'CPU',
               Number.isFinite(r.cpu) ? r.cpu * 100 : NaN,
-              r.maxcpu ? r.maxcpu + ' vCPU' : 'CPU',
+              'Percentage of this machine’s allocated CPU in use',
             ),
             usage(
               'MemoryStick',

@@ -10,7 +10,13 @@ With several nodes, **Overview** opens on **All nodes**. Two nodes appear in a c
 
 Select a node in the sidebar or page heading to focus on it. Choose **All nodes** to return to the full list, then click **Node** to sort by host. Host actions such as reboot require a specific node.
 
-On **Overview**, use **%** to compare how much of each machine’s allocation it uses. Select **GiB** to rank by memory used or **Cores** to rank by estimated CPU use across logical cores. A VM at 30% of eight vCPUs uses about 2.4 cores. Click the column name to reverse the order. Machines with missing readings stay at the bottom. The node comparison and the **Containers & VMs** list have separate controls.
+On **Overview**, choose how to compare containers and VMs.
+
+- **CPU → Guest** ranks machines by the percentage of their own CPU allocation in use.
+- **CPU → Host** estimates each machine’s percentage of its own node’s total CPU capacity. For example, on a 16-thread node, 1% of eight allocated threads uses 0.5% of the host. That ranks above 3% of one thread (about 0.19% of the host). Hover over a CPU reading to compare both percentages. The trend and peak use the selected scale.
+- **Memory → %** ranks by the fraction of allocated RAM in use. **GiB** ranks by the exact number of bytes used. Both keep used RAM, total RAM and the percentage visible.
+
+Click a column name to reverse the order. Unknown readings stay at the bottom. Equal readings are ordered by machine ID. In Live mode, the order holds while you hover over a row’s actions or use the keyboard inside the list. Readings keep updating. The separate **Nodes** section compares each host’s utilization.
 
 **Trends** compares memory or LXC disk growth over an hour, day or week for running machines matching the Overview filters. Open it when needed. Atlas requests up to three histories at once. It ranks the difference between each machine’s first and last usable samples. VM root disk usage and missing samples stay unavailable. Task history can fail independently. Atlas keeps the last readings visible and backs off between retries. Choose **Retry** to check now.
 
@@ -247,6 +253,14 @@ Use **Update packages** or **Update filtered** to review up to 128 machines. Sta
 2. Choose **Review** and check the machine names before confirming. Reviews expire after five minutes. Have a current backup and allow for service restarts. Atlas runs one machine at a time, hosts last. It requests a noninteractive `apt-get upgrade` that keeps local configuration on conflicts and refuses package removals. Held packages or upgrades needing dependency changes may remain. Schedule any required reboot separately.
 3. Watch the latest output for each machine. **Open all** shows the output panes together. **Open all shells** opens or reuses interactive consoles for troubleshooting within the 12-slot workspace limit. Package jobs run independently of these shells. Choose **Hide** to use other pages and **View progress** to return. **Stop after current** skips the remaining queue.
 4. A confirmed failure lets the queue continue. If Atlas loses track of a job, it stops the queue. Check that machine before retrying because APT may still be running. A lost session or Atlas restart can also leave the current job running independently. The dashboard keeps the last batch for this sign-in in memory. Use **Recheck** for new reports on the current node.
+
+If the list refresh fails, Atlas stops before installing packages on that machine. Look below its output or open the saved report for guidance. Atlas hides repository URLs in logs. Use the console on the affected machine to check its local settings.
+
+- **Missing signing key** means APT could not verify a repository. Check the repository in `/etc/apt/sources.list` or `/etc/apt/sources.list.d/`. Follow the publisher’s official instructions for its repository keyring and verify the download. Keep signature checks enabled. Never import a key based only on the ID in a log.
+- **Missing Release file** means the configured source may no longer serve that suite. Compare `/etc/os-release` with the configured suite. For an unsupported OS, back up the workload and migrate to a supported release. Simply renaming a suite can mix packages from incompatible releases.
+- **DNS or lock failures** require restoring name resolution or waiting for another package job to finish. Leave APT lock files in place.
+
+Once the cause is resolved, choose **Refresh lists** on just that machine. Confirm it succeeds before installing upgrades.
 
 Open **Task history → Previous operations** to check a package job after signing in again. Only `root@pam` with package updates enabled can use this view. Atlas matches up to 128 recent operation references from the past day against the current machine and host connection. A writable policy directory lets the references survive an Atlas restart. Reports live on the target and can disappear on reboot. Checking a report never starts a job or resumes a queue. Verify an unknown result on the target before retrying.
 

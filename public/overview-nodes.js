@@ -4,7 +4,6 @@ const metrics = [
   ['disk', 'Root disk', 'blue'],
 ];
 const orders = [['name', 'Name'], ...metrics];
-const units = { cpu: 'Cores', mem: 'GiB' };
 const layouts = [
   ['table', 'List'],
   ['cards', 'Grid2x2'],
@@ -12,14 +11,6 @@ const layouts = [
 const compareName = new Intl.Collator(undefined, { numeric: true }).compare;
 const valid = value => Number.isFinite(value) && value >= 0;
 const precision = value => value > 0 && value < .01 ? '<0.01' : Number(value.toFixed(2));
-
-export function usageAmountLabel(key, value) {
-  if (!valid(value)) return '—';
-  if (key === 'mem') return precision(value / 2 ** 30) + ' GiB';
-  if (key !== 'cpu') return '—';
-  const cores = precision(value);
-  return cores + (cores === 1 ? ' core' : ' cores');
-}
 
 function text(el, value) {
   if (el.textContent !== value) el.textContent = value;
@@ -33,37 +24,31 @@ function attr(el, key, value) {
 export function createNodeOverview({ i, esc, bytes, uptime, stateBadge, focus, machines, storage }) {
   let layout = '',
     order = 'name',
-    direction = 1;
-  const absolute = new Set();
+    direction = 1,
+    memoryUnit = '%';
   const mode = count => layout || (count === 2 ? 'table' : 'cards');
   const sortDirection = () => (direction === 1 ? 'ascending' : 'descending');
 
-  function reading(host, key) {
-    const used = host[key];
-    const total = host['max' + key];
-    const capacityKnown = valid(total) && total > 0;
-    const unavailable = { value: null, note: 'Unavailable', label: '—', width: '0%' };
-    if (host.status !== 'online' || !valid(used)) return unavailable;
-    if (key !== 'cpu' && !capacityKnown) {
-      if (absolute.has(key)) return { value: used, note: 'Capacity unavailable', label: usageAmountLabel(key, used), width: '0%' };
-      return unavailable;
-    }
-    const ratio = key === 'cpu' ? used : used / total;
+  function meter(ratio, note = '', amount = null) {
     const pct = ratio * 100;
     const percent = (pct < 1 ? precision(pct) : Number(pct.toFixed(1))) + '%';
     const width = Number(Math.min(pct, 100).toFixed(2)) + '%';
-    if (absolute.has(key)) {
-      if (key === 'cpu') {
-        const value = used * total;
-        if (!capacityKnown || !valid(value)) return { ...unavailable, note: 'Core count unavailable' };
-        const note = percent + ' of ' + total + (total === 1 ? ' CPU' : ' CPUs');
-        return { value, note, label: usageAmountLabel(key, value), width };
-      }
-      const note = percent + ' of ' + bytes(total);
-      return { value: used, note, label: usageAmountLabel(key, used), width };
+    return { ratio, amount, note, label: percent, width };
+  }
+  function reading(host, key) {
+    const unavailable = { ratio: null, amount: null, note: 'Unavailable', label: '—', width: '0%' };
+    if (host.status !== 'online') return unavailable;
+    const used = host[key];
+    const hasUsed = valid(used);
+    if (key === 'cpu') return hasUsed ? meter(used) : unavailable;
+    const total = host['max' + key];
+    const hasTotal = valid(total) && total > 0;
+    const note = (hasUsed ? bytes(used) : '—') + ' / ' + (hasTotal ? bytes(total) : '—');
+    if (!hasUsed || !hasTotal) {
+      if (key !== 'mem' || (!hasUsed && !hasTotal)) return unavailable;
+      return { ...unavailable, note, amount: hasUsed ? used : null };
     }
-    const note = key === 'cpu' ? (capacityKnown ? total + ' logical' : '') : bytes(used) + ' / ' + bytes(total);
-    return { value: ratio, note, label: percent, width };
+    return meter(used / total, note, used);
   }
   function collect(resources) {
     const nodes = new Map();
@@ -87,10 +72,11 @@ export function createNodeOverview({ i, esc, bytes, uptime, stateBadge, focus, m
       if (guest.status === 'running') node.running++;
       if (!guest.status || guest.status === 'unknown') node.known = false;
     }
+    const sortKey = order === 'mem' && memoryUnit === 'GiB' ? 'amount' : 'ratio';
     return [...nodes.values()].sort((a, b) => {
       if (order === 'name') return direction * compareName(a.name, b.name);
-      const x = a.readings[order].value,
-        y = b.readings[order].value;
+      const x = a.readings[order][sortKey],
+        y = b.readings[order][sortKey];
       // Missing readings always sort last, even when comparing least-used first.
       if ((x == null) !== (y == null)) return x == null ? 1 : -1;
       return direction * (x - y) || compareName(a.name, b.name);
@@ -98,11 +84,10 @@ export function createNodeOverview({ i, esc, bytes, uptime, stateBadge, focus, m
   }
   function sortButton([key, label]) {
     const button = `<button type="button" data-node-order="${key}" title="Sort nodes by ${label}" aria-pressed="${order === key}">${label}${i('ArrowUp', 13)}</button>`;
-    if (!units[key]) return button;
-    const choices = ['%', units[key]].map(unit => {
-      const title = unit === '%' ? 'Sort nodes by ' + label + ' percentage' : key === 'cpu'
-        ? 'Sort nodes by estimated CPU cores in use' : 'Sort nodes by amount of memory in use';
-      return `<button type="button" data-node-unit="${key}" value="${unit}" title="${title}" aria-label="${title}" aria-pressed="${absolute.has(key) === (unit !== '%')}">${unit}</button>`;
+    if (key !== 'mem') return button;
+    const choices = ['%', 'GiB'].map(unit => {
+      const title = unit === '%' ? 'Sort nodes by RAM percentage' : 'Sort nodes by amount of memory in use';
+      return `<button type="button" data-node-unit="${key}" value="${unit}" title="${title}" aria-label="${title}" aria-pressed="${memoryUnit === unit}">${unit}</button>`;
     });
     return `<div class="no-metric-sort">${button}<div class="no-units" role="group" aria-label="${label} units">${choices.join('')}</div></div>`;
   }
@@ -197,7 +182,7 @@ export function createNodeOverview({ i, esc, bytes, uptime, stateBadge, focus, m
       attr(button, 'aria-label', button.title + (pressed ? ', ' + sortDirection() : ''));
     }
     for (const button of panel.querySelectorAll('[data-node-unit]'))
-      attr(button, 'aria-pressed', absolute.has(button.dataset.nodeUnit) === (button.value !== '%'));
+      attr(button, 'aria-pressed', memoryUnit === button.value);
     for (const button of panel.querySelectorAll('[data-node-layout]'))
       attr(button, 'aria-pressed', button.dataset.nodeLayout === view);
     for (const col of panel.querySelectorAll('[data-node-column]'))
@@ -236,8 +221,7 @@ export function createNodeOverview({ i, esc, bytes, uptime, stateBadge, focus, m
       if (data.nodeUnit) {
         if (order !== data.nodeUnit) direction = -1;
         order = data.nodeUnit;
-        if (button.value === '%') absolute.delete(order);
-        else absolute.add(order);
+        memoryUnit = button.value;
       } else if (data.nodeOrder) {
         direction = order === data.nodeOrder ? -direction : data.nodeOrder === 'name' ? 1 : -1;
         order = data.nodeOrder;
@@ -250,7 +234,7 @@ export function createNodeOverview({ i, esc, bytes, uptime, stateBadge, focus, m
     layout = '';
     order = 'name';
     direction = 1;
-    absolute.clear();
+    memoryUnit = '%';
   }
   return { render, update, reset };
 }

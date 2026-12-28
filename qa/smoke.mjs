@@ -15,8 +15,10 @@ import { testInsights } from './insights.mjs';
 
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
 const base = { cpu: .1, maxcpu: 2, mem: 1e9, maxmem: 4e9, disk: 2e9, maxdisk: 16e9, uptime: 7200 };
-const nodes = ['north', 'south'].map(node => ({ ...base, node, type: 'node', status: 'online' }));
-const guests = nodes.map(({node},i) => ({ ...base, vmid: 101 + i, name: i ? 'cache' : 'web', node, type: 'lxc', status: 'running' }));
+const nodes = ['north', 'south'].map(node => ({ ...base, maxcpu: node === 'north' ? 16 : 8, node, type: 'node', status: 'online' }));
+const guests = nodes.map(({node},i) => ({ ...base,
+  cpu: i ? .03 : .01, maxcpu: i ? 1 : 8,
+  mem: (i ? 1 : 4) * 2 ** 30, maxmem: (i ? 2 : 16) * 2 ** 30, vmid: 101 + i, name: i ? 'cache' : 'web', node, type: 'lxc', status: 'running' }));
 let count = 1;
 const folder = mkdtempSync(join(tmpdir(), 'atlas-browser-'));
 const key = join(folder, 'test.key'), cert = join(folder, 'test.pem');
@@ -92,6 +94,51 @@ async function dashboard(page, multi) {
   const click = s => page.click(s);
   const closeModal = () => click('#overlay [data-action=close]');
   const settings = async action => { await click('aside [data-action=settings]'); await click('#overlay [data-action=' + action + ']'); };
+  const sort = (key, unit) => click(`.fleet-table [data-sort-key=${key}][data-unit=${unit}]`);
+  const ids = () => page.locator('.fleet-table tbody tr[data-id]').evaluateAll(rows => rows.map(r => r.dataset.id));
+  const web = page.locator('.fleet-table tr[data-id="101"]');
+  const memory = web.locator('.fleet-memory');
+  const ram = await memory.innerText();
+  assert.match(ram, /25%\s*4 GiB \/ 16 GiB/);
+  await sort('cpu','guest');
+  assert.deepEqual(await ids(), multi ? ['102','101'] : ['101']);
+  await sort('cpu','host');
+  assert.deepEqual(await ids(), multi ? ['101','102'] : ['101']);
+  assert.equal(await web.locator('.fleet-load').first().locator('span').last().textContent(), '0.5%');
+  if (multi) assert.equal(await page.locator('.fleet-table tr[data-id="102"] .fleet-load').first().locator('span').last().textContent(), '0.38%');
+  if (multi) {
+    // The original action must stay under the pointer until it leaves the controls.
+    const live = value => page.evaluate(rate => {
+      localStorage.setItem('atlas.refresh', rate);
+      window.dispatchEvent(new StorageEvent('storage', {key:'atlas.refresh'}));
+    }, value);
+    const original = guests[0].cpu;
+    await web.locator('.fleet-console').hover();
+    try {
+      guests[0].cpu = .002;
+      await live('1');
+      await web.locator('.fleet-load[title^="Host CPU 0.1%"]').waitFor();
+      assert.deepEqual(await ids(), ['101','102']);
+      await page.mouse.move(0, 0);
+      await page.waitForSelector('.fleet-table tbody tr[data-id="102"]:first-child');
+    } finally {
+      await live('0');
+      guests[0].cpu = original;
+    }
+  }
+  await sort('mem','percent');
+  assert.deepEqual(await ids(), multi ? ['102','101'] : ['101']);
+  await sort('mem','amount');
+  assert.deepEqual(await ids(), multi ? ['101','102'] : ['101']);
+  assert.equal(await memory.innerText(), ram);
+  for (const width of [1110, 900, 390]) {
+    await page.setViewportSize({width,height:844});
+    assert.ok(await memory.locator('small').isVisible());
+    assert.equal(await memory.locator('small').textContent(), '4 GiB / 16 GiB');
+    assert.ok(await page.locator('.fleet .scroll').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Table fits ' + width);
+  }
+  await sort('cpu', 'guest');
+  await page.setViewportSize({width:1440,height:900});
   await click('[data-action=trends]');
   await page.waitForSelector('.trend-list svg');
   await page.selectOption('.resource-trends [aria-label="Rank by"]', 'disk');

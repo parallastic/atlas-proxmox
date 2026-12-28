@@ -2,8 +2,8 @@ import { createPersonalWorkspace } from './workspace.js';
 import { reviewRestart } from './restart.js';
 import { showPreviousOperations } from './package-batch.js';
 import { pageHelp, installPageHelp, disabledAttrs, setDisabled } from './page-help.js';
-import { createNodeOverview, usageAmountLabel } from './overview-nodes.js';
-import { summarize, clusterHistory } from './cluster.js';
+import { createNodeOverview } from './overview-nodes.js';
+import { summarize, clusterHistory, cpuPercent, hostCpuPercent } from './cluster.js';
 import { savePosition, restorePosition, cancelRestore } from './viewport.js';
 import { reveal, captureSize, pageMotion, settlePage, switchPage, stopPageSwitch } from './motion.js';
 import { trackActivity } from './activity.js';
@@ -158,7 +158,7 @@ let pinned = [],
   collapsed = read('collapsed', false);
 let filters = defaults();
 function defaults() {
-  return { search: '', kind: 'all', state: 'all', order: 'vmid', dir: 1 };
+  return { search: '', kind: 'all', state: 'all', order: 'vmid', dir: 1, cpuUnit: 'guest', memUnit: 'percent' };
 }
 function theme() {
   document.documentElement.dataset.theme = light ? 'light' : 'dark';
@@ -1549,7 +1549,7 @@ function metricDetails(key) {
     const online = host.status === 'online';
     const machines = guests().filter(g => g.node === host.node && !g.template);
     const value = {
-      Cpu: fmtPct(host.cpu * 100),
+      Cpu: fmtPct(cpuPercent(host.cpu)),
       MemoryStick: fmtPct(pct(host.mem, host.maxmem)),
       HardDrive: fmtPct(pct(host.disk, host.maxdisk)),
       Boxes: machines.filter(g => g.status === 'running').length + ' / ' + machines.length,
@@ -1570,7 +1570,7 @@ function metrics(n) {
   const metric = (ico, title, value, detail, color, viz) =>
     `<button type="button" data-action="metric" data-metric="${ico}" class="card metric" style="--color:var(--${color})"><div>${i(ico, 17)}${title}</div><strong>${value}</strong><small>${detail}</small>${viz}</button>`;
   return `<div class="metrics">
-    ${metric('Cpu', 'CPU usage', fmtPct(n.cpu * 100), `${n.maxcpu || '—'} logical CPUs`, 'orange', smallChart(historyData.map((d) => d.cpu).filter(Number.isFinite), 'orange'))}
+    ${metric('Cpu', 'CPU usage', fmtPct(cpuPercent(n.cpu)), combined() ? 'Across online nodes' : 'Host · ' + esc(currentNode), 'orange', smallChart(historyData.map((d) => d.cpu).filter(Number.isFinite), 'orange'))}
     ${metric('MemoryStick', 'Memory', fmtPct(pct(n.mem, n.maxmem)), `${bytes(n.mem)} / ${bytes(n.maxmem)}`, 'purple', smallChart(historyData.map((d) => pct(d.memused, d.memtotal)).filter(Number.isFinite), 'purple'))}
     ${metric('HardDrive', combined() ? 'Root disks' : 'Root disk', fmtPct(pct(used, max)), `${bytes(used)} / ${bytes(max)}`, 'blue', `<div class="segments"><div style="width:${clamp(pct(used, max))}%"></div></div>`)}
     ${metric('Boxes', 'Running now', `${run}<em> / ${gs.length}</em>`, `${gs.filter((g) => g.type === 'qemu').length} VMs · ${gs.filter((g) => g.type === 'lxc').length} containers`, 'green', `<div class="donut" style="--p:${clamp(pct(run, gs.length))}%"></div>`)}
@@ -1861,38 +1861,39 @@ const match = (g, q) =>
 // storage, not a filesystem reading. A stopped LXC has no current reading.
 function fleetUsage(g, field) {
   if (g.status !== 'running' || g.template || (field === 'disk' && g.type !== 'lxc')) return null;
+  if (field === 'cpu') return cpuPercent(g.cpu);
   const value = g[field],
-    total = field === 'cpu' ? 1 : g['max' + field];
+    total = g['max' + field];
   return Number.isFinite(value) && value >= 0 && Number.isFinite(total) && total > 0 ? pct(value, total) : null;
 }
 
-// Sort on the original sample, never the rounded strings shown in a row.
-// Proxmox reports guest CPU as a fraction of the assigned logical CPUs.
-function fleetAmount(g, field) {
-  if (g.status !== 'running' || g.template) return null;
-  if (field === 'mem') return Number.isFinite(g.mem) && g.mem >= 0 ? g.mem : null;
-  if (field !== 'cpu' || !Number.isFinite(g.maxcpu) || g.maxcpu <= 0) return null;
-  const cores = g.cpu * g.maxcpu;
-  return Number.isFinite(g.cpu) && Number.isFinite(cores) && cores >= 0 ? cores : null;
-}
-
-// A configuration belongs to one sign-in. Record at most one CPU sample per
-// inventory refresh, even when the same rows are sorted or filtered repeatedly.
+// Both Live and Proxmox report CPU relative to the guest's allocation.
+// Keep both series per refresh so changing the sort never changes the history.
 const fleetHistory = new WeakMap();
 function fleetTrends() {
   const last = fleetHistory.get(config);
-  if (last?.source === resources && last.node === viewNode()) return last.samples;
+  const node = viewNode();
+  if (last?.source === resources && last.node === node) return last.samples;
   const samples = new Map();
-  const consecutive = last?.node === viewNode() && refreshed - last.time < 300000;
+  const hosts = new Map(nodes().map(h => [h.node, h]));
+  const consecutive = last?.node === node && refreshed - last.time < 300000;
   for (const g of guests()) {
-    const value = fleetUsage(g, 'cpu');
-    if (value === null) continue;
+    const percent = fleetUsage(g, 'cpu');
+    if (percent == null) continue;
+    const parent = hosts.get(g.node);
+    const total = parent?.status === 'online' ? parent.maxcpu : null;
+    const maxcpu = g.maxcpu ?? g.cpus;
+    const share = hostCpuPercent(g, parent);
     const old = consecutive && last.samples.get(g.vmid);
-    const points = old && old.node === g.node && old.type === g.type && !(g.uptime < old.uptime) ? old.points.slice(-19) : [];
-    points.push(value);
-    samples.set(g.vmid, { node: g.node, type: g.type, uptime: g.uptime, points });
+    const same = old && old.node === g.node && old.type === g.type && !(g.uptime < old.uptime) &&
+      old.maxcpu === maxcpu && old.total === total;
+    const guest = same ? old.guest.slice(-19) : [];
+    const host = same && share != null ? old.host.slice(-19) : [];
+    guest.push(percent);
+    if (Number.isFinite(share)) host.push(share);
+    samples.set(g.vmid, { node: g.node, type: g.type, uptime: g.uptime, maxcpu, total, guest, host });
   }
-  fleetHistory.set(config, { source: resources, node: viewNode(), time: refreshed, samples });
+  fleetHistory.set(config, { source: resources, node, time: refreshed, samples });
   return samples;
 }
 function fleetSpark(points) {
@@ -1904,10 +1905,14 @@ function fleetSpark(points) {
 }
 function listed() {
   const { state, kind, search, order, dir } = filters;
-  const metric = ['cpu', 'mem', 'disk'].includes(order);
-  const amount = filters[order + 'Unit'] === 'amount';
-  const value = (g) => metric ? (amount ? fleetAmount(g, order) : fleetUsage(g, order))
-    : order === 'name' ? displayName(g) : g[order];
+  const trends = order === 'cpu' && fleetTrends();
+  const value = g => {
+    if (order === 'cpu') return trends.get(g.vmid)?.[filters.cpuUnit]?.at(-1);
+    if (order === 'mem' && filters.memUnit === 'amount')
+      return g.status === 'running' && !g.template && Number.isFinite(g.mem) && g.mem >= 0 ? g.mem : null;
+    if (order === 'mem' || order === 'disk') return fleetUsage(g, order);
+    return order === 'name' ? displayName(g) : g[order];
+  };
   const membership = personal.membership(state);
   return guests()
     .filter(
@@ -1919,10 +1924,10 @@ function listed() {
     .sort((a, b) => {
       const x = value(a),
         y = value(b);
-      if (x == null || y == null) return Number(x == null) - Number(y == null);
+      if (x == null || y == null) return Number(x == null) - Number(y == null) || a.vmid - b.vmid;
       if (order === 'node')
         return dir * String(x).localeCompare(y, undefined, { numeric: true }) || a.vmid - b.vmid;
-      return dir * (typeof x === 'number' ? x - y : String(x).localeCompare(y));
+      return dir * (typeof x === 'number' ? x - y : String(x).localeCompare(y)) || a.vmid - b.vmid;
     });
 }
 function fleetHeader(cluster) {
@@ -1937,14 +1942,15 @@ function fleetHeader(cluster) {
     );
     let content = direction;
     if (key === 'cpu' || key === 'mem') {
-      const choice = filters[key + 'Unit'] || 'percent';
+      const choice = filters[key + 'Unit'];
       const unit = (id, text, hint) => btn('sort', text, '',
         `data-sort-key="${key}" data-unit="${id}" aria-pressed="${choice === id}" title="${hint}" aria-label="${hint}"`);
-      content = `<div class="fleet-sort">${direction}<span class="fleet-units" role="group" aria-label="${label} sort units">
-        ${unit('percent', '%', 'Sort by ' + label + ' percentage')}
-        ${key === 'cpu' ? unit('amount', 'Cores', 'Sort by estimated CPU cores in use')
-          : unit('amount', 'GiB', 'Sort by amount of memory in use')}
-      </span></div>`;
+      const options = key === 'cpu'
+        ? unit('guest', 'Guest', 'Sort by percentage of each VM or container’s allocated CPU') +
+          unit('host', 'Host', 'Sort by percentage of the whole host’s CPU used by each machine')
+        : unit('percent', '%', 'Sort by percentage of allocated memory used') +
+          unit('amount', 'GiB', 'Sort by amount of memory in use');
+      content = `<div class="fleet-sort">${direction}<span class="fleet-units" role="group" aria-label="Sort ${label} by">${options}</span></div>`;
     }
     return `<th scope="col" aria-sort="${order}">${content}</th>`;
   };
@@ -1970,8 +1976,9 @@ function updateFleet(table) {
   // Snapshot before moving any rows. A live HTMLCollection shifts during a sort.
   const fresh = Array.from(list.rows);
   const focus = document.activeElement;
-  // Keep the row order stable during keyboard navigation, but keep updating all readings.
-  const byId = table.contains(focus) && new Map(fresh.map((row) => [row.dataset.id, row]));
+  // Keep the same target under a pointer or keyboard focus while readings change.
+  const holdOrder = table.contains(focus) || table.querySelector('.fleet-actions:hover');
+  const byId = holdOrder && new Map(fresh.map((row) => [row.dataset.id, row]));
   if (!byId && table.rows.length !== fresh.length) return table.replaceChildren(...fresh);
   Array.from(table.rows).forEach((current, k) => {
     const id = current.dataset.id;
@@ -2001,32 +2008,34 @@ function rows(list = listed()) {
   const cluster = nodes().length > 1;
   const trends = fleetTrends();
   function reading(g, field, label, color) {
-    const value = fleetUsage(g, field);
-    const amount = filters[field + 'Unit'] === 'amount';
-    const used = fleetAmount(g, field);
-    const usage = field === 'cpu' ? '' : bytes(g[field]) + ' / ' + bytes(g['max' + field]);
-    if (value === null) {
-      const reason =
-        field === 'disk' && g.type === 'qemu'
-          ? 'Proxmox doesn’t report how much space files use inside a VM.'
-          : g.status !== 'running'
-            ? 'No live reading while offline.'
-            : 'No measurement available.';
-      const known = field === 'mem' && used != null ? (amount ? usageAmountLabel(field, used) : bytes(used)) : '—';
+    const cpu = field === 'cpu';
+    const memory = field === 'mem';
+    const sample = cpu ? trends.get(g.vmid) : null;
+    const host = filters.cpuUnit === 'host';
+    const points = sample?.[filters.cpuUnit];
+    const value = cpu ? points?.at(-1) : fleetUsage(g, field);
+    const total = g['max' + field];
+    const usage = cpu ? '' : bytes(g[field]) + ' / ' + bytes(total > 0 ? total : null);
+    if (value == null) {
+      const active = g.status === 'running' && !g.template;
+      const reason = field === 'disk' && g.type === 'qemu'
+        ? 'Proxmox doesn’t report how much space files use inside a VM.'
+        : !active ? 'No live reading while offline.'
+        : cpu && host && sample ? 'Host share needs an online node and both CPU allocations.'
+        : 'No measurement available.';
+      const known = memory && active && usage !== '— / —' ? usage : '—';
       return `<td><div class="fleet-missing" title="${reason}">${esc(known)}</div></td>`;
     }
-    const points = field === 'cpu' && trends.get(g.vmid)?.points;
     const trend = points?.length >= 2;
     const info = trend ? ' · Last ' + points.length + ' readings, peak ' + fmtPct(Math.max(...points)) : '';
-    const cores = field === 'cpu' ? (used == null ? 'Core count unavailable' : 'Estimated ' + usageAmountLabel(field, used) + ' of ' + g.maxcpu) : '';
-    const title = label + ' ' + fmtPct(value) + ' · ' + (cores || usage) + info +
+    const cpuTitle = cpu && (host
+      ? 'Host CPU ' + fmtPct(value) + ' on ' + g.node + info + ' · Guest CPU ' + fmtPct(sample.guest.at(-1))
+      : 'Guest CPU ' + fmtPct(value) + info + (sample.host.length ? ' · Host CPU ' + fmtPct(sample.host.at(-1)) + ' on ' + g.node : ''));
+    const title = (cpuTitle || label + ' ' + fmtPct(value) + ' · ' + usage) +
       (interval===1 ? (field!=='disk' && g.live?' · Live host reading':' · Proxmox sample'):'');
-    const primary = amount ? usageAmountLabel(field, used) : fmtPct(value);
-    const secondary = !amount ? usage : fmtPct(value) + (field === 'mem' ? ' of ' + bytes(g.maxmem)
-      : used == null ? '' : ' of ' + g.maxcpu + ' vCPU' + (g.maxcpu === 1 ? '' : 's'));
-    return `<td><div class="fleet-load${amount ? ' fleet-amount' : ''}" title="${esc(title)}" aria-label="${esc(title)}">
+    return `<td><div class="fleet-load${memory ? ' fleet-memory' : ''}" title="${esc(title)}" aria-label="${esc(title)}">
       ${trend ? fleetSpark(points) : meter(value, color)}
-      <span>${esc(primary)}</span>${secondary ? '<small>' + esc(secondary) + '</small>' : ''}
+      <span>${esc(fmtPct(value))}</span>${usage ? '<small>' + esc(usage) + '</small>' : ''}
     </div></td>`;
   }
   return (
@@ -2557,15 +2566,15 @@ function pinButton(g) {
 }
 function machineStats(d) {
   const active = d.status === 'running';
-  const cpus = d.cpus || d.maxcpu;
-  const cpu = active ? d.cpu * 100 : null;
+  const cpu = active ? cpuPercent(d.cpu) : null;
+  const share = hostCpuPercent(d, nodes().find(n => n.node === d.node));
   const mem = active ? pct(d.mem, d.maxmem) : null;
   const disk = d.type === 'lxc' && active && Number.isFinite(d.disk) ? pct(d.disk, d.maxdisk) : null;
   const cell = (label, icon, color, value, description) =>
     `<div style="--series:var(--${color})"><span>${i(icon, 14)}${label}</span>
       <strong>${fmtPct(value)}</strong>${meter(value, color)}<small>${description}</small></div>`;
   return (
-    cell('CPU', 'Cpu', 'orange', cpu, esc(cpus || '—') + (cpus === 1 ? ' vCPU' : ' vCPUs')) +
+    cell('Guest CPU', 'Cpu', 'orange', cpu, share == null ? 'Host share unavailable' : esc(fmtPct(share)) + ' of host') +
     cell('Memory', 'MemoryStick', 'purple', mem, (active ? bytes(d.mem) + ' / ' : '') + bytes(d.maxmem)) +
     (Number.isFinite(disk)
       ? cell('Root disk', 'HardDrive', 'blue', disk, bytes(d.disk) + ' / ' + bytes(d.maxdisk))

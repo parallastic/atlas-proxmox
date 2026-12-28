@@ -67,6 +67,18 @@ export async function testPackages(page) {
   await page.waitForSelector('.ub-output pre');
   assert.match(await page.locator('.ub-output pre').textContent(), /Verified security upgrades/);
   await batch('done').click();
+  const failed = log => ({ state: 'failed', phase: 'refresh', exitCode: 100, log, message: 'APT refresh failed.' });
+  mock['updates/start'].mode = 'refresh';
+  Object.assign(mock['updates/start'].targets[0], failed('Err:4 [source] stable InRelease\nNO_PUBKEY 1234ABCD0000ABCD'));
+  await batch('open').click();
+  await scope.selectOption(':selected');
+  await page.locator('input[value=refresh]').check();
+  await batch('review').click();
+  await batch('start').click();
+  await page.waitForSelector('.ub-note:has-text("Missing signing key")');
+  assert.match(await page.locator('.ub-note').textContent(), /1234ABCD0000ABCD/);
+  assert.ok(await page.locator('.ub-note').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await batch('done').click();
   await page.setViewportSize({ width: 1366, height: 860 });
   await batch('previous').click();
   await page.waitForSelector('.ub-history section');
@@ -76,12 +88,18 @@ export async function testPackages(page) {
   await page.waitForSelector('.ub-history pre:not([hidden])');
   assert.match(await page.locator('.ub-history').textContent(), /Reboot required/);
   assert.equal(await page.locator('.ub-history img').count(), 0);
+  mock['updates/check'] = failed("E: The repository '[source] oracular-security Release' no longer has a Release file.");
+  await checks.first().click();
+  await page.waitForSelector('.ub-history :text("end of life")');
+  assert.match(await page.locator('.ub-history').textContent(), /Oracular.*supported LTS/);
   await page.keyboard.press('Escape');
   await page.click('aside [data-page=tasks]');
   await page.click('[data-action=previousOperations]');
   await page.waitForSelector('.ub-history section');
   assert.deepEqual(calls.filter(([key]) => key === 'updates/start' || key === 'updates/check'), [
     ['updates/start', { review: 'plan', mode: 'security', targets: ['lxc:101'], confirm: true }],
+    ['updates/start', { review: 'plan', mode: 'refresh', targets: ['lxc:101'], confirm: true }],
+    ['updates/check', { id: worker }],
     ['updates/check', { id: worker }],
   ]);
 }

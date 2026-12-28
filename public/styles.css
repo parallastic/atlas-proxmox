@@ -1920,8 +1920,7 @@ nav button.selected {
   width: 100%;
   height: 6px;
 }
-.fleet-load.fleet-amount { grid-template-columns: minmax(16px, 1fr) max-content; }
-.fleet-load.fleet-amount > span { white-space: nowrap; }
+.fleet-load > span { white-space: nowrap; }
 .fleet-load small {
   grid-column: 1/-1;
   text-align: left;
@@ -1964,8 +1963,12 @@ nav button.selected {
     gap: 6px;
     grid-template-columns: minmax(22px, 1fr) 5.2ch;
   }
-  .fleet-load small {
+  .fleet-load:not(.fleet-memory) small {
     display: none;
+  }
+  .fleet-memory small {
+    display: block;
+    white-space: normal;
   }
   .fleet-table .type {
     background: none;
@@ -2108,12 +2111,15 @@ nav button.selected {
   }
   .fleet-table tr[data-action] td:is(:nth-last-child(5), :nth-last-child(4), :nth-last-child(3)) {
     display: flex;
-    gap: 4px;
+    align-self: start;
+    gap: 1px 4px;
     flex-wrap: wrap;
     align-items: baseline;
     color: var(--dim);
     font-size: 0.73rem;
   }
+  .fleet-memory { display: contents; }
+  .fleet-memory small { flex-basis: 100%; }
   .fleet-table tr[data-action] td:nth-last-child(5)::before {
     content: 'CPU';
   }

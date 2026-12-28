@@ -1,3 +1,4 @@
+import { cpuPercent, hostCpuPercent } from './cluster.js';
 import { showInfrastructure } from './infrastructure.js';
 import { isOwner, hasHostAccess, hostName, canUseSudo, atlasContainer, consoleReason } from './access.js';
 const inspect = (h, view, node = h.currentNode(), extra = {}) =>
@@ -44,8 +45,9 @@ export async function showMetric(key, h) {
     const n = data.find((g) => g.type === 'node' && g.node === node) || base;
     const gs = data.filter((g) => g.node === node && ['lxc', 'qemu'].includes(g.type) && !g.template);
     const run = gs.filter((g) => g.status === 'running');
+    const shares = cpu && new Map(run.map(g => [g, hostCpuPercent(g, n)]));
     const top = cpu
-      ? run.slice().sort((a, b) => (b.cpu * b.maxcpu || 0) - (a.cpu * a.maxcpu || 0))
+      ? run.slice().sort((a, b) => (shares.get(b) ?? -1) - (shares.get(a) ?? -1) || a.vmid - b.vmid)
       : ram
         ? run.slice().sort((a, b) => b.mem - a.mem)
         : run.slice().sort((a, b) => b.uptime - a.uptime);
@@ -56,9 +58,9 @@ export async function showMetric(key, h) {
       total = disk ? (fs.total ?? n.maxdisk) : (mem.total ?? n.maxmem);
     const sub = cpu
       ? [
-          ['Node load', fmtPct((live.cpu ?? n.cpu) * 100)],
-          ['Logical CPUs', ci.cpus || n.maxcpu],
-          ['I/O wait', fmtPct(live.wait * 100)],
+          ['Host CPU', fmtPct(cpuPercent(live.cpu ?? n.cpu))],
+          ['I/O wait', fmtPct(cpuPercent(live.wait))],
+          ['Running machines', run.length],
         ]
       : ram || disk
         ? [
@@ -79,7 +81,6 @@ export async function showMetric(key, h) {
       (cpu
         ? facts([
             ['Processor', ci.model],
-            ['Cores / sockets', ci.cores ? ci.cores + ' / ' + ci.sockets : '—'],
             ['Load · 1 / 5 / 15 min', live.loadavg?.join(' / ') || '—'],
           ])
         : ram
@@ -105,19 +106,17 @@ export async function showMetric(key, h) {
         : `<h3>${cpu ? 'CPU use by machine' : ram ? 'Memory use by machine' : 'Running machines · uptime'}</h3><div class="op-list">${
             top
               .map((g) => {
-                const u = cpu ? g.cpu : g.mem,
-                  max = cpu ? 1 : g.maxmem;
+                const u = cpu ? shares.get(g) : g.mem,
+                  max = cpu ? 100 : g.maxmem;
                 const right = cpu
-                  ? Number.isFinite(u * g.maxcpu)
-                    ? (u * g.maxcpu).toFixed(2) + ' cores · ' + fmtPct(u * 100)
-                    : '—'
+                  ? 'Host ' + fmtPct(u) + ' · Guest ' + fmtPct(cpuPercent(g.cpu))
                   : ram
                     ? bytes(u) + ' / ' + bytes(max)
                     : uptime(g.uptime);
-                return `<button type="button" data-action="guest" data-id="${g.vmid}" class="op-line">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 16)}<span class="name">${esc(displayName(g))}<small> ${g.vmid}</small></span><span>${esc(right)}${cpu || ram ? fill(h, u, max, cpu ? 'orange' : 'purple') : ''}</span></button>`;
+                return `<button type="button" data-action="guest" data-id="${g.vmid}" class="op-line">${i(g.type === 'lxc' ? 'Box' : 'Monitor', 16)}<span class="name">${esc(displayName(g))}<small> ${g.vmid}</small></span><span>${esc(right)}${(cpu || ram) && u != null ? fill(h, u, max, cpu ? 'orange' : 'purple') : ''}</span></button>`;
               })
               .join('') || h.empty('No running machines')
-          }</div>${cpu ? '<p>Each percentage is relative to the CPUs assigned to that machine. Host services use CPU too.</p>' : ''}`);
+          }</div>${cpu ? '<p>Bars show each machine’s share of total host capacity. Guest shows usage within its own allocation. Host services also use CPU.</p>' : ''}`);
     const folders = output.querySelector('[data-folders]');
     if (folders) folders.onclick = () => h.examineSpace({ node, type: 'node' });
   }

@@ -150,7 +150,29 @@ function Review({ plan, close, start, context, resume, access }) {
         : btn('review', 'Review', () => setConfirm(true), { className: 'primary', ...disabledProps(limit) }, 'MoveRight')));
 }
 
+// Reports contain a redacted log tail shared across phases. Diagnose only a
+// failed refresh and never infer a vendor or key source from a key ID.
+function packageMessage({ state, phase, log, message }) {
+  if (state !== 'failed' || phase !== 'refresh' || !log) return message;
+  const key = /\b(?:NO_PUBKEY|Missing key)[ \t]+([a-f0-9]{16}|[a-f0-9]{40}|[a-f0-9]{64})\b/i.exec(log);
+  if (key)
+    return 'Missing signing key ' + key[1].toUpperCase() + '. Verify the repository and full fingerprint in the vendor’s guide before updating its keyring.';
+
+  // APT prints a 404 on the line below the failed Release request.
+  const missing = log.match(/^.*(?:(?:no longer has|does not have) a Release file\b|\sRelease\s+404\s+Not Found\b)/gim);
+  if (missing?.some(line => /\soracular(?:-(?:updates|security|backports|proposed))?\s+(?:In)?Release\b/i.test(line)))
+    return 'Ubuntu 24.10 (Oracular) reached end of life. If /etc/os-release shows 24.10, back up and migrate to a supported LTS. Otherwise, fix the APT sources.';
+  if (missing)
+    return 'Missing Release file. Check the repository URL and confirm the APT suite matches the OS version in /etc/os-release.';
+  if (/Temporary failure resolving|Could not resolve\b/i.test(log))
+    return 'APT could not resolve a hostname. Check DNS and network connectivity on this machine, then retry.';
+  if (/Could not get lock |Unable to acquire the dpkg frontend lock/i.test(log))
+    return 'APT is locked. Wait for the other package job to finish, then retry. Leave lock files in place.';
+  return message;
+}
+
 function Output({ target: t, focus, shell }) {
+  const message = packageMessage(t);
   const output = useRef(null);
   const follow = useRef(true);
   useLayoutEffect(() => {
@@ -169,8 +191,8 @@ function Output({ target: t, focus, shell }) {
       } },
       t.log || (t.state === 'queued' ? 'Waiting for earlier machines…'
         : t.state === 'running' ? 'Waiting for output…' : 'No output recorded.')),
-    (t.message || t.rebootRequired) && h('div', { className: 'ub-note' },
-      t.message && h('p', { 'data-state': t.state }, t.message),
+    (message || t.rebootRequired) && h('div', { className: 'ub-note' },
+      message && h('p', { 'data-state': t.state }, message),
       t.rebootRequired && h('p', { className: 'ub-host' }, 'Reboot required. Schedule it separately.')));
 }
 
@@ -431,7 +453,7 @@ export async function showPreviousOperations(helpers) {
           const report = await request('/api/updates/check', { id: t.id });
           if (!history.isConnected || !overlay.open) return;
           render(state(report));
-          result.textContent = [report.message, report.rebootRequired && 'Reboot required. Schedule it separately.']
+          result.textContent = [packageMessage(report), report.rebootRequired && 'Reboot required. Schedule it separately.']
             .filter(Boolean).join(' ') || state(report);
           log.textContent = report.log || '';
           log.hidden = !report.log;

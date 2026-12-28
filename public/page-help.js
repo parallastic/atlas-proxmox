@@ -1,7 +1,7 @@
 import { icon } from './icons.js';
 
 const help = {
-  overview: 'Compare node health, usage and recent tasks. Sort CPU and memory by percentage or by cores and GiB used. Filter containers and virtual machines by node, type or state and open one for its console, files and power controls.',
+  overview: 'Compare node health, containers and virtual machines. Guest shows the percentage of allocated CPU in use. Host shows how much of its node’s CPU each machine uses. Sort RAM by percentage or amount used. Open a machine for its console, files and power controls.',
   consoles: 'Open host shells, container terminals and VM displays. Use the machine name to switch targets in place. Drag a title bar to swap positions or pin a console alongside another page.',
   files: 'Browse files on a host, container or VM. Add a second explorer to transfer files between machines, even on different nodes.',
   services: 'Inspect services inside Linux containers, including their status, logs and listening ports when available. Host services are under Node services.',

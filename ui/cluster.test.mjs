@@ -207,57 +207,157 @@ test('narrow layout keeps node readings and actions available in the comparison 
   }
 });
 
-test('guest RAM and CPU sort by usage or percent independently, retaining direction and missing values last', async () => {
-  const saved = guests.slice();
+const fleetIds = () => rows().map(r => Number(r.dataset.id));
+const unit = (key, mode) => `.fleet-table [data-sort-key="${key}"][data-unit="${mode}"]`;
+const reading = (id, field) => $(`.fleet-table tr[data-id="${id}"]`).cells[
+  $(`.fleet-table [data-order=${field}]`).closest('th').cellIndex].firstElementChild;
+
+test('one percent of a larger guest can outweigh three percent of a smaller one on the same host', async () => {
+  const saved = guests.slice(), host = hosts[0];
   const gib = 2 ** 30;
-  guests[0] = { ...guests[0], mem: gib, maxmem: 2 * gib, cpu: .85, maxcpu: 1 };
-  guests[1] = { ...guests[1], mem: 4 * gib, maxmem: 16 * gib, cpu: .30, maxcpu: 8 };
-  guests[2] = { ...guests[2], mem: 0, maxmem: 2 * gib, cpu: 0, maxcpu: 2 };
-  guests[3] = { ...guests[3], mem: 12 * gib, maxmem: 16 * gib, cpu: .98, maxcpu: 16 };
-  const ids = () => rows().map(r => Number(r.dataset.id));
-  const unit = (key, mode) => `.fleet-table [data-sort-key="${key}"][data-unit="${mode}"]`;
   try {
-    await signIn(2);
-    for (const [key, text] of [['mem', '4 GiB'], ['cpu', '2.4 cores']]) {
+    hosts[0] = { ...host, maxcpu: 16, cpu: 0 };
+    guests[0] = { ...guests[0], mem: gib, maxmem: 2 * gib, cpu: .03, maxcpu: 1 };
+    guests[2] = { ...guests[2], mem: 4 * gib, maxmem: 16 * gib, cpu: .01, maxcpu: 8 };
+    await signIn(1);
+    assert.doesNotMatch($('.fleet-table').innerHTML, /cores?|vcpu/i);
+    const memory = () => reading(103, 'mem').outerHTML;
+    const before = memory();
+    assert.equal(reading(103, 'mem').querySelector('small').textContent, '4 GiB / 16 GiB');
+    assert.equal(reading(103, 'mem').querySelector('span').textContent, '25%');
+    for (const [key, first, second] of [['mem', 'percent', 'amount'], ['cpu', 'guest', 'host']]) {
       const heading = '.fleet-table [data-order=' + key + ']';
       await click(heading);
-      assert.deepEqual(ids(), [101, 102, 103, 104]);
-      await click(unit(key, 'amount'));
-      assert.equal(document.activeElement, $(unit(key, 'amount')));
+      assert.deepEqual(fleetIds(), [101, 103]);
+      await click(unit(key, second));
+      assert.equal(document.activeElement, $(unit(key, second)));
       assert.equal($(heading).closest('th').getAttribute('aria-sort'), 'descending');
-      assert.deepEqual(ids(), [102, 101, 103, 104]);
-      assert.equal(rows()[0].cells[$(heading).closest('th').cellIndex].querySelector('span').textContent, text);
+      assert.deepEqual(fleetIds(), [103, 101]);
+      assert.equal(memory(), before);
       await click(heading);
-      assert.deepEqual(ids(), [103, 101, 102, 104]);
-      await click(unit(key, 'percent'));
-      assert.deepEqual(ids(), [103, 102, 101, 104]);
-      await click(unit(key, 'amount'));
-      assert.deepEqual(ids(), [103, 101, 102, 104]);
+      assert.deepEqual(fleetIds(), [101, 103]);
+      await click(unit(key, first));
+      assert.deepEqual(fleetIds(), [103, 101]);
+      await click(unit(key, second));
+      assert.deepEqual(fleetIds(), [101, 103]);
     }
-    assert.equal(all('.fleet-units [data-unit=amount][aria-pressed=true]').length, 2);
-    search('db');
-    expectFleet(102);
+    assert.equal(reading(101, 'cpu').textContent.trim(), '0.19%');
+    assert.equal(reading(103, 'cpu').textContent.trim(), '0.5%');
+    assert.match(reading(103, 'cpu').title, /Host CPU 0.5% on zeta · Guest CPU 1%/);
+    assert.equal($(unit('mem','amount')).getAttribute('aria-pressed'), 'true');
+    search('web');
+    expectFleet(103);
     search('');
-    assert.deepEqual(ids(), [103, 101, 102, 104]);
-    assert.doesNotMatch($('.fleet-table').textContent, /NaN|Infinity|undefined/);
+    assert.deepEqual(fleetIds(), [101, 103]);
+    guests[2] = { ...guests[2], cpu: .005, live: true };
+    await click('header [data-action=refresh]');
+    assert.match(reading(103, 'cpu').title, /Last 2 readings, peak 0.5%/);
+    await click(unit('cpu','guest'));
+    assert.match(reading(103, 'cpu').title, /Last 2 readings, peak 1%/);
+    guests[2] = { ...guests[2], maxcpu: 4 };
+    await click('header [data-action=refresh]');
+    assert.doesNotMatch(reading(103, 'cpu').title, /peak/);
+  } finally {
+    hosts[0] = host;
+    guests.splice(0, guests.length, ...saved);
+  }
+});
+
+test('CPU detail bars and rankings use the same host percentages as Overview', async () => {
+  const saved = guests.slice(), host = hosts[0];
+  try {
+    hosts[0] = { ...host, maxcpu: 16, cpu: null };
+    guests[0] = { ...guests[0], cpu: .03, maxcpu: 1 };
+    guests[2] = { ...guests[2], cpu: .01, maxcpu: 8 };
+    await signIn(2);
+    await click('.metrics [data-metric=Cpu]');
+    assert.equal($('#overlay [data-node=zeta]').textContent.trim(), '—');
+    await click('#overlay [data-node=zeta]');
+    const lines = () => all('#overlay .op-list [data-id]');
+    assert.deepEqual(lines().map(el => el.dataset.id), ['103', '101']);
+    assert.match(lines()[0].textContent, /Host 0\.5% · Guest 1%/);
+    assert.equal(lines()[0].querySelector('[role=meter]').getAttribute('aria-valuenow'), '0.5');
+    assert.doesNotMatch($('#overlay').textContent, /cores|logical CPUs|NaN|undefined/i);
+    guests[2] = { ...guests[2], maxcpu: undefined };
+    await click('#overlay [data-sample]');
+    assert.deepEqual(lines().map(el => el.dataset.id), ['101', '103']);
+    assert.match(lines()[1].textContent, /Host — · Guest 1%/);
+    assert.equal(lines()[1].querySelector('[role=meter]'), null);
+    await click('#overlay [data-action=close]');
+  } finally {
+    hosts[0] = host;
+    guests.splice(0, guests.length, ...saved);
+  }
+});
+
+test('host share uses the right node, ignores stopped machines and handles missing capacities', async () => {
+  const saved = guests.slice(), host = hosts[0];
+  try {
+    hosts[0] = { ...host, maxcpu: 32 };
+    guests[0] = { ...guests[0], cpu: .25, maxcpu: 4 };
+    guests[1] = { ...guests[1], cpu: .2, maxcpu: 1 };
+    guests[2] = { ...guests[2], cpu: 0, maxcpu: 1 };
+    guests[3] = { ...guests[3], cpu: .98, maxcpu: 16 };
+    guests[4] = { ...guests[4], status: 'running', cpu: .08, maxcpu: 1 };
+    await signIn(3);
+    await click(unit('cpu', 'guest'));
+    assert.deepEqual(fleetIds(), [101,102,105,103,104]);
+    await click(unit('cpu', 'host'));
+    assert.deepEqual(fleetIds(), [102,101,103,104,105]);
+    assert.equal(reading(102, 'cpu').textContent.trim(), '5%');
+    assert.equal(reading(101, 'cpu').textContent.trim(), '3.1%');
+    assert.match(reading(105, 'cpu').title, /online node/);
+    await click('.fleet-table [data-order=cpu]');
+    assert.deepEqual(fleetIds(), [103,101,102,104,105]);
+    nodes[0] = { ...host, maxcpu: 0 };
+    await click('header [data-action=refresh]');
+    assert.deepEqual(fleetIds(), [102,101,103,104,105]);
+    assert.doesNotMatch($('.fleet-table').innerHTML, /NaN|Infinity|undefined/);
+  } finally {
+    hosts[0] = host;
+    guests.splice(0, guests.length, ...saved);
+  }
+});
+
+test('RAM sorts exact bytes even without a limit and guest CPU needs no allocation data', async () => {
+  const saved = guests.slice();
+  try {
+    guests[0] = { ...guests[0], maxcpu: undefined, cpu: .4 };
+    guests[2] = { ...guests[2], mem: guests[0].mem + 1, maxmem: undefined };
+    await signIn(1);
+    await click(unit('mem', 'amount'));
+    assert.deepEqual(fleetIds(), [103,101]);
+    assert.equal(reading(103, 'mem').textContent, '1 GiB / —');
+    await click(unit('mem', 'percent'));
+    assert.deepEqual(fleetIds(), [101,103]);
+    assert.equal(reading(103, 'mem').textContent, '1 GiB / —');
+    await click(unit('cpu', 'guest'));
+    assert.deepEqual(fleetIds(), [101,103]);
+    await click(unit('cpu', 'host'));
+    assert.deepEqual(fleetIds(), [103,101]);
+    await click('.fleet-table [data-order=cpu]');
+    assert.deepEqual(fleetIds(), [103,101]);
+    assert.match(reading(101, 'cpu').title, /CPU allocations/);
   } finally {
     guests.splice(0, guests.length, ...saved);
   }
 });
 
-test('guest amount sorting uses exact memory bytes and handles missing CPU counts on a single host', async () => {
+test('host share sorts before rounding and breaks ties by ID regardless of inventory order', async () => {
   const saved = guests.slice();
   try {
-    guests[0] = { ...guests[0], maxcpu: undefined };
-    guests[2] = { ...guests[2], mem: guests[0].mem + 1, maxmem: undefined };
+    guests[0] = { ...guests[0], cpu: .00001 };
+    guests[2] = { ...guests[2], cpu: .00002 };
+    guests.reverse();
     await signIn(1);
-    await click('.fleet-table [data-sort-key=mem][data-unit=amount]');
-    assert.deepEqual(rows().map(r => r.dataset.id), ['103', '101']);
-    await click('.fleet-table [data-sort-key=cpu][data-unit=amount]');
-    assert.deepEqual(rows().map(r => r.dataset.id), ['103', '101']);
+    await click(unit('cpu','host'));
+    assert.deepEqual(fleetIds(), [103,101]);
+    for (const id of fleetIds()) assert.equal(reading(id, 'cpu').textContent.trim(), '<0.01%');
+    guests.find(g => g.vmid === 103).cpu = .00001;
+    await click('header [data-action=refresh]');
+    assert.deepEqual(fleetIds(), [101,103]);
     await click('.fleet-table [data-order=cpu]');
-    assert.deepEqual(rows().map(r => r.dataset.id), ['103', '101']);
-    assert.match(rows()[1].querySelector('.fleet-amount').title, /Core count unavailable/);
+    assert.deepEqual(fleetIds(), [101,103]);
   } finally {
     guests.splice(0, guests.length, ...saved);
   }

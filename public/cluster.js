@@ -1,3 +1,19 @@
+// Inventory and Live CPU are both fractions of a machine's own allocation.
+// Convert through its assigned capacity, never the host's current load.
+export function cpuPercent(fraction) {
+  return Number.isFinite(fraction) && fraction >= 0 ? fraction * 100 : null;
+}
+export function hostCpuPercent(guest, host) {
+  if (guest.status !== 'running' || guest.template || host?.status !== 'online' || guest.node !== host.node)
+    return null;
+  const percent = cpuPercent(guest.cpu);
+  const assigned = guest.maxcpu ?? guest.cpus;
+  if (percent == null || !Number.isFinite(assigned) || assigned <= 0 ||
+      !Number.isFinite(host.maxcpu) || host.maxcpu <= 0) return null;
+  const share = percent * assigned / host.maxcpu;
+  return Number.isFinite(share) ? share : null;
+}
+
 // Missing readings stay unknown. Averaging per-host percentages would give
 // a four-core machine the same weight as a sixty-four-core host.
 function total(rows, read) {
