@@ -200,7 +200,7 @@ export function directoryState(getStore = () => localStorage, preferences = {}) 
     removed(path) {
       // Apply a batch of confirmed deletions in one pass, including partial
       // results. Only match complete path components, never sibling prefixes.
-      const removed = new Set(Array.isArray(path) ? path : [path]);
+      const removed = path instanceof Set ? path : new Set(Array.isArray(path) ? path : [path]);
       if (!removed.size) return;
       editPaths((name) => {
         for (let p = name; p; p = p.slice(0, p.lastIndexOf('/'))) {

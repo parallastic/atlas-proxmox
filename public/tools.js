@@ -16,6 +16,7 @@ function createTools(helpers) {
   const manage = helpers.management || createManagement(helpers);
   const clipboard = helpers.fileClipboard || {};
   clipboard.listeners ??= new Set();
+  clipboard.deletions ??= new Set();
   const button = (a, text, css = 'thin', attrs = '') =>
     `<button type="button" data-f="${a}" class="${css}" ${attrs}>${text}</button>`;
   const icon = (a, symbol, label, attrs = '') =>
@@ -387,6 +388,7 @@ function createTools(helpers) {
   }
 
   const connectionFailures = {
+    SFTP_PANE_CHANGED: 'Another tab changed this file connection. Reconnect here and review the selection again.',
     SFTP_PANE_CLOSED: 'File connection closed. Connections expire after 10 idle minutes.',
     SFTP_HOST_REQUIRED: 'Host sign-in expired. Sign in to the node again.',
     SFTP_INTERRUPTED: 'Connection interrupted. Check the folder before retrying. Changes may have reached the machine.',
@@ -522,6 +524,7 @@ function createTools(helpers) {
     window.addEventListener('dragover', dragFile);
     window.addEventListener('drop', dragFile);
     clipboard.listeners.add(transferChanged);
+    clipboard.deletions.add(receiveDeletion);
     version++;
     root.innerHTML = `<div class="title ex-title"><div><div class="page-label"><h1>File explorer</h1>${pageHelp('files')}</div><div class="sub">${'Browse and transfer files on your host, containers and VMs.'}</div></div>
     <div class="ex-connection"><div class="select"><select ${part('fileGuest')} aria-label="Select a host, container or VM"></select>${i('ChevronDown', 16)}</div><div ${part('methods')}></div></div></div>
@@ -842,6 +845,7 @@ function createTools(helpers) {
     window.removeEventListener('drop', dragFile);
     version++;
     clipboard.listeners.delete(transferChanged);
+    clipboard.deletions.delete(receiveDeletion);
     if (!suffix && !helpers.multipleExplorers) clearTransfer();
     view = directoryState();
     selectable = [];
@@ -1277,12 +1281,7 @@ function createTools(helpers) {
         throw error;
       }
       if (gen !== version) return;
-      const selected = new Map([...view.selected].map(k => [listing[k].name, listing[k]]));
-      listing = info.entries;
-      view.selected = new Set(listing.flatMap((entry, index) => {
-        const old = selected.get(entry.name);
-        return old && old.type === entry.type && old.size === entry.size && old.mtime === entry.mtime ? [index] : [];
-      }));
+      replaceEntries(info.entries);
     }
     renderAccess();
   }
@@ -1639,6 +1638,38 @@ function createTools(helpers) {
   }
   const folderNotice = items => !view.showHidden && items.some(f => f.type === 'dir' || f.tree)
     ? ' Folder actions include hidden files and folders.' : '';
+
+  const sameEntry = (a, b) => !!a && !!b &&
+    a.type === b.type && a.size === b.size && a.mtime === b.mtime;
+  function replaceEntries(entries) {
+    const selected = new Map([...view.selected].map(k => [listing[k].name, listing[k]]));
+    listing = entries;
+    view.selected = new Set(listing.flatMap((entry, index) =>
+      sameEntry(selected.get(entry.name), entry) ? [index] : []));
+  }
+  function redrawEntries(entries) {
+    const scroll = $('.ex-main').scrollTop;
+    replaceEntries(entries);
+    displayList(view.query, folderPage);
+    $('.ex-main').scrollTop = scroll;
+  }
+  // Share only the paths the server acknowledged, with idle views of this filesystem.
+  // Updating local rows avoids racing a second guest-agent request and keeps
+  // focus, drafts and unrelated selections in the other panes intact.
+  const fileScope = () => JSON.stringify([helpers.user?.(), current.node, current.type, current.vmid, backend, connectedAs]);
+  function receiveDeletion(scope, gone) {
+    if (!current || !cwd || lock || doc || sending || reopen || dragging || !$('.filelist') ||
+        fileScope() !== scope) return;
+    view.removed(gone);
+    if (gone.has(cwd)) {
+      $('[data-part=fileError]').textContent = 'This folder was deleted in another pane. Open its parent to continue.';
+      redrawEntries([]);
+    } else if (listing.some(item => gone.has(join(cwd, item.name)))) {
+      redrawEntries(listing.filter(item => !gone.has(join(cwd, item.name))));
+    } else refreshSelection();
+    $('.ex-places').innerHTML = explorer.places(cwd, view);
+  }
+
   async function deleteFiles(files) {
     if (!$('[data-part=entries]') || !files.length || !files.every(canDelete))
       throw Error('Select files or folders on a writable connection.');
@@ -1655,11 +1686,32 @@ function createTools(helpers) {
         throw Error('File access changed. Reopen this folder.');
     };
     const scan = () => filePlan(folder, files, {
-      check, progress, deleting: true, list: path => remote('list', { path, forDelete: true }),
+      check, progress, deleting: true, list: async path => {
+        try {
+          return await remote('list', { path, forDelete: true });
+        } catch (error) {
+          if (reopen) throw error;
+          throw Error('Cannot review ' + path + '. ' + error.message);
+        }
+      },
     });
     const removed = [];
     let attempted = false, issue = '', plan;
     try {
+      // Read before asking for approval, even for a single file. This safe
+      // operation can reopen an idle host channel. A delete is never replayed.
+      progress('Checking the selection…');
+      const fresh = await remote('list', { path: folder });
+      check();
+      if (fresh.cwd !== folder || !Array.isArray(fresh.entries))
+        throw Error('The folder changed. Reopen it before deleting.');
+      const currentItems = new Map(fresh.entries.map(item => [item.name, item]));
+      const changed = files.find(item => !sameEntry(item, currentItems.get(item.name)));
+      if (changed || currentItems.size !== fresh.entries.length) {
+        redrawEntries(fresh.entries);
+        throw Error((changed ? join(folder, changed.name) : folder) +
+          ' changed since the last listing. Review the refreshed folder and select again.');
+      }
       plan = await scan();
       const folders = files.some(f => f.type === 'dir');
       const label = countItems(plan);
@@ -1702,25 +1754,40 @@ function createTools(helpers) {
       }
     }
     if (gen !== version) return;
-    if (!attempted) throw Error(issue);
-    if (removed.length) view.removed(removed);
+    if (!attempted) {
+      if (reopen) return;
+      throw Error(issue);
+    }
+    const gone = new Set(removed);
     // A dropped response may still mean success. Never retry a delete.
     try {
       await list(folder);
+      if (gen !== version) return;
+      const remaining = listing.filter(item => gone.has(join(folder, item.name)));
+      if (remaining.length) {
+        for (const item of remaining) gone.delete(join(folder, item.name));
+        issue += ' ' + join(folder, remaining[0].name) +
+          ' is still present or was recreated. Check the refreshed folder before trying again.';
+      }
     } catch (error) {
       if (gen !== version) return;
-      const gone = new Set(removed);
       listing = listing.filter(f => !gone.has(join(folder, f.name)));
       view.selected.clear();
       issue += ' Refresh failed. ' + error.message;
     }
     if (gen !== version) return;
+    if (gone.size) {
+      view.removed(gone);
+      refreshSelection();
+      $('.ex-places').innerHTML = explorer.places(cwd, view);
+      for (const notify of clipboard.deletions) notify(fileScope(), gone);
+    }
     if (cwd === folder && $('[data-part=entries]') && issue) {
       $('[data-part=fileQuery]').value = query;
       displayList(query, page);
       $('.ex-main').scrollTop = scrollTop;
     }
-    const summary = 'Deleted ' + removed.length + ' of ' + plan.length + ' items.';
+    const summary = 'Deleted ' + gone.size + ' of ' + plan.length + ' items.';
     if (issue) throw Error(summary + ' ' + issue.trim());
     toast(removed.length === plan.length ? 'Deleted ' + countItems(plan) + '.' : 'Stopped. ' + summary);
   }

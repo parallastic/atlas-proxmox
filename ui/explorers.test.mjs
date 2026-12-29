@@ -1331,6 +1331,98 @@ test('folder Delete previews hidden files and empty folders, cancels, then delet
   assert.equal(files.get('/docs/notes.txt'), 'Notes');
 });
 
+test('deleting a folder refreshes matching listings without replacing drafts or touching another machine', async () => {
+  const source = await signIn(true);
+  const files = server.files.get('lxc:101');
+  files.set('/project', null);
+  files.set('/project/a.txt', 'one');
+  await click('[data-f=reload]', source);
+  const same = await add('web'), editing = await add('web'), other = await add('mirror');
+  await click('.fileline', row(editing, '101.txt'));
+  const editor = $('[data-part=editor]', editing);
+  input(editor, 'Keep this draft');
+  const unrelated = row(other, '102.txt');
+  assert.ok(row(same, 'project'));
+  const start = server.calls.length;
+  await click('[data-f=delete]', row(source, 'project'));
+  await click('.atlas-ask[open] .primary');
+  await settle();
+  assert.ok(!row(source, 'project'));
+  assert.ok(!row(same, 'project'));
+  assert.ok(row(same, '101.txt'));
+  assert.equal($('[data-part=editor]', editing), editor);
+  assert.equal(editor.value, 'Keep this draft');
+  assert.equal(row(other, '102.txt'), unrelated);
+  assert.ok(!server.calls.slice(start).some(c => c.vmid === 'lxc:102'));
+  assert.deepEqual(server.calls.slice(start).filter(c => c.route.endsWith('/delete')).map(c => c.path),
+    ['/project/a.txt', '/project']);
+});
+
+test('a recreated file stays visible with a warning and is never deleted again automatically', async () => {
+  const pane = await signIn();
+  const files = server.files.get('lxc:101');
+  const respond = server.respond;
+  server.respond = async (route, body) => {
+    const result = await respond(route, body);
+    if (route.endsWith('/delete')) files.set(body.path, 'new generation');
+    return result;
+  };
+  await click('[data-f=delete]', row(pane, '101.txt'));
+  await click('.atlas-ask[open] .primary');
+  assert.equal(server.calls.filter(c => c.route.endsWith('/delete')).length, 1);
+  assert.equal(files.get('/101.txt'), 'new generation');
+  assert.ok(row(pane, '101.txt'));
+  assert.match($('[data-part=fileError]', pane).textContent, /still present|recreated|still listed/i);
+});
+
+test('a changed file is refreshed before confirmation and needs a new deletion review', async () => {
+  const pane = await signIn();
+  const files = server.files.get('lxc:101');
+  files.set('/101.txt', 'Changed since the initial listing');
+  const deletes = () => server.calls.filter(c => c.route.endsWith('/delete'));
+  await click('[data-f=delete]', row(pane, '101.txt'));
+  assert.equal($('.atlas-ask[open]'), null);
+  assert.equal(deletes().length, 0);
+  assert.match($('[data-part=fileError]', pane).textContent, /changed/i);
+  await click('[data-f=delete]', row(pane, '101.txt'));
+  assert.match($('.atlas-ask[open]').textContent, /101\.txt/);
+  assert.equal(deletes().length, 0);
+  const size = files.get('/101.txt').length;
+  await click('.atlas-ask[open] .primary');
+  assert.deepEqual(deletes().map(c => c.expected), [{ size, mtime: 123 }]);
+  assert.ok(!files.has('/101.txt'));
+});
+
+test('a tab taking the channel after confirmation prompts for reconnect and never replays Delete', async () => {
+  const pane = await signIn();
+  await click('[data-f=delete]', row(pane, '101.txt'));
+  loseConnection('main', 'delete', 'SFTP_PANE_CHANGED');
+  const start = server.calls.length;
+  await click('.atlas-ask[open] .primary');
+  assert.match($('[data-part=fileReopen]', pane).textContent, /Another tab/);
+  assert.deepEqual(server.calls.slice(start).map(c => c.route), ['/api/sftp/delete']);
+  await click('[data-f=reopen]', pane);
+  assert.ok($('[data-part=fileReopen]', pane).hidden);
+  assert.ok(row(pane, '101.txt'));
+  assert.equal(server.calls.filter(c => c.route.endsWith('/delete')).length, 1);
+  assert.equal($('.atlas-ask[open]'), null);
+});
+
+test('an idle Via host pane safely reconnects on a read before a single file delete', async () => {
+  const pane = await signIn();
+  const start = server.calls.length;
+  loseConnection('main', 'list', 'SFTP_PANE_CLOSED');
+  await click('[data-f=delete]', row(pane, '101.txt'));
+  const ops = () => server.calls.slice(start).map(c => c.route.split('/').at(-1));
+  assert.deepEqual(ops().filter(op => ['list', 'connect', 'delete'].includes(op)), ['list', 'connect', 'list']);
+  assert.match($('.atlas-ask[open]').textContent, /101\.txt/);
+  assert.equal(server.channels.get('main'), 'lxc:101');
+  await click('.atlas-ask[open] .primary');
+  assert.equal(ops().filter(op => op === 'delete').length, 1);
+  assert.ok(!row(pane, '101.txt'));
+  assert.equal($('[data-f=reopen]', pane), null);
+});
+
 test('archive dropdowns still accept native keyboard and mouse events inside a confirmation', async () => {
   const pane = await signIn(true);
   await click('[data-pick]', row(pane, 'docs'));

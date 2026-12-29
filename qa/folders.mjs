@@ -73,6 +73,25 @@ export async function testFolders(page) {
   assert.ok(await row.locator('[data-pick]').isChecked());
   assert.ok(await page.locator('.ex-actions [data-f=trash]').isEnabled());
   assert.deepEqual(removals, []);
+  // A refresh can replace the action while the menu still points at the old row.
+  await row.locator('.fileline').click({ button: 'right' });
+  await remove.evaluate(el => el.replaceWith(el.cloneNode(true)));
+  await page.getByRole('menuitem', { name: 'Delete folder…' }).click();
+  await page.locator('#notice.visible').filter({ hasText: 'File actions changed' }).waitFor();
+  assert.equal(await dialog.count(), 0);
+  // A different tab now holds this connection. Reconnect only on request.
+  await page.route('**/api/sftp/list', route => route.fulfill({
+    status: 409, json: { code: 'SFTP_PANE_CHANGED', error: 'File pane changed. Reconnect to the machine.' },
+  }), { times: 1 });
+  await remove.click();
+  const reconnect = page.locator('[data-part=fileReopen]');
+  await reconnect.waitFor();
+  assert.match(await reconnect.innerText(), /Another tab/);
+  assert.equal(await dialog.count(), 0);
+  await reconnect.locator('[data-f=reopen]').click();
+  await remove.waitFor();
+  assert.ok(await row.locator('[data-pick]').isChecked());
+  assert.deepEqual(removals, []);
   await row.locator('.fileline').click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Delete folder…' }).waitFor();
   await page.getByRole('menuitem', { name: 'Download ZIP' }).waitFor();

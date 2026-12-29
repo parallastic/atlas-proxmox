@@ -1261,7 +1261,7 @@ export function createFiles({
       );
     else check(!link?.upload || connecting, 409, 'Finish the upload or reconnect to this folder.');
     if (!connecting && link && !!link.elevated !== elevated)
-      check(false, 409, 'Host access mode changed. Reconnect this pane before continuing.');
+      throw connectionError('SFTP_PANE_CHANGED', 'Host access mode changed. Reconnect this pane before continuing.');
     if (connecting) {
       if (shared) {
         check(fields(body, ['vmid', 'elevated']));
@@ -1305,7 +1305,10 @@ export function createFiles({
         if (shared && !record) throw hostRequired();
         throw connectionError('SFTP_PANE_CLOSED', shared ? 'Reopen this folder.' : 'Reconnect to the machine.');
       }
-      check(link.id === id && (link.sftp || link.reader), 409, 'File pane changed. Reconnect to the machine.');
+      // Another tab can occupy this slot with a different target. Keep its
+      // connection intact until the user explicitly reopens this pane.
+      if (link.id !== id || !(link.sftp || link.reader))
+        throw connectionError('SFTP_PANE_CHANGED', 'File pane changed. Reconnect to the machine.');
       check(validPath(body.path) && (action === 'list' || action === 'create-files' || body.path !== '/'), 400, 'Use a valid absolute path.');
       if (action === 'delete' || body.forDelete)
         check(

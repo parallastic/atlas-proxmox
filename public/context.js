@@ -419,10 +419,10 @@ function commands(target, helpers) {
     add('Add user…', 'Plus', account.closest('.mg-accounts')?.querySelector('[data-mg=add]'));
     add('Switch account…', 'LogIn', account.closest('.mg-accounts')?.querySelector('[data-mg=switch]'));
   }
-  return rows.length ? { rows, heading, explain: !!list } : null;
+  return rows.length ? { rows, heading, explain: !!list, toast: helpers.toast } : null;
 }
 
-function showMenu({ rows, heading, explain = false }, x, y) {
+function showMenu({ rows, heading, explain = false, toast }, x, y) {
   const menu = document.createElement('dialog');
   menu.className = 'atlas-context';
   menu.setAttribute('role', 'menu');
@@ -468,6 +468,7 @@ function showMenu({ rows, heading, explain = false }, x, y) {
       if (side) ev.stopPropagation();
       close();
       if (active()) run();
+      else if (explain) toast?.('File actions changed. Check the folder and select the item again.');
     };
     menu.append(item);
     return item;

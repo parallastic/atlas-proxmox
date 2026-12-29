@@ -524,6 +524,9 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
         code: 'SFTP_PANE_CLOSED', error: 'Reconnect to the machine.',
       });
       await post('sftp/connect', { ...creds, pane });
+      assert.deepEqual(await post('sftp/delete', { ...metadata, vmid: 103, confirm: true }, 409), {
+        code: 'SFTP_PANE_CHANGED', error: 'File pane changed. Reconnect to the machine.',
+      });
       assert.deepEqual(await post('sftp/read', { ...metadata, path: '/home/no-permission' }, 403),
         { error: 'SSH account lacks permission.' });
       const failed = await post('sftp/read', { ...metadata, path: '/home/connection-lost' }, 502);
@@ -2006,7 +2009,7 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       await assert.rejects(call('read', { pane: direct.pane, vmid: 101, path }), closed);
       assert.ok(!files.has(target));
       await call('connect', { ...hostTarget, pane: source.pane });
-      await assert.rejects(read(), e => e.status === 409 && !e.publicCode);
+      await assert.rejects(read(), { status: 409, publicCode: 'SFTP_PANE_CHANGED' });
       for (const info of [source, destination]) await call('connect', info);
       await write((await read()).data);
       assert.equal(files.get(target).data.toString('base64'), data);
@@ -2016,6 +2019,57 @@ test('guest file bridge', { timeout: 20000 }, async (t) => {
       files.delete(target);
       user.expired = true;
       auto.prune();
+    }
+  });
+  await t.test('a reused tab slot blocks file and folder deletion until explicit reconnection', async () => {
+    const app = createFiles(autoOptions);
+    const user = { ...root };
+    const call = (op, body) => send(app, op, body, user);
+    const changed = { status: 409, publicCode: 'SFTP_PANE_CHANGED' };
+    const file = { ...lxcTarget, path: '/home/tab-file', confirm: true, expected: { size: 0, mtime: 100 } };
+    const folder = { ...lxcTarget, path: '/home/tab-folder' };
+    files.set(file.path, { attrs: attrs(), removable: true });
+    files.set(folder.path, { attrs: attrs(0, 0o40755) });
+    try {
+      assert.ok(await app.signIn(user, 'sample'));
+      await call('connect', lxcTarget);
+      await call('connect', hostTarget);
+      await assert.rejects(call('delete', file), changed);
+      await assert.rejects(call('list', { ...folder, forDelete: true }), changed);
+      await assert.rejects(call('delete', { ...folder, confirm: true, kind: 'dir' }), changed);
+      await assert.rejects(call('list', { ...lxcTarget, path: '/home' }), changed);
+      assert.ok((await call('read', { ...hostTarget, path })).data);
+      await call('connect', lxcTarget);
+      assert.ok(files.has(file.path) && files.has(folder.path));
+      assert.deepEqual(await call('delete', file), { ok: true });
+      assert.deepEqual((await call('list', { ...folder, forDelete: true })).entries, []);
+      assert.deepEqual(await call('delete', { ...folder, confirm: true, kind: 'dir' }), { ok: true });
+    } finally {
+      user.expired = true;
+      app.prune();
+      files.delete(file.path);
+      files.delete(folder.path);
+    }
+  });
+  await t.test('a switch in host privilege requires explicit reconnection in both directions', async () => {
+    const env = { ...autoOptions.env, ATLAS_OWNERS: 'tester@pam', ATLAS_SUDO_USERS: 'tester@pam' };
+    const app = createFiles({ ...autoOptions, env });
+    const user = { username: 'tester@pam', hostAccess: true, sudoEnabled: true, atlasOwner: true };
+    const call = (op, body) => send(app, op, body, user);
+    const elevated = { ...hostTarget, elevated: true };
+    gate.helper = { ok: true, owner: true, write: [101], readOnly: [102], pythonReadOnly: [] };
+    try {
+      assert.ok(await app.signIn(user, 'sample'));
+      for (const [current, stale] of [[hostTarget, elevated], [elevated, hostTarget]]) {
+        await call('connect', current);
+        await assert.rejects(call('delete', { ...stale, path, confirm: true }),
+          { status: 409, publicCode: 'SFTP_PANE_CHANGED' });
+        assert.ok((await call('read', { ...current, path })).data);
+      }
+    } finally {
+      user.expired = true;
+      app.prune();
+      delete gate.helper;
     }
   });
   await t.test('explorers on one node isolate the same target from console files and each other', async () => {
